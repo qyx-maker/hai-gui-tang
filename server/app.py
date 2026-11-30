@@ -152,6 +152,7 @@ class DraftPuzzle(BaseModel):
     direction: str = ""
     twist: str = ""
     hidden_info: str = ""
+    preserve_text: bool = False
 
 
 class CustomPuzzle(BaseModel):
@@ -249,6 +250,8 @@ async def api_analyze_puzzle(body: DraftPuzzle, req: Request):
     truth = (body.truth or "").strip()
     inspiration = body.inspiration.strip()
     direction = body.direction.strip()
+    if body.preserve_text and min(len(surface), len(truth)) < 10:
+        raise HTTPException(400, "汤面和汤底各自至少写 10 个字")
     if max(len(inspiration), len(truth)) < 5:
         raise HTTPException(400, "请写一句五个字以上的灵感或汤底")
     if len(truth) > 4000 or len(inspiration) > 4000 or len(surface) > 600:
@@ -260,6 +263,7 @@ async def api_analyze_puzzle(body: DraftPuzzle, req: Request):
             surface, truth, body.title[:60],
             inspiration=inspiration, direction=direction,
             twist=body.twist.strip(), hidden_info=body.hidden_info.strip(),
+            preserve_text=body.preserve_text,
         )
     except Exception:  # noqa: BLE001
         log.exception("analyze puzzle failed")
@@ -278,7 +282,10 @@ async def api_analyze_puzzle(body: DraftPuzzle, req: Request):
             "questions": result.get("questions") or [],
             "partial": result.get("partial") or {},
         }
-    return {"ready": True, "draft": {**result["draft"], "direction": direction}}
+    draft = result["draft"]
+    if body.preserve_text:
+        draft.update(surface=surface, truth=truth)
+    return {"ready": True, "draft": {**draft, "direction": direction}}
 
 
 def _puzzle_author_notes(body: CustomPuzzle) -> dict:
@@ -373,6 +380,7 @@ async def api_get_puzzle(pid: str, req: Request):
         raise HTTPException(403, "只能看自己加的汤")
     if p.get("room_code"):
         _room_access(p["room_code"], user)
+    store.record_puzzle_reveals(pid, [user["id"]], "editor")
     full = puzzles.public_card(p)
     full.update(
         {
@@ -451,6 +459,7 @@ async def api_update_puzzle(pid: str, body: CustomPuzzle, req: Request):
         },
         user["id"],
     )
+    store.record_puzzle_reveals(pid, [user["id"]], "editor")
     card = puzzles.public_card(updated)
     card["mine"] = updated["owner_id"] == user["id"]
     card["source"] = updated["source"]
@@ -1056,8 +1065,8 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                 elif kind == "pass":
                     room.pass_turn(pid)
                     await broadcast(room)
-                elif kind == "reveal":
-                    room.reveal(pid)
+                elif kind in ("give_up", "reveal"):
+                    room.give_up(pid)
                     await broadcast(room)
                 elif kind == "end":
                     if room.practice:

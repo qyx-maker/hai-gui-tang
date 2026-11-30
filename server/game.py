@@ -46,11 +46,18 @@ class Player:
     last_ask_at: float = 0.0
     last_guess_at: float = 0.0
     solved: bool = False
+    gave_up: bool = False
+    has_progress: bool = False
+    replay: bool = False
     personal_facts: set[str] = field(default_factory=set)
     ranked_facts: set[str] = field(default_factory=set)
     question_quality: int = 0
     completion_bonus: int = 0
     guess_feedback: str = ""
+
+    @property
+    def finished(self) -> bool:
+        return self.solved or self.gave_up
 
     def public(self) -> dict:
         avg = round(self.score / self.asks, 2) if self.asks else 0.0
@@ -68,6 +75,7 @@ class Player:
             "online": self.online,
             "watching": self.watching,
             "solved": self.solved,
+            "gave_up": self.gave_up,
         }
 
 
@@ -108,6 +116,7 @@ class Room:
         self.order: list[str] = []
         self.host_id: str | None = None
         self.puzzle: dict | None = None
+        self.round_id: str | None = None
         self.phase = "lobby"          # lobby | playing | revealed
         self.turn = 0
         self.asks_used = 0
@@ -144,7 +153,7 @@ class Room:
         if len(self.players) >= MAX_PLAYERS:
             raise ValueError(f"房间满了（最多 {MAX_PLAYERS} 人）")
 
-        previous = self.departed.pop(pid, None) if self.phase == "playing" else None
+        previous = self.departed.pop(pid, None)
         p = previous or Player(id=pid, user_id=user_id, name=(username or "无名").strip()[:12] or "无名")
         p.online = True
         p.offline_since = None
@@ -156,6 +165,7 @@ class Room:
         if self.host_id is None or as_host:
             self._make_host(p)
         if self.phase == "playing" and not previous:
+            p.replay = self._already_knows(p)
             self.budget += self.puzzle["per_player"]
             self._push("system", f"{p.name} 加入，预算 +{self.puzzle['per_player']} 问")
         return p
@@ -196,8 +206,9 @@ class Room:
             self.players.pop(pid, None)
             if pid in self.order:
                 self.order.remove(pid)
-            if self.phase == "playing":
+            if self.puzzle:
                 self.departed[pid] = p
+            if self.phase == "playing":
                 self._push("system", f"{p.name} 退出了房间")
             if self.host_id == pid:
                 self.host_id = None
@@ -269,6 +280,7 @@ class Room:
         if not puzzle:
             raise ValueError("没有这碗汤")
         self.puzzle = puzzle
+        self.round_id = uuid4().hex
         self.phase = "playing"
         self.turn = 0
         self.asks_used = 0
@@ -293,6 +305,8 @@ class Room:
             p.last_talk_at = 0.0
             p.watching = False
             p.solved = False
+            p.gave_up = p.has_progress = False
+            p.replay = self._already_knows(p)
             p.personal_facts.clear()
             p.ranked_facts.clear()
             p.question_quality = 0
@@ -315,7 +329,7 @@ class Room:
         for _ in range(len(self.order)):
             pid = self.order[self.turn % len(self.order)]
             p = self.players[pid]
-            if p.online and not p.watching and not p.solved:
+            if p.online and not p.watching and not p.finished:
                 return pid
             self.turn += 1
         return None
@@ -334,18 +348,21 @@ class Room:
         player = self.players.get(pid)
         if self.phase != "playing" or player is None or not player.online:
             raise ValueError("现在不在对局中")
-        if player.solved:
-            raise ValueError("你已通关，可以旁观剩余对局")
+        if player.finished:
+            raise ValueError("你已通关，可以旁观剩余对局" if player.solved else "你已放弃，只能旁观本局")
         if player.watching:
             raise ValueError("你正在旁观，点「回来玩」后才能参与")
         return player
 
     def _credit_keys(self, player: Player, keys: set[str]) -> None:
+        if player.replay:
+            return
         fresh = keys.intersection(puzzles.completion_keys(self.puzzle)) - self.ranked_keys
         player.ranked_facts.update(fresh)
         self.ranked_keys.update(fresh)
 
     def _finish_players(self, players: list[Player]) -> None:
+        store.record_puzzle_reveals(self.puzzle["id"], [p.user_id for p in players], self.round_id)
         left = max(0, self.budget - self.asks_used)
         efficiency = round(left / max(1, self.budget) * EFFICIENCY_MAX)
         for player in players:
@@ -360,8 +377,8 @@ class Room:
     def _reveal_if_finished(self) -> None:
         if self.phase != "playing":
             return
-        if any(p.solved for p in (*self.players.values(), *self.departed.values())) and all(
-            p.solved or p.watching for p in self.players.values()
+        if any(p.finished for p in (*self.players.values(), *self.departed.values())) and all(
+            p.finished or p.watching for p in self.players.values()
         ):
             self._reveal("本局解谜结束")
 
@@ -413,7 +430,7 @@ class Room:
                     self._push("system", "主持人没有响应，这一问不计次。稍等再问。")
                 return {"item": None, "snapshot": self.snapshot()}
 
-            if self.puzzle is not puzzle or self.phase != "playing" or self.players.get(pid) is not p or p.watching:
+            if self.puzzle is not puzzle or self.phase != "playing" or self.players.get(pid) is not p or p.watching or p.finished:
                 return {"item": None, "snapshot": self.snapshot()}
 
             matched = set(result["new_facts"]).intersection(f["id"] for f in puzzle["facts"])
@@ -433,6 +450,7 @@ class Room:
             )
 
             p.asks += 1
+            p.has_progress |= bool(matched) or (not result["repeat"] and result["answer"] != "无关")
             self.asks_used += 1
             fresh = matched - self.confirmed
             if not solved:
@@ -536,11 +554,12 @@ class Room:
                 log.warning("judge_guess failed (room=%s, player=%s)", self.id, author.name)
                 if self.puzzle is puzzle and self.phase == "playing":
                     for player in players:
-                        player.guess_feedback = "主持人暂时没响应，这次不计分，可以重试。"
+                        if not player.finished:
+                            player.guess_feedback = "主持人暂时没响应，这次不计分，可以重试。"
                 return
 
             if self.puzzle is not puzzle or self.phase != "playing" or any(
-                self.players.get(p.id) is not p or p.watching for p in players
+                self.players.get(p.id) is not p or p.watching or p.finished for p in players
             ):
                 return
 
@@ -558,6 +577,7 @@ class Room:
                 self._finish_players(players)
             else:
                 for player in players:
+                    player.has_progress |= bool(matched)
                     player.guess_feedback = (
                         f"命中 {len(matched)}/{len(keys)} 个通关点，梳理一下因果再试。"
                     )
@@ -623,7 +643,7 @@ class Room:
                 self.judged_talk.discard(text)
             raise ValueError("主持人没响应，这次判定没算") from None
 
-        if self.puzzle is not puzzle or self.phase != "playing" or p.solved or p.watching or self.players.get(pid) is not p:
+        if self.puzzle is not puzzle or self.phase != "playing" or p.finished or p.watching or self.players.get(pid) is not p:
             return self.snapshot()
 
         p.talk_count += 1
@@ -640,6 +660,7 @@ class Room:
         )
 
         if r["score"] > 0:
+            p.has_progress = True
             p.talk_score += r["score"]
             p.score += r["score"]
             self._push("score", f"讨论 +{r['score']}", pid=pid, name=p.name)
@@ -685,8 +706,8 @@ class Room:
         p = self.players.get(pid)
         if p is None:
             raise ValueError("你不在这个房间")
-        if p.solved:
-            raise ValueError("你已通关，可以旁观剩余对局")
+        if p.finished:
+            raise ValueError("你已结束本局，可以继续旁观")
         if p.watching:
             return self.snapshot()
         p.watching = True
@@ -699,8 +720,8 @@ class Room:
         p = self.players.get(pid)
         if p is None:
             raise ValueError("你不在这个房间")
-        if p.solved:
-            raise ValueError("你已通关，可以旁观剩余对局")
+        if p.finished:
+            raise ValueError("你已结束本局，可以继续旁观")
         if not p.watching:
             return self.snapshot()
         if self.phase == "lobby":
@@ -710,8 +731,12 @@ class Room:
         self._push("system", f"{p.name} 回到本局")
         return self.snapshot()
 
+    def _already_knows(self, player: Player) -> bool:
+        first = store.first_puzzle_reveal(player.user_id, self.puzzle["id"])
+        return self.puzzle.get("owner_id") == player.user_id or (first is not None and first != self.round_id)
+
     def _settle(self, ranked: bool = False) -> None:
-        """结算战绩；未揭底直接回大厅只记旧口径战绩。"""
+        """结算未知答案时的有效参与，提前回大厅时已通关者仍正常结算。"""
         if self.settled or not self.puzzle or self.practice:
             return
         self.settled = True
@@ -724,6 +749,8 @@ class Room:
             if p.asks <= 0 and p.score <= 0 and not p.ranked_facts:
                 continue
             try:
+                if p.gave_up or p.replay or self._already_knows(p):
+                    continue
                 store.record_round(
                     p.user_id,
                     p.score,
@@ -731,7 +758,7 @@ class Room:
                     weight,
                     rank_score=contribution_score(
                         len(p.ranked_facts), len(keys), p.question_quality, p.talk_score, p.completion_bonus,
-                    ) if ranked and self.puzzle.get("owner_id") != p.user_id else None,
+                    ) if ranked or p.solved else None,
                 )
             except Exception:  # noqa: BLE001
                 log.exception("record_round failed user=%s room=%s", p.user_id, self.id)
@@ -742,12 +769,20 @@ class Room:
         self.notice = reason
         self.group_answer = None
 
-    def reveal(self, pid: str) -> dict:
-        if not self.is_host(pid):
-            raise ValueError("只有房主可以揭底")
-        if self.phase != "playing":
+    def give_up(self, pid: str) -> dict:
+        player = self.players.get(pid)
+        if self.phase != "playing" or not self.puzzle or not player or not player.online:
+            raise ValueError("现在不在对局中")
+        if player.finished:
             return self.snapshot()
-        self._reveal("房主揭底")
+        if not player.has_progress:
+            raise ValueError("先完成一次有效推理，再放弃并查看汤底")
+        store.record_puzzle_reveals(self.puzzle["id"], [player.user_id], self.round_id)
+        player.gave_up = True
+        player.guess_feedback = ""
+        self._cancel_group_for(pid)
+        self._push("system", f"{player.name} 放弃本局，留在房间旁观")
+        self._reveal_if_finished()
         return self.snapshot()
 
     def end_round(self, pid: str) -> dict:
@@ -759,6 +794,7 @@ class Room:
         self._settle()
         self.phase = "lobby"
         self.puzzle = None
+        self.round_id = None
         self.group_answer = None
         self.departed.clear()
         self.confirmed.clear()
@@ -781,6 +817,7 @@ class Room:
             p.last_talk_at = 0.0
             p.watching = False
             p.solved = False
+            p.gave_up = p.has_progress = p.replay = False
         self._push("system", "回到大厅，重新选一碗汤")
         return self.snapshot()
 
@@ -813,7 +850,12 @@ class Room:
                 "accepted": pid in proposal.confirmed,
                 "expires_at": proposal.expires_at,
             }
+        reveal = None
+        if self.puzzle and player.finished:
+            reveal = {"truth": self.puzzle["truth"], "core": self.puzzle["core"]}
         return {"guess_feedback": player.guess_feedback, "group_answer": group,
+                "reveal": reveal, "replay": player.replay,
+                "can_give_up": self.phase == "playing" and player.has_progress and not player.finished,
                 "voted_for": self.vote.ballots.get(pid) if self.vote else None}
 
     def snapshot(self) -> dict:
@@ -845,9 +887,6 @@ class Room:
             "history": self.history[-40:],
             "notice": self.notice,
             "vote": self.vote.public() if self.vote else None,
-            "reveal": (
-                {"truth": pz["truth"], "core": pz["core"]} if (pz and self.phase == "revealed") else None
-            ),
         }
 
 

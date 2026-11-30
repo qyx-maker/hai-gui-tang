@@ -134,8 +134,8 @@ async def check_game_flow() -> None:
 async def _flow_body() -> None:
 
     room = Room("test")
-    a = room.join(1, "甲")
-    b = room.join(2, "乙")
+    a = room.join(301, "甲")
+    b = room.join(302, "乙")
     assert room.phase == "lobby"
 
     snap = room.start(a.id, "seven_minutes")
@@ -168,16 +168,16 @@ async def _flow_body() -> None:
     assert room.asks_used == used_before + 2
     assert room.snapshot()["board"]["openers_shown"] == [0]
 
-    # 房主才能揭底
-    try:
-        room.reveal(b.id)
-        raise AssertionError("非房主不该能揭底")
-    except ValueError:
-        pass
-    room.reveal(a.id)
+    # 放弃只解锁自己的汤底，其他人仍能继续。
+    spectator = room.join(350, "观众")
+    room.watch(spectator.id)
+    room.give_up(b.id)
+    assert room.phase == "playing" and room.private_state(b.id)["reveal"]["truth"]
+    assert room.private_state(a.id)["reveal"] is None
+    room.give_up(a.id)
     final = room.snapshot()
     assert final["phase"] == "revealed"
-    assert final["reveal"]["truth"]
+    assert "reveal" not in final and room.private_state(spectator.id)["reveal"] is None
     assert final["ranking"][0]["rank"] == 1
     print(f"✓ 房间流程：轮转 / 预算 / 评分 / 提示 / 揭底 / 排名 正常（{len(final['history'])} 条记录）")
     print("  最终排名：" + "，".join(f"{r['name']} {r['score']}分" for r in final["ranking"]))
@@ -186,9 +186,9 @@ async def _flow_body() -> None:
     from server import store as store_mod
 
     summ = store_mod.usage_summary()
-    assert 1 in summ and summ[1]["calls"] >= 1, summ
-    assert summ[1]["tokens"] > 0
-    print(f"✓ 用量入库：玩家1 {summ[1]['calls']} 次 / {summ[1]['tokens']} tokens")
+    assert a.user_id in summ and summ[a.user_id]["calls"] >= 1, summ
+    assert summ[a.user_id]["tokens"] > 0
+    print(f"✓ 用量入库：甲 {summ[a.user_id]['calls']} 次 / {summ[a.user_id]['tokens']} tokens")
 
 
 async def check_leaving() -> None:
@@ -371,6 +371,12 @@ async def check_private_completion() -> None:
     room = Room("completion")
     a, b, c, d = [room.join(store.create_user(name, "test-pass-123", status="active"), name) for name in names]
     room.start(a.id, "seven_minutes")
+    try:
+        room.give_up(a.id)
+    except ValueError as err:
+        assert "有效推理" in str(err)
+    else:
+        raise AssertionError("开局直接暴露了汤底")
     def answer(fact, repeat=False):
         return {"answer": "是", "score": 3, "repeat": repeat, "new_facts": [fact], "split": "", "comment": "", "coach": ""}
 
@@ -383,7 +389,9 @@ async def check_private_completion() -> None:
         a.last_ask_at = 0
         await room.ask(a.id, "通关原句只给主持人")
     assert a.solved and room.phase == "playing"
-    assert room.snapshot()["reveal"] is None and "通关原句" not in str(room.snapshot())
+    assert "reveal" not in room.snapshot() and "通关原句" not in str(room.snapshot())
+    assert room.private_state(a.id)["reveal"]["truth"] == room.puzzle["truth"]
+    assert room.private_state(b.id)["reveal"] is None
     assert room.current_player_id() == b.id
     for action in (room.talk(a.id, "发言"), room.guess(a.id, "继续答"), room.judge_talk(a.id, "再引导")):
         try:
@@ -415,7 +423,46 @@ async def check_private_completion() -> None:
     room.end_round(b.id)
     assert store.player_profile(a.user_id)["rank_rounds"] == 1
     assert store.player_profile(a.user_id)["rank"]["name"] == "定段中"
-    print("✓ 个人累计通关、私密答案、组队确认、旁观禁言和排位结算")
+    replay = Room("completion-replay")
+    again = replay.join(a.user_id, a.name)
+    replay.start(again.id, "seven_minutes")
+    assert replay.private_state(again.id)["replay"] and replay.private_state(again.id)["reveal"] is None
+    with patch.object(host, "judge_guess", AsyncMock(return_value={"matched": ["f4", "f5"]})):
+        await replay.guess(again.id, "答对已看过的汤")
+    assert again.solved and store.player_profile(a.user_id)["rank_rounds"] == 1
+    assert store.player_profile(a.user_id)["rounds"] == 1
+    print("✓ 个人与组队通关、汤底私发、旁观禁言、结算及跨房复玩防刷")
+
+
+async def check_give_up() -> None:
+    uid = store.create_user("主动放弃", "test-pass-123", status="active")
+    room = Room("give-up")
+    player = room.join(uid, "主动放弃")
+    room.start(player.id, "seven_minutes")
+    with patch.object(host, "judge_guess", AsyncMock(return_value={"matched": ["f4"]})):
+        await room.guess(player.id, "只猜中一半")
+    assert room.private_state(player.id)["can_give_up"]
+    room.give_up(player.id)
+    assert room.phase == "revealed" and player.gave_up and not player.solved
+    assert room.private_state(player.id)["reveal"]
+    assert store.player_profile(uid)["rounds"] == store.player_profile(uid)["rank_rounds"] == 0
+    room.leave(player.id, hard=True)
+    assert room.join(uid, player.name).gave_up and room.private_state(player.id)["reveal"]
+    room.start(player.id, "seven_minutes")
+    assert room.private_state(player.id)["replay"] and room.private_state(player.id)["reveal"] is None
+    print("✓ 已参与才可放弃、放弃不入战绩、同局重连可恢复汤底")
+
+
+def check_import_analysis() -> None:
+    surface = "他每晚看到对面的空屋亮灯七分钟。"
+    truth = "街对面的广告屏正好会映在空屋窗上，每轮七分钟。"
+    result = host._normalize_analysis({"ready": True, "draft": {
+        "facts": [{"id": "f1", "text": "广告屏反光"}], "keystones": ["f1"],
+        "surface": "擅自改写的汤面", "truth": "擅自改写的汤底", "forbidden": ["空屋", "广告屏"],
+    }}, "", None, original=(surface, truth))["draft"]
+    assert result["surface"] == [surface] and result["truth"] == truth
+    assert result["keystones"] == ["f1"] and result["forbidden"] == ["广告屏"]
+    print("✓ 完整导入只提取判定资料，保留原汤面、汤底")
 
 
 def check_rank_placement() -> None:
@@ -445,6 +492,8 @@ async def main() -> None:
     await check_leaving()
     await check_failure_paths()
     await check_private_completion()
+    await check_give_up()
+    check_import_analysis()
     check_rank_placement()
     if "--llm" in sys.argv:
         print("--- 真实调用主持人 ---")

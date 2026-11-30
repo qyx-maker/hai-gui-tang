@@ -98,25 +98,35 @@
   </header>
   <main class="creator-main">
     <section class="panel">
-      <h3>写灵感</h3>
-      <label for="pzDirection">发展方向 · 可选</label>
-      <input id="pzDirection" maxlength="300" placeholder="比如：走身份反转，保留温情结尾">
-      <label for="pzTitle">标题 · 可留空让主持人起</label>
+      <div class="seg" id="creatorMode" role="group" aria-label="出题方式">
+        <button id="pzModeImport" class="on" aria-pressed="true">导入完整汤</button>
+        <button id="pzModeInspire" aria-pressed="false">灵感创作</button>
+      </div>
+      <label for="pzTitle">标题</label>
       <input id="pzTitle" maxlength="20" placeholder="比如「多盛的一碗饭」">
-      <label for="pzInspiration">灵感、混合草稿或补充</label>
-      <textarea id="pzInspiration" rows="5" maxlength="4000"
-        placeholder="可以一起写发生了什么、真正原因、想埋的线索，或者写下对当前稿的修改想法。"></textarea>
-      <button id="pzAnalyze" class="primary">让主持人整理草稿</button>
-      <p class="msg" id="pzMsg"></p>
+      <div id="pzInspireFields" hidden>
+        <label for="pzDirection">发展方向 · 可选</label>
+        <input id="pzDirection" maxlength="300" placeholder="比如：走身份反转，保留温情结尾">
+        <label for="pzInspiration">灵感或补充草稿</label>
+        <textarea id="pzInspiration" rows="5" maxlength="4000"
+          placeholder="可以一起写异常现象、真正原因、想埋的线索，或你想调整的设定。"></textarea>
+        <button id="pzAnalyze" class="primary">让主持人整理草稿</button>
+        <p class="msg" id="pzMsg" role="status"></p>
+      </div>
     </section>
 
-    <section class="panel" id="pzParams" hidden>
-      <h3>确认出题稿</h3>
-      <p class="hint">可以直接编辑，也可以回到上方补充灵感，让主持人在这版上继续整理。</p>
+    <section class="panel" id="pzParams">
+      <h3 id="pzParamsTitle">完整出题稿</h3>
       <label for="pzSurface">汤面 · 玩家开局看到</label>
       <textarea id="pzSurface" rows="4" maxlength="600"></textarea>
-      <label for="pzTruth">汤底 · 揭底时公开</label>
+      <label for="pzTruth">汤底 · 玩家通关或放弃后可见</label>
       <textarea id="pzTruth" rows="5" maxlength="4000"></textarea>
+      <div id="pzImportKeys">
+        <label for="pzKeyText">通关点 · 一到两条，每行一条</label>
+        <textarea id="pzKeyText" rows="2" placeholder="写下玩家必须猜中的关键事实"></textarea>
+        <button id="pzExtract" class="ghost">请主持人提取通关点</button>
+        <p class="msg" id="pzExtractMsg" role="status"></p>
+      </div>
       <label for="pzTwist">核心反转 · 创作备注</label>
       <textarea id="pzTwist" rows="2" maxlength="600"></textarea>
       <label for="pzHiddenInfo">隐藏信息 · 创作备注</label>
@@ -291,6 +301,7 @@
       <button id="talkBtn" class="ghost">讨论</button>
       <button id="guessBtn" class="ghost">交答案</button>
       <button id="groupToggle" class="ghost" aria-pressed="false" hidden>邀请队友</button>
+      <button id="giveUpBtn" class="ghost" title="完成一次有效推理后可用">放弃并看汤底</button>
       <span class="dim small">Enter 发送 · Shift+Enter 换行</span>
     </div>
   </footer>

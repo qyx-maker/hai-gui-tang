@@ -101,8 +101,30 @@ async def main() -> int:
     env["HAIGUITANG_ADMIN_PASSWORD"] = ADMIN_PW
     env["HAIGUITANG_ALLOW_REGISTER"] = "0"
 
+    server = """
+import sys
+import uvicorn
+from server import host, puzzles
+
+async def answer(puzzle, context, text):
+    return {"answer": "否", "score": 1, "new_facts": [], "repeat": False,
+            "comment": "", "coach": "", "split": ""}
+
+async def guess(puzzle, text):
+    return {"matched": list(puzzles.completion_keys(puzzle))}
+
+async def analyze(surface, truth, title, *, preserve_text=False, **kwargs):
+    assert preserve_text
+    return {"ready": True, "draft": {"surface": "模型重新写的汤面", "truth": "模型重新写的汤底",
+            "facts": [{"id": "f1", "text": "他用假时间骗自己起床"}], "keystones": ["f1"]}}
+
+host.judge_answer = answer
+host.judge_guess = guess
+host.analyze_puzzle = analyze
+uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
+"""
     proc = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "server.app:app", "--port", str(PORT), "--log-level", "warning"],
+        [sys.executable, "-c", server, str(PORT)],
         cwd=ROOT,
         env=env,
         stdout=subprocess.DEVNULL,
@@ -165,26 +187,46 @@ async def main() -> int:
         assert st_a["phase"] == "playing" and st_a["card"]["surface"], st_a
         print("✓ 玩家也进入 playing，并拿到汤面")
 
+        # 旧揭底协议也只能尝试个人放弃，房主身份不会解锁汤底。
+        await wo.send(json.dumps({"type": "reveal"}))
+        msg = await recv_until(wo, "error", timeout=10)
+        assert "有效推理" in str(msg), msg
+
         # 轮到谁就谁问
         turn = st["state"]["turn"]
-        asker = {id_a: wa, id_b: wb, id_owner: wo}[turn]
-        try:
-            await asker.send(json.dumps({"type": "ask", "text": "这件事发生在室内吗？"}))
-            await recv_until(asker, "state", timeout=40)
-            print("✓ 提问拿到了回应（主持人已作答）")
-        except TimeoutError:
-            print("· 提问超时（可能没轮到该玩家），跳过")
+        sockets = {id_a: wa, id_b: wb, id_owner: wo}
+        asker = sockets[turn]
+        solver, spectator = [ws for ws in sockets.values() if ws is not asker]
+        await asker.send(json.dumps({"type": "ask", "text": "这件事发生在室内吗？"}))
+        async with asyncio.timeout(8):
+            while not (msg := await recv_until(asker, "state"))["private"]["can_give_up"]:
+                pass
+        assert msg["private"]["reveal"] is None
+        await asker.send(json.dumps({"type": "give_up"}))
+        async with asyncio.timeout(8):
+            while not (msg := await recv_until(asker, "state"))["private"]["reveal"]:
+                pass
+        assert msg["state"]["phase"] == "playing" and "reveal" not in msg["state"]
 
-        # 猜错扣分由 smoke.py 覆盖（那里主持人被 mock，结果稳定），不在这里赌模型时序
+        await solver.send(json.dumps({"type": "guess", "text": "这是私下提交的完整答案"}))
+        async with asyncio.timeout(8):
+            while not (msg := await recv_until(solver, "state"))["private"]["reveal"]:
+                pass
+        assert msg["state"]["phase"] == "playing" and "reveal" not in msg["state"]
+        assert "私下提交的完整答案" not in str(msg["state"])
+        await spectator.send(json.dumps({"type": "watch"}))
+        async with asyncio.timeout(8):
+            while (msg := await recv_until(spectator, "state"))["state"]["phase"] != "revealed":
+                assert msg["private"]["reveal"] is None
+        assert "reveal" not in msg["state"] and msg["private"]["reveal"] is None
+        print("✓ 放弃者和通关者各自看到汤底，旁观者在结算后仍不收到汤底")
 
-        # 房主揭底
-        await wo.send(json.dumps({"type": "reveal"}))
-        try:
-            msg = await recv_until(wo, "state", timeout=10)
-            if msg["state"].get("phase") == "revealed":
-                print("✓ 房主揭底成功")
-        except TimeoutError:
-            print("· 揭底检查跳过")
+        await wo.send(json.dumps({"type": "end"}))
+        async with asyncio.timeout(8):
+            while (msg := await recv_until(spectator, "state"))["state"]["phase"] != "lobby":
+                assert "reveal" not in msg["state"] and msg["private"]["reveal"] is None
+        assert msg["private"]["reveal"] is None
+        print("✓ 房主不能强制公开汤底，回大厅也不会泄露")
 
         # 入房的普通玩家可以投稿，其他成员马上可选，作者身份无法绕过隔离。
         draft = {
@@ -198,6 +240,12 @@ async def main() -> int:
             "core": "他用提前的闹钟对抗自己的拖延",
             "facts": [{"id": "f1", "text": "闹钟被他调快了十分钟"}],
         }
+        code, extracted = req("/api/puzzles/analyze", "POST", {
+            "surface": draft["surface"], "truth": draft["truth"], "preserve_text": True,
+        }, ta)
+        assert code == 200 and extracted["ready"], (code, extracted)
+        assert extracted["draft"]["surface"] == draft["surface"] and extracted["draft"]["truth"] == draft["truth"]
+        assert extracted["draft"]["keystones"] == ["f1"]
         code, r = req(f"/api/rooms/{room}/puzzles", "POST", draft, ta)
         assert code == 200, (code, r)
         pid = r["puzzle"]["id"]

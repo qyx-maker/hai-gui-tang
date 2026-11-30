@@ -152,6 +152,13 @@ puzzles = Table(
     Column("created_at", Float, nullable=False),
 )
 
+puzzle_reveals = Table(
+    "puzzle_reveals", metadata,
+    Column("user_id", Integer, primary_key=True),
+    Column("puzzle_id", String(40), primary_key=True),
+    Column("first_round_id", String(32), nullable=False),
+)
+
 _engine: Engine | None = None
 
 
@@ -618,9 +625,13 @@ def recent_usage(user_id: int, limit: int = 10) -> list[dict]:
 def delete_user(user_id: int) -> None:
     """删账号：先清他名下的房间，再删会话和账号。用量记录保留（审计用）。"""
     with engine().begin() as c:
-        c.execute(delete(puzzles).where(puzzles.c.room_code.in_(select(rooms.c.code).where(rooms.c.host_id == user_id))))
+        room_codes = select(rooms.c.code).where(rooms.c.host_id == user_id)
+        room_puzzles = puzzles.c.room_code.in_(room_codes)
+        c.execute(delete(puzzle_reveals).where(puzzle_reveals.c.puzzle_id.in_(select(puzzles.c.id).where(room_puzzles))))
+        c.execute(delete(puzzles).where(room_puzzles))
         c.execute(delete(rooms).where(rooms.c.host_id == user_id))
         c.execute(delete(sessions).where(sessions.c.user_id == user_id))
+        c.execute(delete(puzzle_reveals).where(puzzle_reveals.c.user_id == user_id))
         c.execute(delete(users).where(users.c.id == user_id))
 
 
@@ -643,6 +654,26 @@ def recent_audit(limit: int = 50) -> list[dict]:
 
 
 # ---------------- 题库 ----------------
+
+def first_puzzle_reveal(user_id: int, puzzle_id: str) -> str | None:
+    stmt = select(puzzle_reveals.c.first_round_id).where(
+        puzzle_reveals.c.user_id == user_id, puzzle_reveals.c.puzzle_id == puzzle_id,
+    )
+    with engine().connect() as c:
+        return c.scalar(stmt)
+
+
+def record_puzzle_reveals(puzzle_id: str, user_ids: list[int], round_id: str) -> None:
+    with engine().begin() as c:
+        for uid in sorted(set(user_ids)):
+            # 按账号串行记录，SQLite 和 MySQL 都只保留第一次看到汤底的来源。
+            c.execute(update(users).where(users.c.id == uid).values(id=users.c.id))
+            existing = c.scalar(select(puzzle_reveals.c.first_round_id).where(
+                puzzle_reveals.c.user_id == uid, puzzle_reveals.c.puzzle_id == puzzle_id,
+            ).with_for_update())
+            if existing is None:
+                c.execute(insert(puzzle_reveals).values(user_id=uid, puzzle_id=puzzle_id, first_round_id=round_id))
+
 
 def seed_puzzles(items: list[dict]) -> int:
     """按 ID 补齐新内置题，保留已有题的编辑和下架状态。"""
@@ -774,6 +805,7 @@ def update_puzzle(puzzle_id: str, data: dict, actor_id: int | None = None) -> di
 
 def delete_puzzle(puzzle_id: str) -> bool:
     with engine().begin() as c:
+        c.execute(delete(puzzle_reveals).where(puzzle_reveals.c.puzzle_id == puzzle_id))
         res = c.execute(delete(puzzles).where(puzzles.c.id == puzzle_id))
         return bool(res.rowcount)
 

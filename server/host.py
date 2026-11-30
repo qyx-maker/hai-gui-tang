@@ -397,6 +397,15 @@ ANALYZE_PROMPT = """你是海龟汤（情境猜谜）的策划编辑。作者可
 
 _TYPES = {"物理机制", "身份错位", "语义陷阱", "数字诡计", "红汤现场", "人心长期行为"}
 
+IMPORT_PROMPT = """你为一碗已写完的海龟汤提取主持人的通关标准，只依据原汤底，不补充设定。
+列出 1–2 条必须猜中的事实，编号 f1、f2。core 用一句话概括它们。
+accepted 列出合理的同义说法，reject 列出容易混淆的错误结论。
+forbidden 列出一说就泄底且汤面未提到的词，openers 提供不包含答案的提问方向。
+只输出 JSON，不重写或复述汤面、汤底。
+正常：{"ready":true,"draft":{"core":"关键结论","facts":[{"id":"f1","text":"必解事实"}],"keystones":["f1"],"accepted":[],"reject":[],"forbidden":[],"openers":[]}}
+汤底有矛盾或缺失关键原因：{"ready":false,"questions":["需要作者解释的一个问题"]}。
+"""
+
 
 def _as_lines(v) -> list[str]:
     if isinstance(v, list):
@@ -408,6 +417,7 @@ def _as_lines(v) -> list[str]:
 async def analyze_puzzle(
     surface: str, truth: str, title_hint: str = "", *,
     inspiration: str = "", direction: str = "", twist: str = "", hidden_info: str = "",
+    preserve_text: bool = False,
 ) -> dict:
     """从创作方向、混合草稿和已有版本整理出题稿。"""
 
@@ -423,22 +433,22 @@ async def analyze_puzzle(
             ("暂定标题", title_hint),
         )
         user = "\n\n".join(f"## {label}\n{value}" for label, value in sections if value.strip())
-
         last_err: Exception | None = None
         for _ in range(config.MAX_RETRY + 1):
             try:
                 resp = client.chat.completions.create(
                     model=config.MODEL,
                     messages=[
-                        {"role": "system", "content": ANALYZE_PROMPT},
+                        {"role": "system", "content": IMPORT_PROMPT if preserve_text else ANALYZE_PROMPT},
                         {"role": "user", "content": user},
                     ],
                     temperature=0.3,
                     response_format={"type": "json_object"},
-                    max_tokens=1400,
+                    max_tokens=800 if preserve_text else 1400,
                 )
                 data = _extract_json(resp.choices[0].message.content or "")
-                return _normalize_analysis(data, title_hint, resp)
+                original = (surface, truth) if preserve_text else None
+                return _normalize_analysis(data, title_hint, resp, original=original)
             except Exception as e:  # noqa: BLE001
                 last_err = e
                 continue
@@ -447,7 +457,7 @@ async def analyze_puzzle(
     return await asyncio.to_thread(_call)
 
 
-def _normalize_analysis(data: dict, title_hint: str, resp) -> dict:
+def _normalize_analysis(data: dict, title_hint: str, resp, *, original: tuple[str, str] | None = None) -> dict:
     """模型输出不一定规矩，这里把它压成能直接用的形状。"""
     usage = _usage_of(resp)
 
@@ -489,14 +499,16 @@ def _normalize_analysis(data: dict, title_hint: str, resp) -> dict:
         if text:
             facts.append({"id": f"f{i}", "text": text[:120]})
     if not facts:
+        if original:
+            raise ValueError("完整导入的判定标准缺少通关点")
         facts = [{"id": "f1", "text": (data.get("core") or "核心机制").strip()[:120]}]
 
     # 禁词不能出现在汤面里，否则这条禁词是废的（汤面已经说出来了）
-    surface_lines = _as_lines(data.get("surface"))
-    truth = str(data.get("truth") or "").strip()
+    surface_lines = _as_lines(original[0] if original else data.get("surface"))
+    truth = original[1] if original else str(data.get("truth") or "").strip()
     twist = str(data.get("twist") or "").strip()
     hidden_info = "\n".join(_as_lines(data.get("hidden_info")))
-    if len("\n".join(surface_lines)) < 10 or len(truth) < 10 or not twist or not hidden_info:
+    if len("\n".join(surface_lines)) < 10 or len(truth) < 10 or (not original and (not twist or not hidden_info)):
         raise ValueError("出题稿缺少完整的汤面、汤底、反转或隐藏信息")
     if len("\n".join(surface_lines)) > 600:
         raise ValueError("生成的汤面太长")

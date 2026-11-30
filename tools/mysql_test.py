@@ -31,7 +31,7 @@ def main() -> int:
 
     # 重复跑时先清表（puzzles 保留，验证"表非空就不重复导入"）
     with store.engine().begin() as c:
-        for t in (store.audit_log, store.usage_log, store.sessions, store.rooms, store.users):
+        for t in (store.audit_log, store.usage_log, store.sessions, store.rooms, store.puzzle_reveals, store.users):
             c.execute(delete(t))
 
     n = store.seed_puzzles(puzzles.PUZZLES)
@@ -79,8 +79,16 @@ def main() -> int:
     assert store.get_user(uid)["status"] == "banned"
     print("✓ 状态变更正常")
 
+    assert store.first_puzzle_reveal(uid, "seven_minutes") is None
+    store.record_puzzle_reveals("seven_minutes", [uid, uid], "first-round")
+    store.record_puzzle_reveals("seven_minutes", [uid], "second-round")
+    store.drop_sessions_for_user(uid)
+    assert store.first_puzzle_reveal(uid, "seven_minutes") == "first-round"
+    print("✓ 汤底查看记录只保留首次来源")
+
     store.delete_user(uid)
     assert store.get_user(uid) is None
+    assert store.first_puzzle_reveal(uid, "seven_minutes") is None
     assert store.get_room(room["code"]) is None, "删用户应连带删掉他建的房间"
     print("✓ 删除账号连带房间")
 

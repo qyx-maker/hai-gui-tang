@@ -25,7 +25,7 @@
     privateRound: {},
     groupMode: false,
     teammates: new Set(),
-    revealArmed: false,
+    giveUpTimer: null,
     leaveArmed: false,
     leaving: false,
     pendingRoom: null,
@@ -434,6 +434,8 @@
     const stick = nearBottom($("#center"));
     const key = `${s.room}|${s.phase}|${s.card ? s.card.id : ""}`;
     if (key !== S.lastKey) {
+      clearTimeout(S.giveUpTimer);
+      S.giveUpTimer = null;
       S.lastKey = key;
       S.lastSeq = 0;
       $("#feed").innerHTML = "";
@@ -454,11 +456,12 @@
     $("#play").hidden = isLobby;
 
     if (isLobby) {
+      renderReveal();
       renderLobby(s);
     } else {
       renderSurface(s);
       appendHistory(s.history);
-      renderReveal(s);
+      renderReveal();
     }
 
     renderSide(s);
@@ -619,17 +622,19 @@
     return null;
   }
 
-  function renderReveal(s) {
+  function renderReveal() {
     const box = $("#revealBox");
-    if (!s.reveal) {
+    const reveal = S.privateRound.reveal;
+    if (!reveal) {
+      box.replaceChildren();
       box.hidden = true;
       return;
     }
     box.hidden = false;
     box.innerHTML = "";
     box.appendChild(el("h3", "", "汤 底"));
-    s.reveal.truth.split("\n").forEach((l) => box.appendChild(el("p", "", l)));
-    box.appendChild(el("div", "core", "一句话：" + s.reveal.core));
+    reveal.truth.split("\n").forEach((l) => box.appendChild(el("p", "", l)));
+    if (reveal.core) box.appendChild(el("div", "core", "一句话：" + reveal.core));
   }
 
   function amWatching() {
@@ -650,7 +655,7 @@
       if (S.me && r.id === S.me.id) nm.appendChild(el("span", "me", "我"));
       li.appendChild(nm);
       li.appendChild(
-        el("span", r.solved ? "st solved" : "st", r.solved ? "已通关" : !r.online ? "离线" : r.watching ? "旁观" : `${r.hits}中/${r.asks}问`)
+        el("span", r.solved ? "st solved" : "st", r.solved ? "已通关" : r.gave_up ? "已放弃" : !r.online ? "离线" : r.watching ? "旁观" : `${r.hits}中/${r.asks}问`)
       );
       li.appendChild(el("span", "sc", String(r.score)));
       li.onclick = () => openPlayerCard(r);
@@ -686,7 +691,7 @@
         backIn.onclick = () => send({ type: "unwatch" });
         act.appendChild(backIn);
       }
-      if (!ownSeat()?.solved && !amWatching()) {
+      if (!ownSeat()?.solved && !ownSeat()?.gave_up && !amWatching()) {
         const hint = el("button", "", "买一条方向（-2 问）");
         hint.onclick = () => send({ type: "hint" });
         act.appendChild(hint);
@@ -698,22 +703,6 @@
       }
 
       if (isHost) {
-        const rev = el("button", "danger", S.revealArmed ? "再点一次确认揭底" : "揭底并结束");
-        rev.onclick = () => {
-          if (!S.revealArmed) {
-            S.revealArmed = true;
-            renderSide(S.state);
-            setTimeout(() => {
-              S.revealArmed = false;
-              if (S.state) renderSide(S.state);
-            }, 4000);
-            return;
-          }
-          S.revealArmed = false;
-          send({ type: "reveal" });
-        };
-        act.appendChild(rev);
-
         const endBtn = el("button", "", "结束本局 · 回大厅");
         endBtn.onclick = () => send({ type: "end" });
         if (!S.room?.practice) act.appendChild(endBtn);
@@ -746,7 +735,7 @@
     if (amWatching()) return "leave";
     const isHost = !!(S.me && S.state.host === S.me.id);
     if (isHost) return "back";
-    if (ownSeat()?.solved) return "leave";
+    if (ownSeat()?.solved || ownSeat()?.gave_up) return "leave";
     return phase === "playing" ? "watch" : "leave";
   }
 
@@ -799,7 +788,7 @@
   }
 
   function eligibleTeammates(s) {
-    return s.players.filter((p) => p.id !== S.me?.id && p.online && !p.watching && !p.solved);
+    return s.players.filter((p) => p.id !== S.me?.id && p.online && !p.watching && !p.solved && !p.gave_up);
   }
 
   function renderComposer(s) {
@@ -807,14 +796,17 @@
     const playing = s.phase === "playing";
     composer.hidden = !playing;
     const seat = ownSeat();
-    const canPlay = playing && seat && !seat.watching && !seat.solved;
+    const canPlay = playing && seat && !seat.watching && !seat.solved && !seat.gave_up;
     $("#app").dataset.canPlay = !!canPlay;
     renderGroupAnswer(canPlay ? S.privateRound.group_answer : null);
     const feedback = $("#guessFeedback");
-    feedback.textContent = canPlay ? S.privateRound.guess_feedback || "" : "";
+    feedback.textContent = canPlay ? [S.privateRound.guess_feedback, S.privateRound.replay && "已知汤底，本局只计局内积分。"].filter(Boolean).join(" ") : "";
     feedback.hidden = !feedback.textContent;
     $("#composeInput").hidden = !canPlay;
     $("#composeActions").hidden = !canPlay;
+    const giveUp = $("#giveUpBtn");
+    giveUp.disabled = !S.privateRound.can_give_up;
+    giveUp.textContent = S.giveUpTimer ? "确认放弃（本局不计战绩）" : "放弃并看汤底";
     $("#answerTeammates").hidden = true;
     if (!playing) return;
 
@@ -824,7 +816,7 @@
     line.innerHTML = "";
 
     if (!canPlay) {
-      line.appendChild(el("b", "", seat?.solved ? "你已通关，留在房间观战。" : "你在旁观这一局。"));
+      line.appendChild(el("b", "", seat?.solved ? "你已通关，留在房间观战。" : seat?.gave_up ? "你已放弃，留在房间观战。" : "你在旁观这一局。"));
       return;
     }
 
@@ -1374,6 +1366,19 @@
   });
   $("#guessBtn").onclick = () => setMode(S.composeMode === "guess" ? "ask" : "guess");
   $("#talkBtn").onclick = () => setMode(S.composeMode === "talk" ? "ask" : "talk");
+  $("#giveUpBtn").onclick = () => {
+    if (S.giveUpTimer) {
+      clearTimeout(S.giveUpTimer);
+      S.giveUpTimer = null;
+      send({ type: "give_up" });
+    } else {
+      S.giveUpTimer = setTimeout(() => {
+        S.giveUpTimer = null;
+        renderComposer(S.state);
+      }, 5000);
+    }
+    renderComposer(S.state);
+  };
   $("#groupToggle").onclick = () => {
     S.groupMode = !S.groupMode;
     renderComposer(S.state);
@@ -1390,7 +1395,24 @@
     人心长期行为: "真相是一个人长期、有条理地把一件假事过下去",
   };
 
-  const C = { type: "", flavor: "", diff: "", pp: 6, facts: [], core: "", forbidden: [], openers: [], editingId: null, keystones: [], accepted: [], reject: [] };
+  const C = { mode: "import", revision: 0, draftReady: false, type: "", flavor: "", diff: "", pp: 6, facts: [], core: "", forbidden: [], openers: [], editingId: null, keystones: [], accepted: [], reject: [] };
+
+  function setCreatorMode(mode) {
+    C.mode = mode;
+    C.revision++;
+    const importing = mode === "import";
+    for (const [selector, active] of [["#pzModeImport", importing], ["#pzModeInspire", !importing]]) {
+      $(selector).classList.toggle("on", active);
+      $(selector).setAttribute("aria-pressed", active);
+    }
+    $("#pzInspireFields").hidden = importing;
+    $("#pzParams").hidden = !importing && !C.draftReady && !C.editingId;
+    $("#pzImportKeys").hidden = !importing || !!S.creatorRoom?.builtin;
+    $("#pzParamsTitle").textContent = importing ? "完整出题稿" : "确认出题稿";
+  }
+
+  $("#pzModeImport").onclick = () => setCreatorMode("import");
+  $("#pzModeInspire").onclick = () => setCreatorMode("inspire");
 
   function segSet(id, value) {
     document.querySelectorAll(`#${id} button`).forEach((b) => {
@@ -1432,7 +1454,9 @@
     $("#creatorTitle").textContent = room.builtin ? "优化内置汤" : "提交新汤";
     $("#creatorRoomName").textContent = room.name;
     $("#builtinEditorFields").hidden = !room.builtin;
+    $("#creatorMode").hidden = !!room.builtin;
     $("#myPuzzlesPanel").hidden = !!room.builtin;
+    setCreatorMode(room.builtin ? "import" : C.mode);
     show("creator");
     if (!room.builtin) loadMyPuzzles();
   }
@@ -1471,6 +1495,13 @@
     C.pp = d.per_player;
     $("#ppRange").value = d.per_player;
     $("#ppVal").textContent = d.per_player;
+    applyJudgingCriteria(d);
+    C.draftReady = true;
+    $("#pzParams").hidden = false;
+    $("#pzParams").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function applyJudgingCriteria(d) {
     C.facts = d.facts || [];
     C.core = d.core || "";
     C.forbidden = d.forbidden || [];
@@ -1478,6 +1509,7 @@
     C.keystones = d.keystones || [];
     C.accepted = d.accepted || [];
     C.reject = d.reject || [];
+    $("#pzKeyText").value = keyTexts().join("\n");
     if (S.creatorRoom?.builtin) {
       $("#builtinFacts").value = C.facts.map((fact) => `${fact.id} | ${fact.text}`).join("\n");
       $("#builtinKeys").value = C.keystones.join(", ");
@@ -1491,8 +1523,10 @@
       $("#factsList").appendChild(li);
     });
     $("#factsCount").textContent = `· ${C.facts.length} 条`;
-    $("#pzParams").hidden = false;
-    $("#pzParams").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function keyTexts() {
+    return C.keystones.map((id) => C.facts.find((fact) => fact.id === id)?.text).filter(Boolean);
   }
 
   function puzzleDraftInput() {
@@ -1507,17 +1541,24 @@
     };
   }
 
-  $("#pzAnalyze").onclick = async () => {
+  async function analyzeCreator(preserveText) {
     const body = puzzleDraftInput();
-    const editing = C.editingId;
+    if (preserveText) {
+      body.inspiration = "";
+      body.direction = "";
+    }
+    const input = JSON.stringify(puzzleDraftInput());
+    const keyText = $("#pzKeyText").value;
+    const revision = C.revision;
     const code = S.creatorRoom?.code;
-    const msg = $("#pzMsg");
-    if (Math.max(body.inspiration.length, body.truth.length) < 5) {
+    const msg = $(preserveText ? "#pzExtractMsg" : "#pzMsg");
+    if (preserveText ? Math.min(body.surface.length, body.truth.length) < 10 : Math.max(body.inspiration.length, body.truth.length) < 5) {
       msg.className = "msg bad";
-      msg.textContent = "先写一句五个字以上的灵感或草稿。";
+      msg.textContent = preserveText ? "先填写汤面和汤底，各至少 10 个字。" : "先写一句五个字以上的灵感或草稿。";
       return;
     }
-    const btn = $("#pzAnalyze");
+    const btn = $(preserveText ? "#pzExtract" : "#pzAnalyze");
+    const buttonLabel = btn.textContent;
     btn.disabled = true;
     btn.textContent = "主持人正在读…";
     msg.className = "msg";
@@ -1525,10 +1566,11 @@
     try {
       const r = await api("/api/puzzles/analyze", {
         method: "POST",
-        body,
+        body: { ...body, preserve_text: preserveText },
       });
 
-      if (code !== S.creatorRoom?.code || editing !== C.editingId || JSON.stringify(body) !== JSON.stringify(puzzleDraftInput())) {
+      if (code !== S.creatorRoom?.code || revision !== C.revision) return;
+      if (input !== JSON.stringify(puzzleDraftInput()) || keyText !== $("#pzKeyText").value) {
         toast("草稿已有新改动，请重新整理");
         return;
       }
@@ -1539,28 +1581,43 @@
         (r.questions || []).forEach((q) =>
           msg.appendChild(el("div", "", "· " + q))
         );
-        msg.appendChild(el("div", "dim small", "把你的选择补到草稿或发展方向里，再点一次整理。"));
+        msg.appendChild(el("div", "dim small", preserveText ? "补清汤底的原因，或手动填写通关点。" : "把你的选择补到草稿或发展方向里，再点一次整理。"));
         return;
       }
 
-      applyDraft(r.draft);
+      if (preserveText) applyJudgingCriteria(r.draft);
+      else applyDraft(r.draft);
       msg.className = "msg ok";
       msg.textContent =
-        "出题稿已整理，可以修改后保存。" +
+        (preserveText ? "已提取通关点，可以核对后保存。" : "出题稿已整理，可以修改后保存。") +
         (r.draft.keystones
           ? `通关点 ${r.draft.keystones.length} 个，猜中说法 ${(r.draft.accepted || []).length} 种。`
           : "");
     } catch (e) {
+      if (revision !== C.revision) return;
       msg.className = "msg bad";
       msg.textContent = e.message;
     } finally {
       btn.disabled = false;
-      btn.textContent = "让主持人整理草稿";
+      btn.textContent = buttonLabel;
     }
-  };
+  }
+
+  $("#pzAnalyze").onclick = () => analyzeCreator(false);
+  $("#pzExtract").onclick = () => analyzeCreator(true);
 
   function resetEditor() {
     C.editingId = null;
+    C.draftReady = false;
+    C.type = "人心长期行为";
+    C.flavor = "清汤";
+    C.diff = "中";
+    C.pp = 6;
+    segSet("segType", C.type);
+    segSet("segFlavor", C.flavor);
+    segSet("segDiff", C.diff);
+    $("#typeHint").textContent = TYPE_HINT[C.type];
+    $("#ppRange").value = $("#ppVal").textContent = C.pp;
     C.facts = [];
     C.core = "";
     C.forbidden = [];
@@ -1575,9 +1632,13 @@
     $("#pzTruth").value = "";
     $("#pzTwist").value = "";
     $("#pzHiddenInfo").value = "";
+    $("#pzKeyText").value = "";
+    $("#pzExtractMsg").textContent = "";
+    $("#factsList").replaceChildren();
+    $("#factsCount").textContent = "";
     $("#pzMsg").textContent = "";
     $("#pzSaveMsg").textContent = "";
-    $("#pzParams").hidden = true;
+    setCreatorMode("import");
     $("#pzSave").textContent = "保存这碗汤";
   }
 
@@ -1601,7 +1662,7 @@
   }
 
   $("#pzSave").onclick = async () => {
-    if ($("#pzAnalyze").disabled) return;
+    if ($("#pzAnalyze").disabled || $("#pzExtract").disabled) return;
     const code = S.creatorRoom?.code;
     if (!code) return;
     const msg = $("#pzSaveMsg");
@@ -1640,6 +1701,21 @@
       msg.className = "msg bad";
       msg.textContent = "汤面和汤底各自至少写 10 个字";
       return;
+    }
+    if (C.mode === "import" && !S.creatorRoom.builtin) {
+      const keys = $("#pzKeyText").value.split("\n").map((line) => line.trim()).filter(Boolean);
+      if (!keys.length || keys.length > 2 || new Set(keys).size !== keys.length) {
+        msg.className = "msg bad";
+        msg.textContent = "填写一到两条不同的通关点，或请主持人提取。";
+        return;
+      }
+      if (keys.join("\n") !== keyTexts().join("\n")) {
+        body.facts = keys.map((text, index) => ({ id: `f${index + 1}`, text }));
+        body.keystones = body.facts.map((fact) => fact.id);
+        body.core = keys.join("；");
+        body.accepted = [];
+        body.reject = [];
+      }
     }
     const editing = C.editingId;
     const btn = $("#pzSave");
