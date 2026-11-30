@@ -181,6 +181,15 @@
     </section>
 
     <section class="panel">
+      <h3>段位怎么算</h3>
+      <p class="hint">
+        按<b>场均排位分</b>取段。每局先按汤的难度折算：
+        每人 5 问 = 1.0 倍，8 问 = 1.6 倍，10 问 = 2.0 倍。
+        简单汤拿 10 分记 10，困难汤拿 10 分记 20——一问简单汤的问题，不等于一问困难汤的问题。
+      </p>
+    </section>
+
+    <section class="panel">
       <h3>解说员说你 <span class="dim" id="bioAt"></span></h3>
       <p id="bioText" class="bio"></p>
       <button id="bioRefresh" class="ghost">重新生成画像</button>
@@ -297,6 +306,20 @@
       <button id="pwdCancel" class="ghost">取消</button>
     </div>
     <p class="msg" id="pwdMsg"></p>
+  </div>
+</div>
+
+<div id="playerModal" class="modal" hidden>
+  <div class="card">
+    <h3 id="pmName">玩家</h3>
+    <div class="pm-rank" id="pmRank">—</div>
+    <p class="hint" id="pmNote" style="text-align:center"></p>
+    <div class="stats" id="pmStats"></div>
+    <p class="hint" style="margin:16px 0 0">最近的高光提问</p>
+    <ol class="hl" id="pmHl"></ol>
+    <div class="row" style="margin-top:16px">
+      <button id="pmClose" class="ghost">关闭</button>
+    </div>
   </div>
 </div>
 

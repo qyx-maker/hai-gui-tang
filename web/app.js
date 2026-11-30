@@ -555,6 +555,7 @@
         el("span", "st", !r.online ? "离线" : r.watching ? "旁观" : `${r.hits}中/${r.asks}问`)
       );
       li.appendChild(el("span", "sc", String(r.score)));
+      li.onclick = () => openPlayerCard(r);
       rank.appendChild(li);
     });
 
@@ -1437,6 +1438,48 @@
       btn.disabled = false;
       btn.textContent = "重新生成画像";
     }
+  };
+
+  /* ---------------- 房间内玩家简档 ---------------- */
+
+  async function openPlayerCard(r) {
+    const uid = Number(String(r.id || "").replace(/^u/, ""));
+    if (!uid) return toast("这个玩家没有账号");
+    try {
+      const { profile } = await api(`/api/players/${uid}/profile`);
+      $("#pmName").textContent = profile.username;
+      $("#pmRank").textContent = profile.rank.name;
+      $("#pmNote").textContent = profile.rank.note || "";
+
+      const s = $("#pmStats");
+      s.innerHTML = "";
+      [
+        ["场次", profile.rounds],
+        ["场均", profile.avg],
+        ["最佳", profile.best],
+      ].forEach(([k, v]) => {
+        const d = el("div", "stat");
+        d.appendChild(el("b", "", String(v)));
+        d.appendChild(el("span", "", k));
+        s.appendChild(d);
+      });
+
+      const hl = $("#pmHl");
+      hl.innerHTML = "";
+      if (!profile.highlights || !profile.highlights.length) {
+        hl.appendChild(el("li", "dim", "还没有高光"));
+      } else {
+        profile.highlights.forEach((q) => hl.appendChild(el("li", "", q)));
+      }
+      $("#playerModal").hidden = false;
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  $("#pmClose").onclick = () => ($("#playerModal").hidden = true);
+  $("#playerModal").onclick = (e) => {
+    if (e.target.id === "playerModal") $("#playerModal").hidden = true;
   };
 
   /* ---------------- 启动 ---------------- */

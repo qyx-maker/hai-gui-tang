@@ -393,6 +393,25 @@ async def api_logout(req: Request):
     return {"ok": True}
 
 
+@app.get("/api/players/{uid}/profile")
+async def api_player_card(uid: int, req: Request):
+    """房间内点别人头像看的简档：段位、场次、场均、最近两条高光。不含画像。"""
+    cur_user(req)
+    p = store.player_profile(uid)
+    if not p:
+        raise HTTPException(404, "没有这个账号")
+    return {
+        "profile": {
+            "username": p["username"],
+            "rank": p["rank"],
+            "rounds": p["rounds"],
+            "avg": p["avg"],
+            "best": p["best"],
+            "highlights": (p["highlights"] or [])[:2],
+        }
+    }
+
+
 @app.get("/api/me/profile")
 async def api_profile(req: Request):
     """玩家主页：段位（按场均分）、战绩、高光提问、模型画像。"""

@@ -296,8 +296,19 @@ def list_users(status: str | None = None) -> list[dict]:
         return _rows(c.execute(stmt).all())
 
 
-def record_round(user_id: int, score: int, best_q: str = "") -> None:
-    """一局结束给玩家记账：场次、总分、最佳单局、最佳提问。"""
+def record_round(user_id: int, score: int, best_q: str = "", weight: float = 1.0) -> dict:
+    """一局结束给玩家记账。
+
+    score 是这局的原始得分；weight 是这碗汤的难度系数。
+    **一问简单汤的问题不等于一问困难汤的问题**，所以累加的是折算后的分：
+
+        weight = 每人问数 / 5      （浅汤 5 问 = 1.0 倍基准）
+
+    5 问的汤拿 10 分记 10；10 问的汤拿 10 分记 20。
+    """
+    weight = max(0.4, min(4.0, float(weight or 1.0)))
+    gained = int(round(int(score or 0) * weight))
+
     with engine().begin() as c:
         row = c.execute(
             select(
@@ -308,10 +319,10 @@ def record_round(user_id: int, score: int, best_q: str = "") -> None:
             ).where(users.c.id == user_id)
         ).first()
         if row is None:
-            return
+            return {}
         rounds = int(row[0] or 0) + 1
-        total = int(row[1] or 0) + int(score or 0)
-        best = max(int(row[2] or 0), int(score or 0))
+        total = int(row[1] or 0) + gained
+        best = max(int(row[2] or 0), gained)
         hl = list(row[3] or [])
         q = (best_q or "").strip()
         if q:
@@ -321,6 +332,7 @@ def record_round(user_id: int, score: int, best_q: str = "") -> None:
             .where(users.c.id == user_id)
             .values(rounds_played=rounds, total_score=total, best_round=best, highlights=hl)
         )
+    return {"gained": gained, "weight": weight}
 
 
 def player_profile(user_id: int) -> dict:

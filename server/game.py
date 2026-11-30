@@ -454,15 +454,21 @@ class Room:
         self._push("system", f"{p.name} 回到本局")
         return self.snapshot()
 
-    def _settle(self) -> None:
+    def _settle(self) -> float:
         """本局结束结算一次：场次、总分、最佳单局、高光提问。
 
         只在真正结束（揭底 / 回大厅）时记一次，重复调用无效。
         中途走的玩家（asks=0 且 score=0）不记账，免得把场均拉低。
+
+        返回本局的难度系数（每人问数 / 5），供 UI 说明折算。
         """
         if self.settled or not self.puzzle:
-            return
+            return 0.0
         self.settled = True
+
+        pp = int(self.puzzle.get("per_player") or 5)
+        weight = max(0.4, min(4.0, pp / 5.0))
+
         for p in self.players.values():
             if p.asks <= 0 and p.score <= 0:
                 continue
@@ -471,14 +477,19 @@ class Room:
                     p.user_id,
                     p.score,
                     p.best_q if p.best >= 2 else "",
+                    weight,
                 )
             except Exception:  # noqa: BLE001
                 log.exception("record_round failed user=%s room=%s", p.user_id, self.id)
+        return weight
 
     def _reveal(self, reason: str) -> None:
-        self._settle()
+        weight = self._settle()
         self.phase = "revealed"
         self.notice = reason
+        if weight and abs(weight - 1.0) > 0.01:
+            pp = int((self.puzzle or {}).get("per_player") or 5)
+            self._push("system", f"本局每人 {pp} 问，按 {weight:.2g} 倍折算排位分")
 
     def reveal(self, pid: str) -> dict:
         if not self.is_host(pid):

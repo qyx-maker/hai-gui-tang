@@ -399,3 +399,13 @@ select:focus{border-color:var(--amber)}
   .rank-badge { font-size: 28px; }
 }
 .rankcard .bar i { min-width: 5px; }
+
+/* 房间内玩家简档 */
+.pm-rank {
+  font-family: "Songti SC", "Noto Serif SC", Georgia, serif;
+  font-size: 26px; color: var(--amber); text-align: center; margin: 6px 0 2px;
+}
+#pmStats { grid-template-columns: repeat(3, 1fr); margin-top: 14px; }
+#pmStats .stat b { font-size: 19px; }
+.rank li { cursor: pointer; }
+.rank li:hover { background: rgba(255,255,255,.03); }
