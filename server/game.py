@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections import Counter
 from uuid import uuid4
 from dataclasses import dataclass, field
 
@@ -20,6 +21,7 @@ MAX_TALK_JUDGE = 5       # 每人每局最多主动提交几次讨论判定（�
 EFFICIENCY_MAX = 3
 GROUP_ANSWER_TTL = 120
 MAX_PLAYERS = 10
+VOTE_SECONDS = 30
 
 
 @dataclass
@@ -79,9 +81,29 @@ class GroupAnswer:
     expires_at: float
 
 
+@dataclass
+class SoupVote:
+    id: str
+    electorate: set[str]
+    expires_at: float
+    ballots: dict[str, str] = field(default_factory=dict)
+
+    def winners(self) -> list[str]:
+        # 同票按候选首次获得当前选票的先后决定。
+        return [puzzle_id for puzzle_id, _ in Counter(self.ballots.values()).most_common()]
+
+    def public(self) -> dict:
+        return {
+            "id": self.id, "expires_at": self.expires_at, "eligible": len(self.electorate),
+            "voted": len(self.ballots), "counts": dict(Counter(self.ballots.values())),
+        }
+
+
 class Room:
-    def __init__(self, room_id: str):
+    def __init__(self, room_id: str, *, practice: bool = False):
         self.id = room_id
+        self.practice = practice
+        self.vote: SoupVote | None = None
         self.players: dict[str, Player] = {}
         self.order: list[str] = []
         self.host_id: str | None = None
@@ -216,11 +238,33 @@ class Room:
 
     # ---------- 开局 ----------
 
+    def cast_vote(self, pid: str, puzzle_id: str) -> tuple[SoupVote, bool]:
+        player = self.players.get(pid)
+        if self.practice or self.phase != "lobby" or player is None or not player.online:
+            raise ValueError("进房后才能在大厅投票")
+        created = self.vote is None
+        if created:
+            self.vote = SoupVote(
+                uuid4().hex, {p.id for p in self.players.values() if p.online}, time.time() + VOTE_SECONDS,
+            )
+            self.notice = ""
+        vote = self.vote
+        if time.time() >= vote.expires_at:
+            raise ValueError("这轮投票已截止")
+        if pid not in vote.electorate:
+            raise ValueError("你在投票开始后进房，可以参加下一轮")
+        if vote.ballots.get(pid) != puzzle_id:
+            vote.ballots.pop(pid, None)
+            vote.ballots[pid] = puzzle_id
+        return vote, created
+
     def start(self, pid: str, puzzle_id: str) -> dict:
         if not self.is_host(pid):
             raise ValueError("只有房主可以选汤")
         if self.phase == "playing":
             raise ValueError("先结束当前这一局")
+        if self.vote:
+            raise ValueError("投票结束后会自动开局")
         puzzle = store.get_puzzle(puzzle_id)
         if not puzzle:
             raise ValueError("没有这碗汤")
@@ -668,7 +712,7 @@ class Room:
 
     def _settle(self, ranked: bool = False) -> None:
         """结算战绩；未揭底直接回大厅只记旧口径战绩。"""
-        if self.settled or not self.puzzle:
+        if self.settled or not self.puzzle or self.practice:
             return
         self.settled = True
 
@@ -769,7 +813,8 @@ class Room:
                 "accepted": pid in proposal.confirmed,
                 "expires_at": proposal.expires_at,
             }
-        return {"guess_feedback": player.guess_feedback, "group_answer": group}
+        return {"guess_feedback": player.guess_feedback, "group_answer": group,
+                "voted_for": self.vote.ballots.get(pid) if self.vote else None}
 
     def snapshot(self) -> dict:
         pz = self.puzzle
@@ -799,6 +844,7 @@ class Room:
             "board": board,
             "history": self.history[-40:],
             "notice": self.notice,
+            "vote": self.vote.public() if self.vote else None,
             "reveal": (
                 {"truth": pz["truth"], "core": pz["core"]} if (pz and self.phase == "revealed") else None
             ),

@@ -18,6 +18,7 @@ os.environ["HAIGUITANG_DB"] = str(_TMPDB)
 
 from server import host, puzzles, store  # noqa: E402
 from server.game import Room  # noqa: E402
+from server.library import HALL_PUZZLES  # noqa: E402
 
 
 def check_puzzles() -> None:
@@ -59,6 +60,42 @@ def check_sanitize() -> None:
     assert clean["coach"] == "", clean          # 含禁词被清空
     assert clean["new_facts"] == ["f2"], clean
     print("✓ 后处理：答案白名单 / 分数夹紧 / 泄底词过滤 正常")
+
+
+async def check_hall() -> None:
+    from server.app import _await_soup_vote, _finish_soup_vote
+
+    assert len(HALL_PUZZLES) == len({p["id"] for p in HALL_PUZZLES})
+    for puzzle in HALL_PUZZLES:
+        assert puzzle["series"] in puzzles.BUILTIN_SERIES[1:]
+        assert len(puzzles.completion_keys(puzzle)) == 2
+        assert all(word not in "".join(puzzle["surface"]) for word in puzzle["forbidden"])
+    assert store.seed_puzzles(HALL_PUZZLES) == len(HALL_PUZZLES)
+    store.set_puzzle_status("return_ticket", "hidden")
+    assert store.seed_puzzles(HALL_PUZZLES) == 0
+    assert store.get_puzzle("return_ticket")["status"] == "hidden"
+
+    room = Room("hall-test")
+    a, b = (room.join(uid, f"玩家{uid}") for uid in (401, 402))
+    vote, created = room.cast_vote(a.id, "silent_meter")
+    assert created and vote.public()["counts"] == {"silent_meter": 1}
+    assert room.private_state(b.id)["voted_for"] is None
+    assert not room.cast_vote(a.id, "jade_rubbing")[1]
+    assert room.snapshot()["vote"]["counts"] == {"jade_rubbing": 1}
+    vote.expires_at = 0
+    await _await_soup_vote(room, vote)
+    assert room.puzzle["id"] == "jade_rubbing"
+    assert not _finish_soup_vote(room, vote)
+
+    uid = store.create_user("教程玩家", "test-pass-123", status="active")
+    practice = Room("tutorial-test", practice=True)
+    player = practice.join(uid, "教程玩家")
+    practice.start(player.id, "seven_minutes")
+    with patch.object(host, "judge_guess", AsyncMock(return_value={"matched": ["f4", "f5"]})):
+        await practice.guess(player.id, "确认广告屏和反光")
+    profile = store.player_profile(uid)
+    assert practice.phase == "revealed" and profile["rounds"] == profile["rank_rounds"] == 0
+    print("✓ 大厅题库增量导入、下架保留、投票可改、教程独立结算")
 
 
 async def check_game_flow() -> None:
@@ -313,6 +350,10 @@ async def check_llm() -> None:
     assert g["correct"] and set(g["matched"]) == puzzles.completion_keys(p)
     partial = await host.judge_guess(p, "光不是从空着的房间里发出来的")
     assert not partial["correct"], partial
+    jade = store.get_puzzle("jade_rubbing")
+    jade_guess = await host.judge_guess(jade, "那张纸是从原玉佩上压出来的印，透过纸从背后看所以左右反了。")
+    assert jade_guess["correct"], jade_guess
+    print("✓ 正式题《双鱼印》可用同义答案命中两个必解点")
 
     analysis = await host.analyze_puzzle(
         "", "", inspiration="空屋每天亮灯七分钟。其实是街对面广告屏的光映在窗上，广告每轮播七分钟。",
@@ -399,6 +440,7 @@ async def main() -> None:
     store.seed_puzzles(puzzles.PUZZLES)
     check_puzzles()
     check_sanitize()
+    await check_hall()
     await check_game_flow()
     await check_leaving()
     await check_failure_paths()

@@ -49,9 +49,19 @@
   </header>
 
   <main class="home-main">
+    <section id="tutorialHome">
+      <div class="home-head">
+        <h2>新手教程</h2>
+        <button id="openSoupHall" class="primary">进入海龟汤大厅</button>
+      </div>
+      <p class="hint">选一碗自己练习。轮流提问、关键事实判定和交答案的规则与好友局相同。</p>
+      <div id="tutorialPuzzles" class="puzzles catalog-grid"></div>
+    </section>
+    <section id="hallHome" hidden>
     <div class="home-head">
-      <h2>房间</h2>
+      <h2>海龟汤大厅</h2>
       <div class="row">
+        <button id="openTutorials" class="ghost">新手教程</button>
         <button id="refreshBtn" class="ghost" hidden>刷新</button>
         <button id="joinRoomBtn" class="ghost">加入房间</button>
         <button id="newRoomBtn" class="primary">创建房间</button>
@@ -69,13 +79,19 @@
       </div>
       <p class="hint" id="roomHint"></p>
     </div>
+    <div class="home-head catalog-heading">
+      <h3>正式题库</h3>
+      <select id="hallSeries" aria-label="大厅题库分类"></select>
+    </div>
+    <div id="hallCatalog" class="puzzles catalog-grid"></div>
+    </section>
   </main>
 </div>
 
 <!-- ============ 游戏 ============ -->
 <div id="creator" hidden>
   <header class="top">
-    <div class="brand">提交新汤<span id="creatorRoomName" class="roomtag"></span></div>
+    <div class="brand"><span id="creatorTitle">提交新汤</span><span id="creatorRoomName" class="roomtag"></span></div>
     <div class="hdr-right">
       <button id="creatorBack" class="pill pillbtn">返回</button>
     </div>
@@ -105,6 +121,16 @@
       <textarea id="pzTwist" rows="2" maxlength="600"></textarea>
       <label for="pzHiddenInfo">隐藏信息 · 创作备注</label>
       <textarea id="pzHiddenInfo" rows="3" maxlength="1200"></textarea>
+      <div id="builtinEditorFields" hidden>
+        <label for="editorSeries">分类</label>
+        <select id="editorSeries">
+          <option>新手教程</option><option>民俗异闻</option><option>本格推理</option><option>反转故事</option>
+        </select>
+        <label for="builtinFacts">关键事实（每行用竖线分开编号和陈述）</label>
+        <textarea id="builtinFacts" rows="4" placeholder="f1 | 一条能通过提问确认的事实"></textarea>
+        <label for="builtinKeys">必解点编号（逗号分隔）</label>
+        <input id="builtinKeys" placeholder="f1, f2">
+      </div>
 
       <div class="field">
         <label>谜题机制</label>
@@ -152,7 +178,7 @@
       <p class="msg" id="pzSaveMsg"></p>
     </section>
 
-    <section class="panel">
+    <section class="panel" id="myPuzzlesPanel">
       <h3>我在这个房间加的汤</h3>
       <div id="myPuzzles" class="rooms"></div>
     </section>
@@ -217,8 +243,10 @@
         <div class="lobby-head">
           <p class="hint" style="margin:0">选一碗汤。房主点一下就开始，其他人等一等。</p>
           <input id="pzSearch" class="search" placeholder="搜标题 / 类型 / 汤面">
+          <select id="lobbySeries" aria-label="房间题库分类"></select>
           <button id="roomCreatorBtn" class="ghost">提交新汤</button>
         </div>
+        <p id="soupVoteStatus" class="soup-vote-status" aria-live="polite"></p>
         <div id="puzzleList" class="puzzles"></div>
       </div>
 
@@ -296,6 +324,10 @@
     <section>
       <h3>房间</h3>
       <div id="roomTable" class="table"></div>
+    </section>
+    <section>
+      <h3>内置题库</h3>
+      <div id="adminPuzzleList" class="table"></div>
     </section>
     <section>
       <h3>最近操作</h3>

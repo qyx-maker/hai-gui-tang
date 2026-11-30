@@ -388,6 +388,14 @@ select:focus{border-color:var(--amber)}
 
 /* 选汤搜索 / 分组 / 我的汤操作 */
 .lobby-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; }
+.catalog-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));margin-top:14px}
+.catalog-heading{margin-top:24px}
+#tutorialHome .primary{width:auto;padding:9px 16px}
+.catalog-heading select,.lobby-head select,#editorSeries{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px}
+.soup-vote-status{margin:0 0 12px;color:var(--dim);font-size:13px}
+.puzzle-action{display:block;margin-top:10px;font-size:12px;color:var(--amber)}
+.pcard[aria-pressed="true"]{border-color:var(--amber);background:var(--panel2)}
+.catalog-grid article.pcard{cursor:default}
 .search { flex: 0 1 230px; padding: 7px 12px; font-size: 13px; }
 .gtitle { font-size: 12px; color: var(--dim); letter-spacing: .05em; margin: 16px 0 9px; }
 .gtitle:first-child { margin-top: 0; }

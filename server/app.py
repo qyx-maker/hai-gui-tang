@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import secrets
@@ -22,7 +23,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import auth, config, host, puzzles, store
-from .game import MAX_PLAYERS, Room, registry
+from .game import MAX_PLAYERS, Room, SoupVote, registry
+from .library import HALL_PUZZLES
 
 log = logging.getLogger("haiguitang")
 
@@ -32,6 +34,7 @@ WEB = BASE / "web"
 CONN: dict[str, dict[str, WebSocket]] = defaultdict(dict)  # room_code -> {pid: ws}
 USER_WS: dict[int, WebSocket] = {}
 USER_ROOM: dict[int, str] = {}
+VOTE_TASKS: set[asyncio.Task] = set()
 
 
 PW_FILE = BASE / "data" / "admin_password.txt"
@@ -84,7 +87,7 @@ async def lifespan(_: FastAPI):
 
     dsn = store.initialize()
     log.warning("数据库：%s", dsn)
-    if store.seed_puzzles(puzzle_seed.PUZZLES):
+    if store.seed_puzzles([*puzzle_seed.PUZZLES, *HALL_PUZZLES]):
         log.warning("已导入内置题库到数据库")
 
     if store.user_count() == 0:
@@ -95,7 +98,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="海龟汤 · 联机版", version="0.12.0", lifespan=lifespan)
+app = FastAPI(title="海龟汤 · 联机版", version="0.13.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(WEB)), name="static")
 
 
@@ -169,6 +172,7 @@ class CustomPuzzle(BaseModel):
     direction: str | None = None
     twist: str | None = None
     hidden_info: str | None = None
+    series: str | None = None
 
 
 class Visibility(BaseModel):
@@ -198,9 +202,27 @@ async def api_puzzles(req: Request):
     return _puzzle_cards(user)
 
 
+@app.get("/api/puzzles/catalog")
+async def api_puzzle_catalog(req: Request):
+    cur_user(req)
+    tutorials, hall = [], []
+    for puzzle in store.list_puzzles():
+        if puzzle["source"] == "builtin":
+            (tutorials if puzzles.is_tutorial(puzzle) else hall).append(puzzles.public_card(puzzle))
+    return {"tutorials": tutorials, "hall": hall}
+
+
+@app.get("/api/admin/puzzles")
+async def api_admin_puzzles(req: Request):
+    admin_user(req)
+    return {"puzzles": [puzzles.public_card(p) for p in store.list_puzzles() if p["source"] == "builtin"]}
+
+
 def _puzzle_cards(user: dict, room: dict | None = None) -> dict:
     out = []
     for p in store.list_puzzles_for(user, room):
+        if room and puzzles.is_tutorial(p):
+            continue
         card = puzzles.public_card(p)
         card["mine"] = p.get("owner_id") == user["id"]
         card["source"] = p.get("source") or "builtin"
@@ -330,6 +352,10 @@ async def api_delete_puzzle(pid: str, req: Request):
     user = cur_user(req)
     p = store.get_puzzle(pid)
     _assert_can_edit(p, user)
+    if p["source"] == "builtin":
+        store.set_puzzle_status(pid, "hidden", user["id"])
+        await _builtin_puzzles_changed()
+        return {"ok": True, "message": "已下架"}
     store.delete_puzzle(pid)
     store.audit(user["id"], "puzzle_delete", pid)
     await _room_puzzles_changed(p["room_code"])
@@ -355,7 +381,7 @@ async def api_get_puzzle(pid: str, req: Request):
             "facts": p.get("facts") or [],
             "forbidden": p.get("forbidden") or [],
             "openers": p.get("openers") or [],
-            "keystones": p.get("keystones") or [],
+            "keystones": sorted(puzzles.completion_keys(p)) if p["source"] == "builtin" else p.get("keystones") or [],
             "accepted": p.get("accepted") or [],
             "reject": p.get("reject") or [],
             "direction": p.get("direction") or "",
@@ -371,8 +397,8 @@ async def api_get_puzzle(pid: str, req: Request):
 def _assert_can_edit(p: dict | None, user: dict) -> None:
     if not p:
         raise HTTPException(404, "没有这碗汤")
-    if (p.get("source") or "builtin") == "builtin":
-        raise HTTPException(403, "内置汤不能改")
+    if p["source"] == "builtin" and user["role"] != "admin":
+        raise HTTPException(403, "只有管理员可以管理内置汤")
     if p.get("owner_id") != user["id"] and user["role"] != "admin":
         raise HTTPException(403, "只能改自己加的汤")
     if p.get("room_code"):
@@ -393,6 +419,16 @@ async def api_update_puzzle(pid: str, body: CustomPuzzle, req: Request):
     if len(truth) > 4000:
         raise HTTPException(400, "汤底太长了")
 
+    builtin = p["source"] == "builtin"
+    if builtin and body.series is not None and body.series not in puzzles.BUILTIN_SERIES:
+        raise HTTPException(400, "请选择内置汤分类")
+    if builtin:
+        facts = body.facts or []
+        keys = body.keystones or []
+        ids = {fact.get("id") for fact in facts if isinstance(fact.get("id"), str)
+               and isinstance(fact.get("text"), str) and fact["text"].strip()}
+        if len(ids) != len(facts) or not 1 <= len(set(keys)) == len(keys) <= 2 or not set(keys) <= ids:
+            raise HTTPException(400, "事实需有不同编号，并选择 1–2 个已列出的必解点")
     updated = store.update_puzzle(
         pid,
         {
@@ -410,15 +446,19 @@ async def api_update_puzzle(pid: str, body: CustomPuzzle, req: Request):
             "keystones": body.keystones or [],
             "accepted": body.accepted or [],
             "reject": body.reject or [],
+            "series": body.series if builtin else None,
             **_puzzle_author_notes(body),
         },
         user["id"],
     )
     card = puzzles.public_card(updated)
-    card["mine"] = True
-    card["source"] = "custom"
+    card["mine"] = updated["owner_id"] == user["id"]
+    card["source"] = updated["source"]
     card["status"] = updated.get("status")
-    await _room_puzzles_changed(p["room_code"])
+    if builtin:
+        await _builtin_puzzles_changed()
+    else:
+        await _room_puzzles_changed(p["room_code"])
     return {"ok": True, "puzzle": card, "message": "已保存修改"}
 
 
@@ -587,6 +627,11 @@ async def _room_puzzles_changed(code: str | None) -> None:
         await broadcast(live, puzzles_changed=True)
 
 
+async def _builtin_puzzles_changed() -> None:
+    for live in list(registry.rooms.values()):
+        await broadcast(live, puzzles_changed=True)
+
+
 def _room_public(row, viewer: dict) -> dict:
     live = registry.get(row["code"])
     return {
@@ -638,6 +683,7 @@ async def api_update_room(code: str, body: NewRoom, req: Request):
 
 async def _detach_room(code: str) -> None:
     if live := registry.rooms.pop(code, None):
+        live.vote = None
         if live.host_id is not None:
             live.end_round(live.host_id)
     for pid, ws in CONN.pop(code, {}).items():
@@ -842,6 +888,33 @@ async def broadcast(room: Room, *, puzzles_changed: bool = False) -> None:
             room.leave(pid, hard=False)
 
 
+def _votable(puzzle: dict | None, room_code: str) -> bool:
+    return bool(puzzle and puzzle["status"] == "active" and not puzzles.is_tutorial(puzzle) and (
+        puzzle["source"] == "builtin" or puzzle["room_code"] == room_code
+    ))
+
+
+def _finish_soup_vote(room: Room, vote: SoupVote) -> bool:
+    if room.vote is not vote or room.phase != "lobby":
+        return False
+    room.vote = None
+    if room.host_id and any(p.online for p in room.players.values()):
+        for pid in vote.winners():
+            winner = store.get_puzzle(pid)
+            if _votable(winner, room.id):
+                room.start(room.host_id, pid)
+                room._push("system", f"《{winner['title']}》投票胜出")
+                return True
+    room.notice = "本轮没有可开的汤，可以重新发起投票。"
+    return True
+
+
+async def _await_soup_vote(room: Room, vote: SoupVote) -> None:
+    await asyncio.sleep(max(0, vote.expires_at - time.time()))
+    if _finish_soup_vote(room, vote):
+        await broadcast(room)
+
+
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket, token: str = ""):
     user = auth.current(token)
@@ -876,6 +949,22 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
             if USER_WS.get(uid) is not ws:
                 break
             kind = msg.get("type")
+
+            if kind == "tutorial":
+                if room is not None:
+                    await err("请先离开当前房间")
+                    continue
+                pz = store.get_puzzle(str(msg.get("puzzle_id") or ""))
+                if not pz or pz["status"] != "active" or not puzzles.is_tutorial(pz):
+                    await err("这碗教程暂不可用")
+                    continue
+                room = Room(f"practice-{uid}", practice=True)
+                room.join(uid, user["username"])
+                room.start(pid, pz["id"])
+                CONN[room.id][pid] = ws
+                await ws.send_json({"type": "entered", "room": room.id, "name": "新手练习", "practice": True})
+                await broadcast(room)
+                continue
 
             if kind == "enter":
                 if room is not None:
@@ -917,10 +1006,22 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
             try:
                 if kind == "start":
                     pz = store.get_puzzle(str(msg.get("puzzle_id") or ""))
-                    if not store.can_use_puzzle(pz, user, store.get_room(room.id)):
+                    if room.practice or not pz or puzzles.is_tutorial(pz) or not store.can_use_puzzle(pz, user, store.get_room(room.id)):
                         await ws.send_json({"type": "error", "message": "这碗汤你没有权限用"})
                         continue
                     room.start(pid, pz["id"])
+                    await broadcast(room)
+                elif kind == "vote_soup":
+                    pz = store.get_puzzle(str(msg.get("puzzle_id") or ""))
+                    if not _votable(pz, room.id):
+                        raise ValueError("这碗汤当前不能参加投票")
+                    vote, created = room.cast_vote(pid, pz["id"])
+                    if len(vote.ballots) == len(vote.electorate):
+                        _finish_soup_vote(room, vote)
+                    elif created:
+                        timer = asyncio.create_task(_await_soup_vote(room, vote))
+                        VOTE_TASKS.add(timer)
+                        timer.add_done_callback(VOTE_TASKS.discard)
                     await broadcast(room)
                 elif kind == "ask":
                     text = str(msg.get("text") or "")
@@ -959,6 +1060,8 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     room.reveal(pid)
                     await broadcast(room)
                 elif kind == "end":
+                    if room.practice:
+                        raise ValueError("结束练习后请返回新手教程")
                     room.end_round(pid)
                     await broadcast(room)
                 elif kind == "watch":
@@ -976,7 +1079,10 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     USER_ROOM.pop(uid, None)
                     await ws.send_json({"type": "left"})
                     await broadcast(room)
-                    registry.drop_if_empty(code)
+                    if room.practice:
+                        CONN.pop(code, None)
+                    else:
+                        registry.drop_if_empty(code)
                     room = None
                 elif kind == "ping":
                     await ws.send_json({"type": "pong"})
@@ -1003,4 +1109,7 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                 USER_ROOM.pop(uid, None)
             room.leave(pid, hard=False)
             await broadcast(room)
-            registry.drop_if_empty(room.id)
+            if room.practice:
+                CONN.pop(room.id, None)
+            else:
+                registry.drop_if_empty(room.id)

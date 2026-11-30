@@ -121,15 +121,14 @@
   文案「汤底太浑浊 喝不下去～ 无法判断。。。」+ 原因。别让它降级成"凑合能用"。
 - 通过 `POST /api/rooms/{code}/puzzles` 投稿，服务端将新汤绑定房间。已进房玩家、创建者和管理员可投稿。房间投稿默认房内可选，作者可收回为仅自己可选。
 - 房间题库读取和开局都校验作用域。内置汤全房共用，旧的未绑定题仅作者可在自己的房间使用。
-- 内置汤：`status='active'`、`source='builtin'`、`owner_id=NULL`，
-  所有人可用，且**不可删、不可改**。
+- 内置汤由所有房间共用，分为教程和正式系列。教程单人练习不记战绩。只有管理员可优化及下架；下架保留行与状态，避免启动重新导入。
 - 能不能用某碗汤统一走 `store.can_use_puzzle()`；
   WS 的 `start` 必须校验，不能只靠前端不显示。
 - 汤底只能通过 `GET /api/puzzles/{id}` 给作者/管理员（回填编辑用），
   `public_card()` 永远不含 `truth`。
 - `facts` 必须是**陈述句**（不是问句）——它会被直接拼进主持人 prompt，
   写成问句会让主持人误判"这条已经被问过"。
-- 选汤列表分组搜索：我加的 / 内置 / 房间投稿。
+- 房内按系列筛题。成员点公开候选发起或参加投票，每人一票，30 秒或全员投完自动开局。普通房不选教程。
 - **汤底可以只有一句**（v0.10）：`ANALYZE_PROMPT` 负责补因果、生成汤面、
   定通关点（`keystones`）、写可接受说法（`accepted`）和反例（`reject`）。
   别退回"汤底必须写完整才能加汤"。
@@ -173,7 +172,7 @@
   数据库负责持久化、备份、共享和后台管理。
 - 表定义都在 `store.py`，`initialize()` 自动 `create_all`。**没有迁移工具**，
   改表结构要自己写 ALTER（或重建库）。
-- 题库以**数据库**为准，`server/puzzles.py` 只是首次的种子数据（表空才导）。
+- 题库以**数据库**为准，`server/puzzles.py` 只是内置种子数据（按 ID 补新题，原有编辑与下架状态保留）。
   不要在业务代码里再直接读 `puzzles.PUZZLES`。
 - 部署：`Dockerfile` + `docker-compose.yml`。**uvicorn 不加 `--workers`**（同上）。
   `.env` 和 `data/` 在 `.dockerignore` 里，不会进镜像。
@@ -203,7 +202,7 @@ tools/             认证测试、多人联机测试、headless 浏览器驱动�
 docs/              想法、日志、路线图
 ```
 
-协议（客户端 → 服务端）：`enter / start / ask / talk / judge_talk / guess / group_answer / group_answer_reply / hint / pass / reveal / end / watch / unwatch / leave / resync`
+协议（客户端 → 服务端）：`enter / tutorial / vote_soup / start / ask / talk / judge_talk / guess / group_answer / group_answer_reply / hint / pass / reveal / end / watch / unwatch / leave / resync`
 服务端 → 客户端：`hello / entered / state / thinking / error / left / kicked`
 
 状态消息的 `private` 只能发给对应座位。WebSocket 连接需要 `?token=<会话 token>`；`enter` 要带 `room` 和 `password`。

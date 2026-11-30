@@ -134,7 +134,7 @@ async def main() -> int:
 
         wa, id_a = await connect(ta)
         wb, id_b = await connect(tb)
-        wo, _ = await connect(atoken)
+        wo, id_owner = await connect(atoken)
         for ws in (wa, wb, wo):
             await ws.send(json.dumps({"type": "enter", "room": room, "password": ""}))
             await recv_until(ws, "entered")
@@ -147,10 +147,18 @@ async def main() -> int:
         assert len(st_a["players"]) == 3, st_a["players"]
         print("✓ 玩家侧广播一致（也是 3 个人）")
 
-        # 房主开局（内置汤）
-        await wo.send(json.dumps({"type": "start", "puzzle_id": "seven_minutes"}))
+        # 非房主发起投票，三人投完后，按 2 比 1 自动开局。
+        await wa.send(json.dumps({"type": "vote_soup", "puzzle_id": "jade_rubbing"}))
         st = await recv_until(wo, "state")
-        assert st["state"]["phase"] == "playing", st["state"]
+        assert st["state"]["vote"]["counts"] == {"jade_rubbing": 1}
+        assert st["private"]["voted_for"] is None
+        await wb.send(json.dumps({"type": "vote_soup", "puzzle_id": "jade_rubbing"}))
+        await wo.send(json.dumps({"type": "vote_soup", "puzzle_id": "silent_meter"}))
+        for _ in range(6):
+            st = await recv_until(wo, "state")
+            if st["state"]["phase"] == "playing":
+                break
+        assert st["state"]["card"]["id"] == "jade_rubbing", st["state"]
         print(f"✓ 开局成功：{st['state']['card']['title']}")
 
         st_a = await last_state(wa)
@@ -159,7 +167,7 @@ async def main() -> int:
 
         # 轮到谁就谁问
         turn = st["state"]["turn"]
-        asker = wa if turn == id_a else wb
+        asker = {id_a: wa, id_b: wb, id_owner: wo}[turn]
         try:
             await asker.send(json.dumps({"type": "ask", "text": "这件事发生在室内吗？"}))
             await recv_until(asker, "state", timeout=40)
@@ -193,11 +201,9 @@ async def main() -> int:
         code, r = req(f"/api/rooms/{room}/puzzles", "POST", draft, ta)
         assert code == 200, (code, r)
         pid = r["puzzle"]["id"]
-        for _ in range(6):
-            if (await recv_until(wb, "state")).get("puzzles_changed"):
-                break
-        else:
-            raise AssertionError("同房队友没有收到题库更新")
+        async with asyncio.timeout(8):
+            while not (await recv_until(wb, "state")).get("puzzles_changed"):
+                pass
         code, r = req(f"/api/rooms/{room}/puzzles", token=tb)
         card = next(p for p in r["puzzles"] if p["id"] == pid)
         assert not card["mine"] and "truth" not in card
@@ -223,7 +229,8 @@ async def main() -> int:
         own_puzzle = r["puzzle"]["id"]
         code, r = req(f"/api/rooms/{pa_room}/puzzles", token=ta)
         own_ids = {p["id"] for p in r["puzzles"]}
-        assert {"seven_minutes", own_puzzle} <= own_ids and pid not in own_ids
+        assert {"jade_rubbing", own_puzzle} <= own_ids
+        assert "seven_minutes" not in own_ids and pid not in own_ids
         assert req(f"/api/rooms/{pa_room}/puzzles", token=atoken)[0] == 200
 
         wa2, _ = await connect(ta)
@@ -246,6 +253,26 @@ async def main() -> int:
         assert "已关闭" in (await recv_until(wa2, "kicked"))["message"]
         assert req("/api/rooms", "POST", {"name": "替换房间"}, ta)[0] == 200
         print("✓ 关闭房间断开在房玩家并释放自建房额度")
+
+        code, catalog = req("/api/puzzles/catalog", token=ta)
+        assert code == 200 and len(catalog["tutorials"]) == 6 and len(catalog["hall"]) >= 9
+        assert all("truth" not in p for p in catalog["tutorials"] + catalog["hall"])
+        assert req("/api/admin/puzzles", token=ta)[0] == 403
+        assert req("/api/puzzles/jade_rubbing", "DELETE", token=ta)[0] == 403
+        code, r = req("/api/puzzles/jade_rubbing", token=atoken)
+        assert code == 200 and r["puzzle"]["truth"]
+        edited = r["puzzle"]
+        edited["surface"] = "\n".join(edited["surface"])
+        edited["title"] = "双鱼印修订"
+        assert req("/api/puzzles/jade_rubbing", "PUT", edited, atoken)[0] == 200
+        assert req("/api/puzzles/jade_rubbing", "DELETE", token=atoken)[0] == 200
+        assert all(p["id"] != "jade_rubbing" for p in req("/api/puzzles/catalog", token=ta)[1]["hall"])
+        wp, _ = await connect(ta)
+        await wp.send(json.dumps({"type": "tutorial", "puzzle_id": "seven_minutes"}))
+        assert (await recv_until(wp, "entered"))["practice"]
+        assert (await recv_until(wp, "state"))["state"]["card"]["id"] == "seven_minutes"
+        await wp.close()
+        print("✓ 教程入口独立，非管理员不能读取或管理内置汤底，下架后目录移除")
 
         print("\n多人联机与自定义汤权限全部通过。")
         return 0

@@ -147,6 +147,7 @@ puzzles = Table(
     Column("status", String(16), nullable=False, default="active"),
     Column("owner_id", Integer),  # NULL = 内置汤；有值 = 谁加的自定义汤
     Column("room_code", String(16), index=True),
+    Column("series", String(32)),
     Column("source", String(16), nullable=False, default="builtin"),  # builtin | custom
     Column("created_at", Float, nullable=False),
 )
@@ -210,6 +211,7 @@ def _migrate(eng) -> None:
         [
             ("owner_id", "INTEGER"),
             ("room_code", "VARCHAR(16)"),
+            ("series", "VARCHAR(32)"),
             ("source", "VARCHAR(16) DEFAULT 'builtin'"),
             ("keystones", "JSON"),
             ("accepted", "JSON"),
@@ -643,13 +645,14 @@ def recent_audit(limit: int = 50) -> list[dict]:
 # ---------------- 题库 ----------------
 
 def seed_puzzles(items: list[dict]) -> int:
-    """表空时把内置题库导进去。已经有数据就什么都不做。"""
+    """按 ID 补齐新内置题，保留已有题的编辑和下架状态。"""
     eng = engine()
+    inserted = 0
     with eng.begin() as c:
-        n = c.scalar(select(func.count()).select_from(puzzles))
-        if n:
-            return 0
+        existing = set(c.scalars(select(puzzles.c.id)))
         for p in items:
+            if p["id"] in existing:
+                continue
             c.execute(
                 insert(puzzles).values(
                     id=p["id"],
@@ -664,13 +667,16 @@ def seed_puzzles(items: list[dict]) -> int:
                     facts=p["facts"],
                     forbidden=p.get("forbidden") or [],
                     openers=p.get("openers") or [],
+                    keystones=p.get("keystones") or [],
+                    series=p.get("series"),
                     status="active",
                     owner_id=None,
                     source="builtin",
                     created_at=time.time(),
                 )
             )
-    return len(items)
+            inserted += 1
+    return inserted
 
 
 def list_puzzles(include_hidden: bool = False) -> list[dict]:
@@ -748,7 +754,7 @@ def create_custom_puzzle(owner_id: int, data: dict) -> dict:
 _PUZZLE_EDITABLE = {
     "title", "surface", "truth", "type", "flavor",
     "difficulty", "per_player", "core", "facts", "forbidden", "openers",
-    "keystones", "accepted", "reject", "direction", "twist", "hidden_info",
+    "keystones", "accepted", "reject", "direction", "twist", "hidden_info", "series",
 }
 
 

@@ -16,6 +16,8 @@
     state: null,
     room: null,
     view: "auth",
+    homeMode: "tutorial",
+    catalog: null,
     authMode: "login",
     lastKey: "",
     lastSeq: 0,
@@ -125,7 +127,7 @@
       S.me = r.user;
       localStorage.setItem("hgt.token", r.token);
       $("#authPass").value = "";
-      await enterHome();
+      await enterHome("tutorial");
     } catch (e) {
       msg.className = "msg bad";
       msg.textContent = e.message;
@@ -149,7 +151,7 @@
     if (!S.token) return show("auth");
     try {
       S.me = await api("/api/me");
-      await enterHome();
+      await enterHome("tutorial");
     } catch {
       S.token = "";
       localStorage.removeItem("hgt.token");
@@ -159,10 +161,11 @@
 
   /* ---------------- 房间列表 ---------------- */
 
-  async function enterHome() {
+  async function enterHome(mode = "hall") {
     closeWs();
     S.state = null;
     S.room = null;
+    clearInterval(voteClock);
     S.creatorRoom = null;
     S.puzzles = null;
     S.lastKey = "";
@@ -172,8 +175,54 @@
     $("#adminBtn").hidden = S.me.role !== "admin";
     $("#refreshBtn").hidden = S.me.role !== "admin";
     show("home");
-    await loadRooms();
+    await showHomeMode(mode);
   }
+
+  function seriesOptions(select, cards) {
+    const previous = select.value;
+    const options = [...new Set(cards.map((p) => p.series))];
+    select.replaceChildren(new Option("全部分类", ""), ...options.map((series) => new Option(series, series)));
+    select.value = options.includes(previous) ? previous : "";
+  }
+
+  function puzzleCard(p, click, detail = "") {
+    const card = el(click ? "button" : "article", "pcard");
+    card.appendChild(el("div", "t", p.title));
+    card.appendChild(el("div", "meta", `${p.series} · ${p.difficulty}汤 · 每人 ${p.per_player} 问`));
+    card.appendChild(el("div", "line", [].concat(p.surface || []).join(" ")));
+    if (detail) card.appendChild(el("span", "puzzle-action", detail));
+    if (click) card.onclick = click;
+    return card;
+  }
+
+  function renderCatalog() {
+    const select = $("#hallSeries");
+    const series = select.value;
+    $("#hallCatalog").replaceChildren(...(S.catalog?.hall || [])
+      .filter((p) => !series || p.series === series).map((p) => puzzleCard(p)));
+  }
+
+  async function showHomeMode(mode) {
+    S.homeMode = mode;
+    $("#tutorialHome").hidden = mode !== "tutorial";
+    $("#hallHome").hidden = mode !== "hall";
+    try {
+      const catalog = api("/api/puzzles/catalog");
+      const [result] = await Promise.all([catalog, mode === "hall" ? loadRooms() : null]);
+      if (!S.token) return;
+      S.catalog = result;
+      $("#tutorialPuzzles").replaceChildren(...result.tutorials.map((p) =>
+        puzzleCard(p, () => enterRoom("", "", "新手练习", p.id), "单人练习")));
+      seriesOptions($("#hallSeries"), result.hall);
+      renderCatalog();
+    } catch (error) {
+      if (S.view === "home") toast(error.message);
+    }
+  }
+
+  $("#openSoupHall").onclick = () => showHomeMode("hall");
+  $("#openTutorials").onclick = () => showHomeMode("tutorial");
+  $("#hallSeries").onchange = renderCatalog;
 
   async function loadRooms() {
     try {
@@ -275,16 +324,16 @@
     }
   }
 
-  function enterRoom(code, password, name) {
+  function enterRoom(code, password, name, tutorialId = null) {
     closeWs();
-    S.room = { code, password, name };
+    S.room = { code, password, name, tutorialId };
     S.leaving = false;
     const proto = location.protocol === "https:" ? "wss" : "ws";
     const ws = new WebSocket(
       `${proto}://${location.host}/ws?token=${encodeURIComponent(S.token)}`
     );
     S.ws = ws;
-    ws.onopen = () => send({ type: "enter", room: code, password });
+    ws.onopen = () => send(tutorialId ? { type: "tutorial", puzzle_id: tutorialId } : { type: "enter", room: code, password });
     ws.onmessage = (ev) => {
       let msg;
       try {
@@ -302,6 +351,10 @@
         $("#pwdMsg").textContent = "连接中断，请重试";
       }
       const inRoom = () => S.view === "game" || (S.view === "creator" && S.creatorRoom?.back === "game");
+      if (inRoom() && S.room?.practice) {
+        enterHome("tutorial");
+        return;
+      }
       if (inRoom() && S.room && !S.leaving) {
         toast("连接断开，2 秒后重连…");
         setTimeout(() => {
@@ -319,9 +372,11 @@
         S.me = { ...S.me, id: msg.player_id, name: msg.name, role: msg.role };
         break;
       case "entered":
-        S.room = { ...S.room, code: msg.room, name: msg.name };
+        S.room = { ...S.room, code: msg.room, name: msg.name, practice: !!msg.practice };
         S.puzzles = null;
         $("#puzzleList").replaceChildren();
+        $("#pzSearch").value = "";
+        $("#lobbySeries").value = "";
         $("#roomTag").textContent = " " + msg.name;
         $("#pwdModal").hidden = true;
         if (S.view !== "creator") show("game");
@@ -350,10 +405,11 @@
         enterHome();
         break;
       case "left":
+        const mode = S.room?.practice ? "tutorial" : "hall";
         S.leaving = true;
         closeWs();
         S.leaving = false;
-        enterHome();
+        enterHome(mode);
         break;
       default:
         break;
@@ -393,6 +449,7 @@
     renderHeaderBtn();
 
     const isLobby = s.phase === "lobby";
+    if (!isLobby) clearInterval(voteClock);
     $("#lobby").hidden = !isLobby;
     $("#play").hidden = isLobby;
 
@@ -416,49 +473,45 @@
     if (S.room?.code === code) S.puzzles = data.puzzles || [];
   }
 
-  function renderPuzzles(filter) {
-    const box = $("#puzzleList");
-    const host = !!(S.me && S.state && S.state.host === S.me.id);
-    const q = (filter || "").trim().toLowerCase();
-    box.innerHTML = "";
+  let voteClock;
 
-    let shown = 0;
-    for (const [label, match] of [
-      ["我加的", (p) => p.mine],
-      ["内置", (p) => !p.mine && p.source === "builtin"],
-      ["房间投稿", (p) => !p.mine && p.source === "custom"],
-    ]) {
-      const items = (S.puzzles || []).filter(match).filter((p) => {
-        if (!q) return true;
-        return (p.title + p.type + p.flavor + p.surface).toLowerCase().includes(q);
-      });
-      if (!items.length) continue;
-
-      box.appendChild(el("div", "gtitle", `${label} · ${items.length}`));
-      items.forEach((p) => {
-        const card = el("button", "pcard");
-        card.appendChild(el("div", "t", p.title));
-        const meta = el("div", "meta");
-        meta.appendChild(el("span", "chip amber", p.difficulty + "汤"));
-        meta.appendChild(el("span", "chip", p.type));
-        meta.appendChild(el("span", "chip", p.flavor));
-        meta.appendChild(el("span", "chip", `每人 ${p.per_player} 问`));
-        card.appendChild(meta);
-        card.appendChild(el("div", "line", p.surface));
-        card.onclick = () => {
-          if (!host) return toast("只有房主能选汤");
-          send({ type: "start", puzzle_id: p.id });
-        };
-        card.style.opacity = host ? "1" : ".55";
-        card.style.cursor = host ? "pointer" : "not-allowed";
-        box.appendChild(card);
-        shown++;
-      });
+  function renderVote(s) {
+    const box = $("#soupVoteStatus");
+    clearInterval(voteClock);
+    if (!s.vote) {
+      box.textContent = s.notice || "点一碗发起投票。票数最高的汤会自动开局。";
+      return;
     }
+    const update = () => {
+      const seconds = Math.max(0, Math.ceil(s.vote.expires_at - Date.now() / 1000));
+      box.textContent = `已投 ${s.vote.voted}/${s.vote.eligible} 人 · ${seconds} 秒后开局 · 截止前可改票`;
+      if (!seconds) clearInterval(voteClock);
+    };
+    update();
+    voteClock = setInterval(update, 1000);
+  }
 
-    if (!shown) {
-      box.appendChild(el("p", "hint", q ? "没有匹配的汤。换个词试试。" : "还没有汤。"));
-    }
+  function renderPuzzles() {
+    const s = S.state;
+    if (s?.phase !== "lobby") return;
+    const selected = $("#lobbySeries").value;
+    const q = $("#pzSearch").value.trim().toLowerCase();
+    const items = (S.puzzles || []).filter((p) => (!selected || p.series === selected) &&
+      (!q || [p.title, p.type, p.flavor, p.surface].join(" ").toLowerCase().includes(q)));
+    const cards = items.map((p) => {
+      const shared = p.source === "builtin" || (p.room_scoped && p.status === "active");
+      const count = s.vote?.counts[p.id] || 0;
+      const own = S.privateRound.voted_for === p.id;
+      const card = puzzleCard(p, () => {
+        if (shared) send({type: "vote_soup", puzzle_id: p.id});
+        else send({type: "start", puzzle_id: p.id});
+      }, shared ? s.vote ? `${own ? "已投 · " : ""}${count} 票` : "发起投票" : "房主直接开局");
+      card.disabled = !shared && (s.host !== S.me?.id || !!s.vote);
+      if (shared && s.vote) card.setAttribute("aria-pressed", String(own));
+      return card;
+    });
+    $("#puzzleList").replaceChildren(...(cards.length ? cards : [el("p", "hint", "没有匹配的汤。")]));
+    renderVote(s);
   }
 
   async function renderLobby(s) {
@@ -469,13 +522,12 @@
       return;
     }
     if (S.room?.code !== s.room || S.state?.phase !== "lobby") return;
-    const box = $("#puzzleList");
-    if (!box.dataset.bound) {
-      box.dataset.bound = "1";
-      $("#pzSearch").oninput = (e) => renderPuzzles(e.target.value);
-    }
-    renderPuzzles($("#pzSearch").value);
+    seriesOptions($("#lobbySeries"), S.puzzles || []);
+    renderPuzzles();
   }
+
+  $("#pzSearch").oninput = renderPuzzles;
+  $("#lobbySeries").onchange = renderPuzzles;
 
   function renderSurface(s) {
     const surf = $("#surface");
@@ -483,7 +535,8 @@
       surf.innerHTML = "";
       surf.dataset.id = s.card.id;
       surf.appendChild(el("div", "stitle", "《" + s.card.title + "》"));
-      s.card.surface.forEach((line) => surf.appendChild(el("p", "", line)));
+      const lines = Array.isArray(s.card.surface) ? s.card.surface : s.card.surface.split("\n");
+      lines.forEach((line) => surf.appendChild(el("p", "", line)));
     }
   }
 
@@ -663,10 +716,14 @@
 
         const endBtn = el("button", "", "结束本局 · 回大厅");
         endBtn.onclick = () => send({ type: "end" });
-        act.appendChild(endBtn);
+        if (!S.room?.practice) act.appendChild(endBtn);
       }
     } else if (s.phase === "revealed") {
-      if (isHost) {
+      if (S.room?.practice) {
+        const back = el("button", "", "返回新手教程");
+        back.onclick = () => send({type: "leave"});
+        act.appendChild(back);
+      } else if (isHost) {
         const again = el("button", "", "再来一碗 · 回大厅");
         again.onclick = () => send({ type: "end" });
         act.appendChild(again);
@@ -676,13 +733,14 @@
         act.appendChild(wait);
       }
     } else {
-      const wait = el("button", "", isHost ? "在上面选一碗汤" : "等房主选汤");
+      const wait = el("button", "", "在上面选一碗投票");
       wait.disabled = true;
       act.appendChild(wait);
     }
   }
 
   function headerMode() {
+    if (S.room?.practice) return "leave";
     const phase = S.state && S.state.phase;
     if (!phase || phase === "lobby") return "leave";
     if (amWatching()) return "leave";
@@ -696,6 +754,10 @@
     const btn = $("#leaveBtn");
     if (!btn) return;
     const mode = headerMode();
+    if (S.room?.practice) {
+      btn.textContent = S.leaveArmed ? "确认返回教程" : "返回教程";
+      return;
+    }
     if (S.leaveArmed) {
       btn.textContent =
         mode === "back" ? "确认结束本局?" : mode === "watch" ? "确认退出本局?" : "确认离开?";
@@ -846,13 +908,51 @@
 
   async function loadAdmin() {
     try {
-      const d = await api("/api/admin/overview");
+      const [d, library] = await Promise.all([api("/api/admin/overview"), api("/api/admin/puzzles")]);
+      if (S.view !== "admin") return;
       renderUsers(d.users);
       renderRoomTable(d.rooms);
       renderAudit(d.audit);
+      renderBuiltinPuzzles(library.puzzles);
     } catch (e) {
       toast(e.message);
     }
+  }
+
+  function renderBuiltinPuzzles(cards) {
+    const rows = cards.map((p) => {
+      const row = el("div", "trow");
+      row.append(el("b", "tcell grow", p.title), el("span", "tcell dim", p.series));
+      const actions = el("div", "tcell acts");
+      actions.appendChild(mini("优化", "", () => {
+        openCreator({code: "builtin", name: "内置题库", builtin: true}, "admin");
+        startEdit(p);
+      }));
+      let armed = false;
+      const remove = mini("下架", "danger", async () => {
+        if (!armed) {
+          armed = true;
+          remove.textContent = "确认下架";
+          setTimeout(() => {
+            armed = false;
+            remove.textContent = "下架";
+          }, 3000);
+          return;
+        }
+        remove.disabled = true;
+        try {
+          await api(`/api/puzzles/${p.id}`, {method: "DELETE"});
+          await loadAdmin();
+        } catch (error) {
+          toast(error.message);
+          remove.disabled = false;
+        }
+      });
+      actions.appendChild(remove);
+      row.appendChild(actions);
+      return row;
+    });
+    $("#adminPuzzleList").replaceChildren(...rows);
   }
 
   function userAction(uid, action) {
@@ -1229,7 +1329,7 @@
       if (S.leaving) {
         closeWs();
         S.leaving = false;
-        enterHome();
+        enterHome(S.room?.practice ? "tutorial" : "hall");
       }
     }, 800);
   };
@@ -1327,11 +1427,14 @@
   };
 
   function openCreator(room, back) {
-    if (S.creatorRoom?.code !== room.code) resetEditor();
-    S.creatorRoom = { code: room.code, back };
+    if (room.builtin || S.creatorRoom?.code !== room.code) resetEditor();
+    S.creatorRoom = { code: room.code, back, builtin: !!room.builtin };
+    $("#creatorTitle").textContent = room.builtin ? "优化内置汤" : "提交新汤";
     $("#creatorRoomName").textContent = room.name;
+    $("#builtinEditorFields").hidden = !room.builtin;
+    $("#myPuzzlesPanel").hidden = !!room.builtin;
     show("creator");
-    loadMyPuzzles();
+    if (!room.builtin) loadMyPuzzles();
   }
 
   $("#roomCreatorBtn").onclick = () => {
@@ -1375,6 +1478,11 @@
     C.keystones = d.keystones || [];
     C.accepted = d.accepted || [];
     C.reject = d.reject || [];
+    if (S.creatorRoom?.builtin) {
+      $("#builtinFacts").value = C.facts.map((fact) => `${fact.id} | ${fact.text}`).join("\n");
+      $("#builtinKeys").value = C.keystones.join(", ");
+      if (d.series) $("#editorSeries").value = d.series;
+    }
 
     $("#factsList").innerHTML = "";
     C.facts.forEach((f) => {
@@ -1512,6 +1620,22 @@
       accepted: C.accepted || [],
       reject: C.reject || [],
     };
+    if (S.creatorRoom.builtin) {
+      if (!C.editingId) return;
+      body.series = $("#editorSeries").value;
+      const facts = $("#builtinFacts").value.split("\n").filter((line) => line.trim())
+        .map((line) => line.trim().match(/^(f\d+)\s*\|\s*(.+)$/));
+      const keys = $("#builtinKeys").value.split(/[,，\s]+/).filter(Boolean);
+      const ids = new Set(facts.map((fact) => fact?.[1]));
+      if (!facts.length || facts.some((fact) => !fact) || ids.size !== facts.length ||
+          !keys.length || keys.length > 2 || new Set(keys).size !== keys.length || keys.some((key) => !ids.has(key))) {
+        msg.textContent = "事实需有不同编号，并选 1–2 个已列出的必解点。";
+        return;
+      }
+      body.facts = facts.map((fact) => ({id: fact[1], text: fact[2].trim()}));
+      body.keystones = keys;
+      body.core = keys.map((key) => body.facts.find((fact) => fact.id === key).text).join("；");
+    }
     if (body.surface.length < 10 || body.truth.length < 10) {
       msg.className = "msg bad";
       msg.textContent = "汤面和汤底各自至少写 10 个字";
@@ -1528,6 +1652,11 @@
       if (S.creatorRoom?.code !== code) return;
       msg.className = "msg ok";
       msg.textContent = r.message || "已保存";
+      if (S.creatorRoom.builtin) {
+        toast("内置汤已更新");
+        $("#creatorBack").click();
+        return;
+      }
       resetEditor();
       S.puzzles = null;
       loadMyPuzzles();
