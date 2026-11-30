@@ -1,23 +1,35 @@
-"""龟品种段位。
+"""五局定段，按 0–20 分的场均推理贡献换算龟段位。"""
 
-按**场均分**换算，不按累计分——打得多不等于打得好。
-场均分不可能是三位数，所以分档同比缩小十倍（相当于把累计分那张表整体除以 10）。
-"""
+PLACEMENT_ROUNDS = 5
 
 RANKS = [
     (0.0, "巴西龟", "满大街都是，菜市场十块三只"),
-    (1.0, "草龟", "能养活，但不值钱"),
-    (3.0, "黄缘闭壳龟", "开始有人问价"),
-    (6.0, "缅甸陆龟", "中档，得备个案"),
-    (10.0, "苏卡达", "大只、费钱、爱挖洞"),
-    (15.0, "辐射龟", "保护动物，查得严"),
-    (22.0, "亚达伯拉象龟", "一百多公斤，动物园级别"),
-    (30.0, "千年老龟", "传说，没人见过"),
+    (3.0, "草龟", "渐渐找到提问的节奏"),
+    (5.0, "黄缘闭壳龟", "开始问到关键"),
+    (7.0, "缅甸陆龟", "能稳定推进推理"),
+    (9.0, "苏卡达", "经常找到突破口"),
+    (11.0, "辐射龟", "善于抓住核心机制"),
+    (14.0, "亚达伯拉象龟", "在多局里贡献关键推理"),
+    (17.0, "千年老龟", "持续解开谜题的关键"),
 ]
 
 
-def rank_of(avg: float) -> dict:
+def contribution_score(keys: int, total_keys: int, quality: int, talk: int, completion: int) -> int:
+    """通关点、问法、讨论、完赛分别最多 10、4、2、4 分。"""
+    discovery = round(10 * min(keys, total_keys) / total_keys) if total_keys else 0
+    return discovery + min(quality, 4) + min(talk, 2) + min(completion, 4)
+
+
+def rank_of(avg: float, rounds: int) -> dict:
     """场均分 → 当前段位 / 下一档 / 进度。"""
+    if rounds < PLACEMENT_ROUNDS:
+        return {
+            "name": "定段中",
+            "note": f"已完成 {rounds}/{PLACEMENT_ROUNDS} 局排位",
+            "progress": rounds / PLACEMENT_ROUNDS,
+            "next": None,
+            "remaining_rounds": PLACEMENT_ROUNDS - rounds,
+        }
     avg = float(avg or 0)
     idx = 0
     for i, (need, _name, _note) in enumerate(RANKS):

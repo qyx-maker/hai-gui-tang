@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 # 自检不许往真实数据库写东西
 _TMPDB = Path(tempfile.gettempdir()) / f"hgt_smoke_{os.getpid()}.db"
@@ -80,7 +81,7 @@ async def check_game_flow() -> None:
         }
 
     async def fake_guess(puzzle, text):
-        return {"correct": False, "hit": "", "missing": "动机那一层", "comment": "只碰到现象"}
+        return {"correct": False, "matched": []}
 
     fake_judge_saved = host.judge_answer
     fake_guess_saved = host.judge_guess
@@ -118,9 +119,11 @@ async def _flow_body() -> None:
     await room.ask(b.id, "灯是有人开的吗")
     assert room.players[b.id].asks == 1
 
-    # 猜错扣分
+    # 未通过只发私密反馈，不改变已获得的分数
     await room.guess(b.id, "有人住在里面")
-    assert room.players[b.id].score == 0           # max(0, 1-2)
+    assert room.players[b.id].score == 1
+    assert "0/2" in room.private_state(b.id)["guess_feedback"]
+    assert "有人住在里面" not in str(room.snapshot())
 
     # 买提示花 2 问
     used_before = room.asks_used
@@ -262,7 +265,7 @@ async def check_failure_paths() -> None:
     finally:
         host_mod.judge_guess = saved2
     assert r.players[p.id].score == 0, "猜底失败不该扣分"
-    print("✓ 猜底失败：不白扣 2 分")
+    print("✓ 猜底服务故障：不扣分，私下提示")
 
     async def ok(puzzle, ctx, question):
         return {
@@ -307,6 +310,88 @@ async def check_llm() -> None:
 
     g = await host.judge_guess(p, "对面是空房，灯其实是街对面广告屏映在玻璃上的反光")
     print("✓ 猜底判定：", g)
+    assert g["correct"] and set(g["matched"]) == puzzles.completion_keys(p)
+    partial = await host.judge_guess(p, "光不是从空着的房间里发出来的")
+    assert not partial["correct"], partial
+
+    analysis = await host.analyze_puzzle(
+        "", "", inspiration="空屋每天亮灯七分钟。其实是街对面广告屏的光映在窗上，广告每轮播七分钟。",
+        direction="走物理机制，汤面保留空屋和七分钟，隐去光源。",
+    )
+    assert analysis["ready"], "明确的混合草稿应直接生成出题稿"
+    draft = analysis["draft"]
+    assert all(draft[key] for key in ("surface", "truth", "twist", "hidden_info"))
+    assert "广告屏" not in "".join(draft["surface"]), "汤面提前揭示了光源"
+    print("✓ 混合草稿：生成汤面、汤底、反转和隐藏信息，汤面隐去光源")
+
+
+async def check_private_completion() -> None:
+    names = ("甲解谜", "乙解谜", "丙解谜", "丁解谜")
+    room = Room("completion")
+    a, b, c, d = [room.join(store.create_user(name, "test-pass-123", status="active"), name) for name in names]
+    room.start(a.id, "seven_minutes")
+    def answer(fact, repeat=False):
+        return {"answer": "是", "score": 3, "repeat": repeat, "new_facts": [fact], "split": "", "comment": "", "coach": ""}
+
+    with patch.object(host, "judge_answer", AsyncMock(side_effect=[answer("f4"), answer("f5"), answer("f5", True)])):
+        await room.ask(a.id, "第一条公开线索")
+        await room.ask(b.id, "第二条公开线索")
+        assert not any(p.solved for p in (a, b)) and room.phase == "playing"
+        room.pass_turn(c.id)
+        room.pass_turn(d.id)
+        a.last_ask_at = 0
+        await room.ask(a.id, "通关原句只给主持人")
+    assert a.solved and room.phase == "playing"
+    assert room.snapshot()["reveal"] is None and "通关原句" not in str(room.snapshot())
+    assert room.current_player_id() == b.id
+    for action in (room.talk(a.id, "发言"), room.guess(a.id, "继续答"), room.judge_talk(a.id, "再引导")):
+        try:
+            await action
+        except ValueError as err:
+            assert "已通关" in str(err)
+        else:
+            raise AssertionError("已通关座位仍能参与")
+    room.leave(a.id, hard=True)
+    assert room.join(a.user_id, a.name).solved
+
+    room.propose_group_answer(b.id, "共同答案的私密内容", [c.id])
+    proposal = room.private_state(c.id)["group_answer"]
+    assert proposal["text"] == "共同答案的私密内容"
+    assert room.private_state(d.id)["group_answer"] is None
+    with patch.object(host, "judge_guess", AsyncMock(return_value={"matched": ["f4", "f5"]})) as judge:
+        try:
+            await room.reply_group_answer(d.id, proposal["id"], True)
+        except ValueError:
+            pass
+        assert judge.await_count == 0
+        await room.reply_group_answer(c.id, proposal["id"], True)
+        assert judge.await_count == 1 and b.solved and c.solved and not d.solved
+        assert room.phase == "playing" and "共同答案的私密内容" not in str(room.snapshot())
+        assert all("共同答案的私密内容" not in str(row) for row in store.recent_usage(b.user_id))
+        await room.guess(d.id, "最后一位的私密答案")
+    assert room.phase == "revealed" and "最后一位的私密答案" not in str(room.snapshot())
+    assert all(store.player_profile(p.user_id)["rank_rounds"] == 1 for p in (a, b, c, d))
+    room.end_round(b.id)
+    assert store.player_profile(a.user_id)["rank_rounds"] == 1
+    assert store.player_profile(a.user_id)["rank"]["name"] == "定段中"
+    print("✓ 个人累计通关、私密答案、组队确认、旁观禁言和排位结算")
+
+
+def check_rank_placement() -> None:
+    from server.ranks import contribution_score
+
+    uid = store.create_user("旧战绩", "test-pass-123", status="active")
+    store.record_round(uid, 36)
+    assert store.player_profile(uid)["rank_rounds"] == 0
+    assert contribution_score(2, 2, 50, 10, 9) == 20
+    for _ in range(4):
+        store.record_round(uid, 6, rank_score=9)
+    assert store.player_profile(uid)["rank"]["remaining_rounds"] == 1
+    store.record_round(uid, 6, rank_score=9)
+    profile = store.player_profile(uid)
+    assert profile["rounds"] == 6 and profile["best"] == 36
+    assert profile["rank_rounds"] == 5 and profile["rank_avg"] == 9 and profile["rank"]["name"] == "苏卡达"
+    print("✓ 旧战绩保留，五局贡献定段，单局贡献最高 20 分")
 
 
 async def main() -> None:
@@ -317,6 +402,8 @@ async def main() -> None:
     await check_game_flow()
     await check_leaving()
     await check_failure_paths()
+    await check_private_completion()
+    check_rank_placement()
     if "--llm" in sys.argv:
         print("--- 真实调用主持人 ---")
         await check_llm()

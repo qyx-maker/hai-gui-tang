@@ -20,6 +20,9 @@
     lastKey: "",
     lastSeq: 0,
     composeMode: "ask",
+    privateRound: {},
+    groupMode: false,
+    teammates: new Set(),
     revealArmed: false,
     leaveArmed: false,
     leaving: false,
@@ -295,6 +298,7 @@
         show("game");
         break;
       case "state":
+        S.privateRound = msg.private || {};
         render(msg.state);
         break;
       case "thinking":
@@ -343,6 +347,9 @@
       S.lastSeq = 0;
       $("#feed").innerHTML = "";
       $("#revealBox").hidden = true;
+      S.composeMode = "ask";
+      S.groupMode = false;
+      S.teammates.clear();
     }
 
     $("#roomTag").textContent = " " + (S.room ? S.room.name : s.room);
@@ -495,31 +502,6 @@
       return box;
     }
 
-    if (item.kind === "guess") {
-      const box = el("div", "item");
-      const top = el("div", "top");
-      top.appendChild(el("span", "who", item.name));
-      top.appendChild(el("span", "", item.correct ? "把汤底说破了" : "提交了答案"));
-      box.appendChild(top);
-      box.appendChild(el("div", "q", "「" + item.guess + "」"));
-      const row = el("div", "ansrow");
-      row.appendChild(badge(item.correct ? "是" : "否"));
-      row.appendChild(el("span", "delta" + (item.correct ? "" : " zero"), item.correct ? `+${10 + (item.eff || 0)}` : "-2"));
-      box.appendChild(row);
-      if (item.correct && item.eff) {
-        box.appendChild(el("div", "note", `效率奖励 +${item.eff}（剩的预算换来的）`));
-      }
-      if (item.hit) box.appendChild(el("div", "split", "答对的部分：" + item.hit));
-      if (item.missing) {
-        const n = el("div", "note");
-        n.appendChild(el("b", "", "还差 · "));
-        n.appendChild(document.createTextNode(item.missing));
-        box.appendChild(n);
-      }
-      if (item.comment) box.appendChild(el("div", "note", item.comment));
-      return box;
-    }
-
     if (item.kind === "talk") {
       const box = el("div", "item talk");
       const top = el("div", "top");
@@ -563,9 +545,11 @@
   }
 
   function amWatching() {
-    if (!S.state || !S.me) return false;
-    const p = (S.state.players || []).find((x) => x.id === S.me.id);
-    return !!(p && p.watching);
+    return !!ownSeat()?.watching;
+  }
+
+  function ownSeat() {
+    return S.state?.players?.find((p) => p.id === S.me?.id);
   }
 
   function renderSide(s) {
@@ -578,7 +562,7 @@
       if (S.me && r.id === S.me.id) nm.appendChild(el("span", "me", "我"));
       li.appendChild(nm);
       li.appendChild(
-        el("span", "st", !r.online ? "离线" : r.watching ? "旁观" : `${r.hits}中/${r.asks}问`)
+        el("span", r.solved ? "st solved" : "st", r.solved ? "已通关" : !r.online ? "离线" : r.watching ? "旁观" : `${r.hits}中/${r.asks}问`)
       );
       li.appendChild(el("span", "sc", String(r.score)));
       li.onclick = () => openPlayerCard(r);
@@ -614,14 +598,16 @@
         backIn.onclick = () => send({ type: "unwatch" });
         act.appendChild(backIn);
       }
-      const hint = el("button", "", "买一条方向（-2 问）");
-      hint.onclick = () => send({ type: "hint" });
-      act.appendChild(hint);
+      if (!ownSeat()?.solved && !amWatching()) {
+        const hint = el("button", "", "买一条方向（-2 问）");
+        hint.onclick = () => send({ type: "hint" });
+        act.appendChild(hint);
 
-      const skip = el("button", "", "我这轮跳过");
-      skip.disabled = !(S.me && s.turn === S.me.id);
-      skip.onclick = () => send({ type: "pass" });
-      act.appendChild(skip);
+        const skip = el("button", "", "我这轮跳过");
+        skip.disabled = !(S.me && s.turn === S.me.id);
+        skip.onclick = () => send({ type: "pass" });
+        act.appendChild(skip);
+      }
 
       if (isHost) {
         const rev = el("button", "danger", S.revealArmed ? "再点一次确认揭底" : "揭底并结束");
@@ -667,6 +653,7 @@
     if (amWatching()) return "leave";
     const isHost = !!(S.me && S.state.host === S.me.id);
     if (isHost) return "back";
+    if (ownSeat()?.solved) return "leave";
     return phase === "playing" ? "watch" : "leave";
   }
 
@@ -682,21 +669,65 @@
     btn.textContent = mode === "back" ? "回房间" : mode === "watch" ? "退出本局" : "离开房间";
   }
 
+  let groupExpiryTimer;
+
+  function renderGroupAnswer(proposal) {
+    const box = $("#groupAnswer");
+    clearTimeout(groupExpiryTimer);
+    box.replaceChildren();
+    box.hidden = !proposal || Date.now() >= proposal.expires_at * 1000;
+    if (box.hidden) return;
+    groupExpiryTimer = setTimeout(() => renderGroupAnswer(proposal), proposal.expires_at * 1000 - Date.now() + 20);
+
+    const lead = el("div", "answer-slip-heading");
+    lead.append(el("strong", "", `${proposal.author} 发起共同交答`),
+      el("span", "dim", `${proposal.confirmed}/${proposal.members.length} 人已确认`));
+    const names = el("p", "dim", proposal.members.join("、"));
+    const answer = el("p", "answer-slip-text", proposal.text);
+    const controls = el("div", "answer-slip-actions");
+    const decline = el("button", "ghost", proposal.accepted ? "撤回确认" : "不参与");
+    decline.onclick = () => send({ type: "group_answer_reply", id: proposal.id, accept: false });
+    controls.append(decline);
+    if (!proposal.accepted) {
+      const accept = el("button", "ghost accept-answer", "确认这份答案");
+      accept.onclick = () => {
+        accept.disabled = true;
+        accept.textContent = proposal.confirmed + 1 === proposal.members.length ? "主持人正在判定" : "已确认";
+        decline.disabled = true;
+        send({ type: "group_answer_reply", id: proposal.id, accept: true });
+      };
+      controls.append(accept);
+    }
+    box.append(lead, names, answer, controls);
+  }
+
+  function eligibleTeammates(s) {
+    return s.players.filter((p) => p.id !== S.me?.id && p.online && !p.watching && !p.solved);
+  }
+
   function renderComposer(s) {
     const composer = $("#composer");
     const playing = s.phase === "playing";
     composer.hidden = !playing;
+    const seat = ownSeat();
+    const canPlay = playing && seat && !seat.watching && !seat.solved;
+    $("#app").dataset.canPlay = !!canPlay;
+    renderGroupAnswer(canPlay ? S.privateRound.group_answer : null);
+    const feedback = $("#guessFeedback");
+    feedback.textContent = canPlay ? S.privateRound.guess_feedback || "" : "";
+    feedback.hidden = !feedback.textContent;
+    $("#composeInput").hidden = !canPlay;
+    $("#composeActions").hidden = !canPlay;
+    $("#answerTeammates").hidden = true;
     if (!playing) return;
 
     const myTurn = S.me && s.turn === S.me.id;
     const line = $("#turnLine");
+    $("#askInput").maxLength = S.composeMode === "guess" ? 1000 : S.composeMode === "talk" ? 200 : 400;
     line.innerHTML = "";
 
-    if (amWatching()) {
-      line.appendChild(document.createTextNode("你在旁观这一局。点右侧「回来玩」加入。"));
-      $("#askInput").disabled = true;
-      $("#askBtn").disabled = true;
-      $("#askInput").placeholder = "旁观中";
+    if (!canPlay) {
+      line.appendChild(el("b", "", seat?.solved ? "你已通关，留在房间观战。" : "你在旁观这一局。"));
       return;
     }
 
@@ -707,12 +738,16 @@
       $("#askBtn").disabled = false;
       $("#askInput").placeholder = "说说你的思路，比如「这两条线索可能是一回事」";
       $("#askBtn").textContent = "讨论";
-      $("#guessBtn").textContent = "我要说答案";
+      $("#guessBtn").textContent = "交答案";
+      $("#groupToggle").hidden = true;
       $("#talkBtn").textContent = "← 回到提问";
       return;
     }
 
-    if (myTurn) {
+    const guessing = S.composeMode === "guess";
+    if (guessing) {
+      line.textContent = "答案只交给主持人；共同作答时，受邀队友可以先确认。";
+    } else if (myTurn) {
       line.appendChild(el("b", "", "轮到你了。"));
       line.appendChild(document.createTextNode("问一个能被「是／否」回答的问题。"));
     } else if (s.turn_name) {
@@ -723,18 +758,36 @@
       line.appendChild(document.createTextNode("等一等…"));
     }
 
-    const canSend = S.composeMode === "guess" ? true : !!myTurn;
+    const canSend = guessing || (!!myTurn && s.asks_used < s.budget);
     $("#askInput").disabled = !canSend;
     $("#askBtn").disabled = !canSend;
     $("#askInput").placeholder =
       S.composeMode === "guess"
-        ? "说出你认为的完整真相（判对直接通关，判错 -2）"
+        ? "写下你认为能解释汤面的关键推理"
         : myTurn
           ? "问一个能用是／否回答的问题"
           : "还没轮到你，可以先说答案";
-    $("#askBtn").textContent = S.composeMode === "guess" ? "提交答案" : "提问";
-    $("#guessBtn").textContent = S.composeMode === "guess" ? "← 回去提问" : "我要说答案";
+    const teammates = guessing ? eligibleTeammates(s) : [];
+    const group = guessing && S.groupMode && teammates.length > 0;
+    $("#groupToggle").hidden = !teammates.length;
+    $("#groupToggle").setAttribute("aria-pressed", String(group));
+    $("#askBtn").textContent = group ? "发给队友确认" : guessing ? "单独提交" : "提问";
+    $("#guessBtn").textContent = guessing ? "回到提问" : "交答案";
     $("#talkBtn").textContent = "讨论";
+    if (group) {
+      const panel = $("#answerTeammates");
+      panel.replaceChildren();
+      panel.hidden = false;
+      for (const p of teammates) {
+        const label = el("label");
+        const check = el("input");
+        check.type = "checkbox";
+        check.checked = S.teammates.has(p.id);
+        check.onchange = () => check.checked ? S.teammates.add(p.id) : S.teammates.delete(p.id);
+        label.append(check, document.createTextNode(p.name));
+        panel.append(label);
+      }
+    }
   }
 
   function showThinking(who, text) {
@@ -1079,6 +1132,10 @@
 
   function setMode(m) {
     S.composeMode = m;
+    if (m !== "guess") {
+      S.groupMode = false;
+      S.teammates.clear();
+    }
     if (S.state) renderComposer(S.state);
     $("#askInput").focus();
   }
@@ -1087,10 +1144,14 @@
     const input = $("#askInput");
     const text = input.value.trim();
     if (!text) return;
-    send({
-      type: S.composeMode === "guess" ? "guess" : S.composeMode === "talk" ? "talk" : "ask",
-      text,
-    });
+    if (S.composeMode === "guess" && S.groupMode && eligibleTeammates(S.state).length) {
+      const teammates = eligibleTeammates(S.state).map((p) => p.id).filter((id) => S.teammates.has(id));
+      if (!teammates.length) return toast("选至少一位共同作答的队友");
+      send({ type: "group_answer", text, teammates });
+    } else {
+      if (S.composeMode === "guess" && S.groupMode) return toast("当前没有可邀请的队友");
+      send({ type: S.composeMode === "guess" ? "guess" : S.composeMode === "talk" ? "talk" : "ask", text });
+    }
     input.value = "";
     input.style.height = "auto";
     if (S.composeMode === "guess") setMode("ask");
@@ -1109,6 +1170,10 @@
   });
   $("#guessBtn").onclick = () => setMode(S.composeMode === "guess" ? "ask" : "guess");
   $("#talkBtn").onclick = () => setMode(S.composeMode === "talk" ? "ask" : "talk");
+  $("#groupToggle").onclick = () => {
+    S.groupMode = !S.groupMode;
+    renderComposer(S.state);
+  };
 
   /* ---------------- 自定义汤 ---------------- */
 
@@ -1169,11 +1234,10 @@
 
   function applyDraft(d) {
     if (d.title && !$("#pzTitle").value.trim()) $("#pzTitle").value = d.title;
-    if (d.surface) {
-      const lines = Array.isArray(d.surface) ? d.surface : [d.surface];
-      $("#pzSurface").value = lines.join("\n");
-    }
-    if (d.truth) $("#pzTruth").value = d.truth;
+    $("#pzSurface").value = Array.isArray(d.surface) ? d.surface.join("\n") : d.surface || "";
+    $("#pzTruth").value = d.truth || "";
+    $("#pzTwist").value = d.twist || "";
+    $("#pzHiddenInfo").value = d.hidden_info || "";
     C.type = d.type;
     segSet("segType", d.type);
     $("#typeHint").textContent = TYPE_HINT[d.type] || "";
@@ -1203,13 +1267,25 @@
     $("#pzParams").scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
+  function puzzleDraftInput() {
+    return {
+      title: $("#pzTitle").value.trim(),
+      inspiration: $("#pzInspiration").value.trim(),
+      direction: $("#pzDirection").value.trim(),
+      surface: $("#pzSurface").value.trim(),
+      truth: $("#pzTruth").value.trim(),
+      twist: $("#pzTwist").value.trim(),
+      hidden_info: $("#pzHiddenInfo").value.trim(),
+    };
+  }
+
   $("#pzAnalyze").onclick = async () => {
-    const surface = $("#pzSurface").value.trim();
-    const truth = $("#pzTruth").value.trim();
+    const body = puzzleDraftInput();
+    const editing = C.editingId;
     const msg = $("#pzMsg");
-    if (truth.length < 5) {
+    if (Math.max(body.inspiration.length, body.truth.length) < 5) {
       msg.className = "msg bad";
-      msg.textContent = "汤底至少写一句，五个字以上。写不完整也没关系，主持人会帮你补。";
+      msg.textContent = "先写一句五个字以上的灵感或草稿。";
       return;
     }
     const btn = $("#pzAnalyze");
@@ -1220,24 +1296,28 @@
     try {
       const r = await api("/api/puzzles/analyze", {
         method: "POST",
-        body: { surface, truth, title: $("#pzTitle").value.trim() },
+        body,
       });
 
+      if (editing !== C.editingId || JSON.stringify(body) !== JSON.stringify(puzzleDraftInput())) {
+        toast("草稿已有新改动，请重新整理");
+        return;
+      }
       if (!r.ready) {
         msg.className = "msg bad";
         msg.innerHTML = "";
-        msg.appendChild(el("div", "", "草稿有两种读法，你先定一句："));
+        msg.appendChild(el("div", "", "还有一处需要你决定："));
         (r.questions || []).forEach((q) =>
           msg.appendChild(el("div", "", "· " + q))
         );
-        msg.appendChild(el("div", "dim small", "补一句再点一次就好。"));
+        msg.appendChild(el("div", "dim small", "把你的选择补到草稿或发展方向里，再点一次整理。"));
         return;
       }
 
       applyDraft(r.draft);
       msg.className = "msg ok";
       msg.textContent =
-        "主持人补全了。" +
+        "出题稿已整理，可以修改后保存。" +
         (r.draft.keystones
           ? `通关点 ${r.draft.keystones.length} 个，猜中说法 ${(r.draft.accepted || []).length} 种。`
           : "");
@@ -1246,7 +1326,7 @@
       msg.textContent = e.message;
     } finally {
       btn.disabled = false;
-      btn.textContent = "让主持人帮忙补全";
+      btn.textContent = "让主持人整理草稿";
     }
   };
 
@@ -1260,48 +1340,28 @@
     C.accepted = [];
     C.reject = [];
     $("#pzTitle").value = "";
+    $("#pzDirection").value = "";
+    $("#pzInspiration").value = "";
     $("#pzSurface").value = "";
     $("#pzTruth").value = "";
+    $("#pzTwist").value = "";
+    $("#pzHiddenInfo").value = "";
     $("#pzMsg").textContent = "";
     $("#pzSaveMsg").textContent = "";
     $("#pzParams").hidden = true;
     $("#pzSave").textContent = "保存这碗汤";
-    $("#pzAnalyze").textContent = "让主持人判断这碗汤";
   }
 
   async function startEdit(p) {
     try {
       const r = await api(`/api/puzzles/${p.id}`);
       const full = r.puzzle;
+      resetEditor();
       C.editingId = p.id;
-      C.type = full.type;
-      segSet("segType", full.type);
-      $("#typeHint").textContent = TYPE_HINT[full.type] || "";
-      C.flavor = full.flavor;
-      segSet("segFlavor", full.flavor);
-      C.diff = full.difficulty;
-      segSet("segDiff", full.difficulty);
-      C.pp = full.per_player;
-      $("#ppRange").value = full.per_player;
-      $("#ppVal").textContent = full.per_player;
-      C.facts = full.facts || [];
-      C.core = full.core || "";
-      C.forbidden = full.forbidden || [];
-      C.openers = full.openers || [];
-      C.keystones = full.keystones || [];
-      C.accepted = full.accepted || [];
-      C.reject = full.reject || [];
-
       $("#pzTitle").value = full.title;
-      $("#pzSurface").value = full.surface;
-      $("#pzTruth").value = full.truth || "";
-      $("#factsList").innerHTML = "";
-      C.facts.forEach((f) => $("#factsList").appendChild(el("li", "", f.text)));
-      $("#factsCount").textContent = `· ${C.facts.length} 条`;
-
-      $("#pzParams").hidden = false;
+      $("#pzDirection").value = full.direction || "";
+      applyDraft(full);
       $("#pzSave").textContent = "保存修改";
-      $("#pzAnalyze").textContent = "重新判断这碗汤";
       window.scrollTo({ top: 0, behavior: "smooth" });
       toast("改完点「保存修改」");
     } catch (e) {
@@ -1310,11 +1370,11 @@
   }
 
   $("#pzSave").onclick = async () => {
+    if ($("#pzAnalyze").disabled) return;
     const msg = $("#pzSaveMsg");
+    const { title, surface, truth, direction, twist, hidden_info } = puzzleDraftInput();
     const body = {
-      title: $("#pzTitle").value.trim(),
-      surface: $("#pzSurface").value.trim(),
-      truth: $("#pzTruth").value.trim(),
+      title, surface, truth, direction, twist, hidden_info,
       type: C.type || "人心长期行为",
       flavor: C.flavor || "清汤",
       difficulty: C.diff || "中",
@@ -1327,9 +1387,9 @@
       accepted: C.accepted || [],
       reject: C.reject || [],
     };
-    if (body.truth.length < 5) {
+    if (body.surface.length < 10 || body.truth.length < 10) {
       msg.className = "msg bad";
-      msg.textContent = "汤底至少写一句，五个字以上";
+      msg.textContent = "汤面和汤底各自至少写 10 个字";
       return;
     }
     const editing = C.editingId;
@@ -1463,17 +1523,21 @@
     $("#rankName").textContent = rk.name || "还没定段";
     $("#rankNote").textContent = rk.note || "";
     $("#rankBar").style.width = Math.round((rk.progress || 0) * 100) + "%";
-    $("#rankNext").textContent = rk.next
-      ? `再 ${rk.next.to_go} 分到场均 ${rk.next.at}，升「${rk.next.name}」`
-      : "到顶了。这已经传说级。";
+    $("#rankNext").textContent = rk.remaining_rounds
+      ? `再打 ${rk.remaining_rounds} 局排位后定段`
+      : rk.next
+        ? `排位场均 ${p.rank_avg}，到 ${rk.next.at} 升为「${rk.next.name}」`
+        : `排位场均 ${p.rank_avg}，已达最高段位`;
 
     const stats = $("#stats");
     stats.innerHTML = "";
     [
-      ["场次", p.rounds],
-      ["场均分", p.avg],
-      ["最佳单局", p.best],
-      ["累计分", p.total],
+      ["排位场次", p.rank_rounds],
+      ["排位场均", p.rank_avg],
+      ["历史场次", p.rounds],
+      ["历史最佳", p.best],
+      ["历史场均", p.avg],
+      ["历史累计", p.total],
     ].forEach(([k, v]) => {
       const d = el("div", "stat");
       d.appendChild(el("b", "", String(v)));
@@ -1530,9 +1594,9 @@
       const s = $("#pmStats");
       s.innerHTML = "";
       [
-        ["场次", profile.rounds],
-        ["场均", profile.avg],
-        ["最佳", profile.best],
+        ["排位场次", profile.rank_rounds],
+        ["排位场均", profile.rank_avg],
+        ["历史最佳", profile.best],
       ].forEach(([k, v]) => {
         const d = el("div", "stat");
         d.appendChild(el("b", "", String(v)));

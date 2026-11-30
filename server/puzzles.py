@@ -260,6 +260,22 @@ def get_puzzle(puzzle_id: str):
     return None
 
 
+_BUILTIN_COMPLETION_KEYS = {
+    "seven_minutes": ("f4", "f5"),
+    "eleven_years": ("f1", "f3"),
+    "two_of_everything": ("f4", "f5"),
+    "wait_till_it_fits": ("f1", "f5"),
+    "three_bags": ("f2", "f5"),
+    "the_cup": ("f1", "f4"),
+}
+
+
+def completion_keys(p: dict) -> set[str]:
+    ids = {fact["id"] for fact in p["facts"]}
+    configured = p.get("keystones") or _BUILTIN_COMPLETION_KEYS.get(p["id"], ())
+    return ids.intersection(configured) or ids
+
+
 def public_card(p: dict) -> dict:
     """给前端/玩家的可见信息，绝不含汤底。"""
     return {

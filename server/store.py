@@ -67,10 +67,12 @@ users = Table(
     Column("status", String(16), nullable=False, default="pending"),
     Column("created_at", Float, nullable=False),
     Column("last_login", Float),
-    # 排位：场均分 = total_score / rounds_played
+    # 历史战绩和新贡献排位各自累计
     Column("rounds_played", Integer, default=0),
     Column("total_score", Integer, default=0),
     Column("best_round", Integer, default=0),
+    Column("rank_rounds", Integer, default=0),
+    Column("rank_total", Integer, default=0),
     Column("highlights", JSON),  # 每局最佳提问，最新在前，最多 12 条
     Column("bio", Text),         # 模型生成的玩家画像
     Column("bio_at", Float),
@@ -138,6 +140,9 @@ puzzles = Table(
     Column("keystones", JSON),  # 通关点：确认这些事实就算破案
     Column("accepted", JSON),   # 可接受的猜底说法
     Column("reject", JSON),     # 听起来像但不算的说法
+    Column("direction", Text),
+    Column("twist", Text),
+    Column("hidden_info", Text),
     Column("status", String(16), nullable=False, default="active"),
     Column("owner_id", Integer),  # NULL = 内置汤；有值 = 谁加的自定义汤
     Column("source", String(16), nullable=False, default="builtin"),  # builtin | custom
@@ -206,6 +211,9 @@ def _migrate(eng) -> None:
             ("keystones", "JSON"),
             ("accepted", "JSON"),
             ("reject", "JSON"),
+            ("direction", "TEXT"),
+            ("twist", "TEXT"),
+            ("hidden_info", "TEXT"),
         ],
     )
     _add(
@@ -214,6 +222,8 @@ def _migrate(eng) -> None:
             ("rounds_played", "INTEGER DEFAULT 0"),
             ("total_score", "INTEGER DEFAULT 0"),
             ("best_round", "INTEGER DEFAULT 0"),
+            ("rank_rounds", "INTEGER DEFAULT 0"),
+            ("rank_total", "INTEGER DEFAULT 0"),
             ("highlights", "JSON"),
             ("bio", "TEXT"),
             ("bio_at", "FLOAT"),
@@ -302,7 +312,9 @@ def list_users(status: str | None = None) -> list[dict]:
         return _rows(c.execute(stmt).all())
 
 
-def record_round(user_id: int, score: int, best_q: str = "", weight: float = 1.0) -> dict:
+def record_round(
+    user_id: int, score: int, best_q: str = "", weight: float = 1.0, *, rank_score: int | None = None,
+) -> dict:
     """一局结束给玩家记账。
 
     score 是这局的原始得分；weight 是这碗汤的难度系数。
@@ -322,6 +334,8 @@ def record_round(user_id: int, score: int, best_q: str = "", weight: float = 1.0
                 users.c.total_score,
                 users.c.best_round,
                 users.c.highlights,
+                users.c.rank_rounds,
+                users.c.rank_total,
             ).where(users.c.id == user_id)
         ).first()
         if row is None:
@@ -333,11 +347,10 @@ def record_round(user_id: int, score: int, best_q: str = "", weight: float = 1.0
         q = (best_q or "").strip()
         if q:
             hl = [q[:160]] + hl[:11]
-        c.execute(
-            update(users)
-            .where(users.c.id == user_id)
-            .values(rounds_played=rounds, total_score=total, best_round=best, highlights=hl)
-        )
+        values = dict(rounds_played=rounds, total_score=total, best_round=best, highlights=hl)
+        if rank_score is not None:
+            values.update(rank_rounds=int(row[4] or 0) + 1, rank_total=int(row[5] or 0) + rank_score)
+        c.execute(update(users).where(users.c.id == user_id).values(**values))
     return {"gained": gained, "weight": weight}
 
 
@@ -350,6 +363,8 @@ def player_profile(user_id: int) -> dict:
     rounds = int(row.get("rounds_played") or 0)
     total = int(row.get("total_score") or 0)
     avg = round(total / rounds, 2) if rounds else 0.0
+    rank_rounds = int(row.get("rank_rounds") or 0)
+    rank_avg = int(row.get("rank_total") or 0) / rank_rounds if rank_rounds else 0.0
     return {
         "user_id": user_id,
         "username": row.get("username"),
@@ -359,7 +374,9 @@ def player_profile(user_id: int) -> dict:
         "avg": avg,
         "best": int(row.get("best_round") or 0),
         "highlights": (row.get("highlights") or [])[:6],
-        "rank": rank_of(avg),
+        "rank_rounds": rank_rounds,
+        "rank_avg": round(rank_avg, 2),
+        "rank": rank_of(rank_avg, rank_rounds),
         "bio": row.get("bio") or "",
         "bio_at": row.get("bio_at") or 0,
         "bio_rounds": int(row.get("bio_rounds") or 0),
@@ -681,6 +698,9 @@ def create_custom_puzzle(owner_id: int, data: dict) -> dict:
                 keystones=data.get("keystones") or [],
                 accepted=data.get("accepted") or [],
                 reject=data.get("reject") or [],
+                direction=data.get("direction") or "",
+                twist=data.get("twist") or "",
+                hidden_info=data.get("hidden_info") or "",
                 status=data.get("status") or "private",
                 owner_id=owner_id,
                 source="custom",
@@ -698,7 +718,7 @@ def create_custom_puzzle(owner_id: int, data: dict) -> dict:
 _PUZZLE_EDITABLE = {
     "title", "surface", "truth", "type", "flavor",
     "difficulty", "per_player", "core", "facts", "forbidden", "openers",
-    "keystones", "accepted", "reject",
+    "keystones", "accepted", "reject", "direction", "twist", "hidden_info",
 }
 
 

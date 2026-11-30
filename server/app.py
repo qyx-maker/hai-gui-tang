@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import auth, config, host, puzzles, store
-from .game import Room, registry
+from .game import MAX_PLAYERS, Room, registry
 
 log = logging.getLogger("haiguitang")
 
@@ -95,7 +95,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="海龟汤 · 联机版", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="海龟汤 · 联机版", version="0.11.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(WEB)), name="static")
 
 
@@ -143,8 +143,12 @@ class ChangePassword(BaseModel):
 
 class DraftPuzzle(BaseModel):
     surface: str = ""
-    truth: str
+    truth: str = ""
     title: str = ""
+    inspiration: str = ""
+    direction: str = ""
+    twist: str = ""
+    hidden_info: str = ""
 
 
 class CustomPuzzle(BaseModel):
@@ -162,6 +166,9 @@ class CustomPuzzle(BaseModel):
     keystones: list[str] | None = None
     accepted: list[str] | None = None
     reject: list[str] | None = None
+    direction: str | None = None
+    twist: str | None = None
+    hidden_info: str | None = None
 
 
 class Visibility(BaseModel):
@@ -200,19 +207,27 @@ async def api_puzzles(req: Request):
 
 @app.post("/api/puzzles/analyze")
 async def api_analyze_puzzle(body: DraftPuzzle, req: Request):
-    """作者只写一句灵感也行：模型补全因果、定通关点、给可接受说法和反例。
+    """按作者选定的方向整理混合草稿，也支持沿用已分开的汤面和汤底。
 
     草稿有歧义时返回 ready=false + questions，前端让作者补一句再来。
     """
     user = cur_user(req)
     surface = (body.surface or "").strip()
     truth = (body.truth or "").strip()
-    if len(truth) < 5:
-        raise HTTPException(400, "汤底至少写一句，五个字以上")
-    if len(truth) > 4000:
-        raise HTTPException(400, "汤底太长了")
+    inspiration = body.inspiration.strip()
+    direction = body.direction.strip()
+    if max(len(inspiration), len(truth)) < 5:
+        raise HTTPException(400, "请写一句五个字以上的灵感或汤底")
+    if len(truth) > 4000 or len(inspiration) > 4000 or len(surface) > 600:
+        raise HTTPException(400, "草稿太长了")
+    if len(direction) > 300 or len(body.twist) > 600 or len(body.hidden_info) > 1200:
+        raise HTTPException(400, "发展方向、反转或隐藏信息太长了")
     try:
-        result = await host.analyze_puzzle(surface, truth, body.title)
+        result = await host.analyze_puzzle(
+            surface, truth, body.title[:60],
+            inspiration=inspiration, direction=direction,
+            twist=body.twist.strip(), hidden_info=body.hidden_info.strip(),
+        )
     except Exception:  # noqa: BLE001
         log.exception("analyze puzzle failed")
         raise HTTPException(502, "主持人暂时分析不了，稍后再试") from None
@@ -220,7 +235,7 @@ async def api_analyze_puzzle(body: DraftPuzzle, req: Request):
     usage = result.pop("_usage", {})
     store.log_usage(
         user["id"], user["username"], "-", "analyze",
-        body.title or truth[:40], "补全" if result.get("ready") else "追问",
+        body.title[:60] or (inspiration or truth)[:40], "补全" if result.get("ready") else "追问",
         usage.get("ptok", 0), usage.get("ctok", 0),
     )
 
@@ -230,7 +245,18 @@ async def api_analyze_puzzle(body: DraftPuzzle, req: Request):
             "questions": result.get("questions") or [],
             "partial": result.get("partial") or {},
         }
-    return {"ready": True, "draft": result["draft"]}
+    return {"ready": True, "draft": {**result["draft"], "direction": direction}}
+
+
+def _puzzle_author_notes(body: CustomPuzzle) -> dict:
+    notes = {
+        "direction": (body.direction, 300),
+        "twist": (body.twist, 600),
+        "hidden_info": (body.hidden_info, 1200),
+    }
+    if any(value is not None and len(value) > limit for value, limit in notes.values()):
+        raise HTTPException(400, "发展方向、反转或隐藏信息太长了")
+    return {key: value.strip() for key, (value, _) in notes.items() if value is not None}
 
 
 @app.post("/api/puzzles")
@@ -261,6 +287,7 @@ async def api_create_puzzle(body: CustomPuzzle, req: Request):
             "keystones": body.keystones or [],
             "accepted": body.accepted or [],
             "reject": body.reject or [],
+            **_puzzle_author_notes(body),
             "status": "private",
         },
     )
@@ -305,6 +332,9 @@ async def api_get_puzzle(pid: str, req: Request):
             "keystones": p.get("keystones") or [],
             "accepted": p.get("accepted") or [],
             "reject": p.get("reject") or [],
+            "direction": p.get("direction") or "",
+            "twist": p.get("twist") or "",
+            "hidden_info": p.get("hidden_info") or "",
             "status": p.get("status"),
             "source": p.get("source") or "builtin",
         }
@@ -352,6 +382,7 @@ async def api_update_puzzle(pid: str, body: CustomPuzzle, req: Request):
             "keystones": body.keystones or [],
             "accepted": body.accepted or [],
             "reject": body.reject or [],
+            **_puzzle_author_notes(body),
         },
         user["id"],
     )
@@ -423,6 +454,8 @@ async def api_player_card(uid: int, req: Request):
             "rank": p["rank"],
             "rounds": p["rounds"],
             "avg": p["avg"],
+            "rank_rounds": p["rank_rounds"],
+            "rank_avg": p["rank_avg"],
             "best": p["best"],
             "highlights": (p["highlights"] or [])[:2],
         }
@@ -431,7 +464,7 @@ async def api_player_card(uid: int, req: Request):
 
 @app.get("/api/me/profile")
 async def api_profile(req: Request):
-    """玩家主页：段位（按场均分）、战绩、高光提问、模型画像。"""
+    """玩家主页：贡献排位、历史战绩、高光提问、模型画像。"""
     user = cur_user(req)
     p = store.player_profile(user["id"])
     if not p:
@@ -699,19 +732,24 @@ async def admin_kick(uid: int, req: Request):
 
 # ---------------- WebSocket ----------------
 
-async def broadcast(room: Room, extra: dict | None = None) -> None:
-    payload = {"type": "state", "state": room.snapshot()}
-    if extra:
-        payload.update(extra)
+async def broadcast(room: Room) -> None:
+    state = room.snapshot()
+    recipients = [
+        (pid, ws, room.private_state(pid))
+        for pid, ws in list(CONN[room.id].items()) if pid in room.players
+    ]
     dead = []
-    for pid, ws in list(CONN[room.id].items()):
+    for pid, ws, private in recipients:
+        if CONN[room.id].get(pid) is not ws:
+            continue
         try:
-            await ws.send_json(payload)
+            await ws.send_json({"type": "state", "state": state, "private": private})
         except Exception:  # noqa: BLE001
-            dead.append(pid)
-    for pid in dead:
-        CONN[room.id].pop(pid, None)
-        room.leave(pid, hard=False)
+            dead.append((pid, ws))
+    for pid, ws in dead:
+        if CONN[room.id].get(pid) is ws:
+            CONN[room.id].pop(pid, None)
+            room.leave(pid, hard=False)
 
 
 @app.websocket("/ws")
@@ -784,6 +822,8 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
             if room is None:
                 await err("还没进房间")
                 continue
+            if CONN[room.id].get(pid) is not ws:
+                break
 
             try:
                 if kind == "start":
@@ -795,7 +835,8 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     await broadcast(room)
                 elif kind == "ask":
                     text = str(msg.get("text") or "")
-                    await broadcast(room, {"type": "thinking", "who": room._name_of(pid), "text": text})
+                    room.active_player(pid)
+                    await ws.send_json({"type": "thinking", "who": "主持人", "text": "正在判定提问"})
                     await room.ask(pid, text)
                     await broadcast(room)
                 elif kind == "talk":
@@ -806,8 +847,18 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     await broadcast(room)
                 elif kind == "guess":
                     text = str(msg.get("text") or "")
-                    await broadcast(room, {"type": "thinking", "who": room._name_of(pid), "text": "（正在提交答案）"})
                     await room.guess(pid, text)
+                    await broadcast(room)
+                elif kind == "group_answer":
+                    teammates = msg.get("teammates")
+                    if not isinstance(teammates, list) or len(teammates) > MAX_PLAYERS or any(
+                        not isinstance(member, str) for member in teammates
+                    ):
+                        raise ValueError("请选择有效的队友")
+                    room.propose_group_answer(pid, str(msg.get("text") or ""), teammates)
+                    await broadcast(room)
+                elif kind == "group_answer_reply":
+                    await room.reply_group_answer(pid, str(msg.get("id") or ""), msg.get("accept") is True)
                     await broadcast(room)
                 elif kind == "hint":
                     room.hint(pid)
@@ -828,7 +879,7 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     room.unwatch(pid)
                     await broadcast(room)
                 elif kind == "resync":
-                    await ws.send_json({"type": "state", "state": room.snapshot()})
+                    await ws.send_json({"type": "state", "state": room.snapshot(), "private": room.private_state(pid)})
                 elif kind == "leave":
                     code = room.id
                     room.leave(pid, hard=True)
@@ -844,6 +895,8 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     await err(f"不认识的消息类型：{kind}")
             except ValueError as e:
                 await err(str(e))
+                if room is not None:
+                    await broadcast(room)
             except Exception as e:  # noqa: BLE001
                 log.exception("ws handler failed")
                 await err(f"出错了：{e}")
@@ -855,7 +908,7 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
     finally:
         if USER_WS.get(uid) is ws:
             USER_WS.pop(uid, None)
-        if room is not None:
+        if room is not None and CONN[room.id].get(pid) is ws:
             CONN[room.id].pop(pid, None)
             USER_ROOM.pop(uid, None)
             room.leave(pid, hard=False)
