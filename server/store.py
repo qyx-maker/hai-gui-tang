@@ -583,6 +583,26 @@ def create_custom_puzzle(owner_id: int, data: dict) -> dict:
     return get_puzzle(pid) or {}
 
 
+_PUZZLE_EDITABLE = {
+    "title", "surface", "truth", "type", "flavor",
+    "difficulty", "per_player", "core", "facts", "forbidden", "openers",
+}
+
+
+def update_puzzle(puzzle_id: str, data: dict, actor_id: int | None = None) -> dict | None:
+    allowed = {k: v for k, v in data.items() if k in _PUZZLE_EDITABLE and v is not None}
+    if not allowed:
+        return get_puzzle(puzzle_id)
+    with engine().begin() as c:
+        c.execute(update(puzzles).where(puzzles.c.id == puzzle_id).values(**allowed))
+        c.execute(
+            insert(audit_log).values(
+                at=time.time(), actor_id=actor_id, action="puzzle_update", detail=puzzle_id
+            )
+        )
+    return get_puzzle(puzzle_id)
+
+
 def delete_puzzle(puzzle_id: str) -> bool:
     with engine().begin() as c:
         res = c.execute(delete(puzzles).where(puzzles.c.id == puzzle_id))

@@ -366,40 +366,72 @@
     if (stick) scrollDown();
   }
 
-  async function renderLobby(s) {
-    const isHost = !!(S.me && s.host === S.me.id);
-    const box = $("#puzzleList");
-
-    if (!box.dataset.ready) {
-      try {
-        const data = await api("/api/puzzles");
-        box.innerHTML = "";
-        data.puzzles.forEach((p) => {
-          const card = el("button", "pcard");
-          card.appendChild(el("div", "t", p.title));
-          const meta = el("div", "meta");
-          meta.appendChild(el("span", "chip amber", p.difficulty + "汤"));
-          meta.appendChild(el("span", "chip", p.type));
-          meta.appendChild(el("span", "chip", p.flavor));
-          meta.appendChild(el("span", "chip", `每人 ${p.per_player} 问`));
-          card.appendChild(meta);
-          card.appendChild(el("div", "line", p.surface[0]));
-          card.onclick = () => {
-            if (!(S.me && S.state && S.state.host === S.me.id)) return toast("只有房主能选汤");
-            send({ type: "start", puzzle_id: p.id });
-          };
-          box.appendChild(card);
-        });
-        box.dataset.ready = "1";
-      } catch (e) {
-        toast("汤列表加载失败：" + e.message);
-        return;
-      }
+  async function loadPuzzles() {
+    if (!S.puzzles) {
+      const data = await api("/api/puzzles");
+      S.puzzles = data.puzzles || [];
     }
-    box.querySelectorAll(".pcard").forEach((c) => {
-      c.style.opacity = isHost ? "1" : ".55";
-      c.style.cursor = isHost ? "pointer" : "not-allowed";
-    });
+    return S.puzzles;
+  }
+
+  function renderPuzzles(filter) {
+    const box = $("#puzzleList");
+    const host = !!(S.me && S.state && S.state.host === S.me.id);
+    const q = (filter || "").trim().toLowerCase();
+    box.innerHTML = "";
+
+    let shown = 0;
+    for (const [label, match] of [
+      ["我加的", (p) => p.mine],
+      ["内置", (p) => !p.mine && p.source === "builtin"],
+      ["大家加的", (p) => !p.mine && p.source === "custom"],
+    ]) {
+      const items = (S.puzzles || []).filter(match).filter((p) => {
+        if (!q) return true;
+        return (p.title + p.type + p.flavor + p.surface).toLowerCase().includes(q);
+      });
+      if (!items.length) continue;
+
+      box.appendChild(el("div", "gtitle", `${label} · ${items.length}`));
+      items.forEach((p) => {
+        const card = el("button", "pcard");
+        card.appendChild(el("div", "t", p.title));
+        const meta = el("div", "meta");
+        meta.appendChild(el("span", "chip amber", p.difficulty + "汤"));
+        meta.appendChild(el("span", "chip", p.type));
+        meta.appendChild(el("span", "chip", p.flavor));
+        meta.appendChild(el("span", "chip", `每人 ${p.per_player} 问`));
+        card.appendChild(meta);
+        card.appendChild(el("div", "line", p.surface));
+        card.onclick = () => {
+          if (!host) return toast("只有房主能选汤");
+          send({ type: "start", puzzle_id: p.id });
+        };
+        card.style.opacity = host ? "1" : ".55";
+        card.style.cursor = host ? "pointer" : "not-allowed";
+        box.appendChild(card);
+        shown++;
+      });
+    }
+
+    if (!shown) {
+      box.appendChild(el("p", "hint", q ? "没有匹配的汤。换个词试试。" : "还没有汤。"));
+    }
+  }
+
+  async function renderLobby(s) {
+    try {
+      await loadPuzzles();
+    } catch (e) {
+      toast("汤列表加载失败：" + e.message);
+      return;
+    }
+    const box = $("#puzzleList");
+    if (!box.dataset.bound) {
+      box.dataset.bound = "1";
+      $("#pzSearch").oninput = (e) => renderPuzzles(e.target.value);
+    }
+    renderPuzzles($("#pzSearch").value);
   }
 
   function renderSurface(s) {
@@ -1044,7 +1076,7 @@
     人心长期行为: "真相是一个人长期、有条理地把一件假事过下去",
   };
 
-  const C = { type: "", flavor: "", diff: "", pp: 6, facts: [], core: "", forbidden: [], openers: [] };
+  const C = { type: "", flavor: "", diff: "", pp: 6, facts: [], core: "", forbidden: [], openers: [], editingId: null };
 
   function segSet(id, value) {
     document.querySelectorAll(`#${id} button`).forEach((b) => {
@@ -1149,6 +1181,59 @@
     }
   };
 
+  function resetEditor() {
+    C.editingId = null;
+    C.facts = [];
+    C.core = "";
+    C.forbidden = [];
+    C.openers = [];
+    $("#pzTitle").value = "";
+    $("#pzSurface").value = "";
+    $("#pzTruth").value = "";
+    $("#pzMsg").textContent = "";
+    $("#pzSaveMsg").textContent = "";
+    $("#pzParams").hidden = true;
+    $("#pzSave").textContent = "保存这碗汤";
+    $("#pzAnalyze").textContent = "让主持人判断这碗汤";
+  }
+
+  async function startEdit(p) {
+    try {
+      const r = await api(`/api/puzzles/${p.id}`);
+      const full = r.puzzle;
+      C.editingId = p.id;
+      C.type = full.type;
+      segSet("segType", full.type);
+      $("#typeHint").textContent = TYPE_HINT[full.type] || "";
+      C.flavor = full.flavor;
+      segSet("segFlavor", full.flavor);
+      C.diff = full.difficulty;
+      segSet("segDiff", full.difficulty);
+      C.pp = full.per_player;
+      $("#ppRange").value = full.per_player;
+      $("#ppVal").textContent = full.per_player;
+      C.facts = full.facts || [];
+      C.core = full.core || "";
+      C.forbidden = full.forbidden || [];
+      C.openers = full.openers || [];
+
+      $("#pzTitle").value = full.title;
+      $("#pzSurface").value = full.surface;
+      $("#pzTruth").value = full.truth || "";
+      $("#factsList").innerHTML = "";
+      C.facts.forEach((f) => $("#factsList").appendChild(el("li", "", f.text)));
+      $("#factsCount").textContent = `· ${C.facts.length} 条`;
+
+      $("#pzParams").hidden = false;
+      $("#pzSave").textContent = "保存修改";
+      $("#pzAnalyze").textContent = "重新判断这碗汤";
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      toast("改完点「保存修改」");
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
   $("#pzSave").onclick = async () => {
     const msg = $("#pzSaveMsg");
     const body = {
@@ -1169,20 +1254,20 @@
       msg.textContent = "汤面和汤底各自至少写 10 个字";
       return;
     }
+    const editing = C.editingId;
     const btn = $("#pzSave");
     btn.disabled = true;
     try {
-      const r = await api("/api/puzzles", { method: "POST", body });
+      const r = await api(editing ? `/api/puzzles/${editing}` : "/api/puzzles", {
+        method: editing ? "PUT" : "POST",
+        body,
+      });
       msg.className = "msg ok";
       msg.textContent = r.message || "已保存";
-      $("#pzTitle").value = "";
-      $("#pzSurface").value = "";
-      $("#pzTruth").value = "";
-      $("#pzMsg").textContent = "";
-      $("#pzParams").hidden = true;
-      C.facts = [];
+      resetEditor();
+      S.puzzles = null;
       loadMyPuzzles();
-      toast("加了一碗汤");
+      toast(editing ? "改好了" : "加了一碗汤");
     } catch (e) {
       msg.className = "msg bad";
       msg.textContent = e.message;
@@ -1196,27 +1281,51 @@
     box.innerHTML = "";
     try {
       const r = await api("/api/puzzles");
-      const mine = (r.puzzles || []).filter((p) => p.mine);
+      S.puzzles = r.puzzles || [];
+      const mine = S.puzzles.filter((p) => p.mine);
       if (!mine.length) {
         box.innerHTML = '<p class="hint">还没有。上面写一碗试试。</p>';
         return;
       }
       mine.forEach((p) => {
-        const card = document.createElement("div");
-        card.className = "mycard";
-        const left = document.createElement("div");
-        const t = document.createElement("div");
-        t.className = "t";
-        t.textContent = p.title;
-        const m = document.createElement("div");
-        m.className = "m";
-        m.textContent = `${p.type} · ${p.flavor} · ${p.difficulty} · 每人 ${p.per_player} 问`;
-        left.appendChild(t);
-        left.appendChild(m);
+        const card = el("div", "mycard");
+        const left = el("div");
+        left.appendChild(el("div", "t", p.title));
+        const isPub = p.status === "active";
+        const meta = (pub) =>
+          `${p.type} · ${p.flavor} · ${p.difficulty} · 每人 ${p.per_player} 问 · ${pub ? "公开" : "私有"}`;
+        left.appendChild(el("div", "m", meta(isPub)));
 
-        const del = document.createElement("button");
-        del.className = "del";
-        del.textContent = "删除";
+        const right = el("div", "myacts");
+
+        const vis = el("button", "vis", isPub ? "公开" : "私有");
+        vis.classList.toggle("on", isPub);
+        vis.title = isPub ? "点一下收回，只有你自己能选" : "点一下公开，所有人都能选";
+        vis.onclick = async () => {
+          const next = p.status !== "active";
+          try {
+            const r2 = await api(`/api/puzzles/${p.id}/visibility`, {
+              method: "POST",
+              body: { public: next },
+            });
+            p.status = r2.status;
+            vis.textContent = next ? "公开" : "私有";
+            vis.classList.toggle("on", next);
+            left.querySelector(".m").textContent = meta(next);
+            S.puzzles = null;
+            toast(r2.message);
+          } catch (e) {
+            toast(e.message);
+          }
+        };
+
+        const edit = el("button", "del", "编辑");
+        edit.onclick = () => {
+          show("creator");
+          startEdit(p);
+        };
+
+        const del = el("button", "del", "删除");
         del.onclick = async () => {
           if (del.dataset.armed !== "1") {
             del.dataset.armed = "1";
@@ -1229,6 +1338,8 @@
           }
           try {
             await api(`/api/puzzles/${p.id}`, { method: "DELETE" });
+            S.puzzles = null;
+            if (C.editingId === p.id) resetEditor();
             card.remove();
             toast("已删除");
           } catch (e) {
@@ -1236,8 +1347,11 @@
           }
         };
 
+        right.appendChild(vis);
+        right.appendChild(edit);
+        right.appendChild(del);
         card.appendChild(left);
-        card.appendChild(del);
+        card.appendChild(right);
         box.appendChild(card);
       });
     } catch (e) {

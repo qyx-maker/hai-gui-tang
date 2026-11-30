@@ -160,6 +160,10 @@ class CustomPuzzle(BaseModel):
     openers: list[str] | None = None
 
 
+class Visibility(BaseModel):
+    public: bool
+
+
 # ---------------- 页面 ----------------
 
 @app.get("/")
@@ -185,6 +189,7 @@ async def api_puzzles(req: Request):
         card = puzzles.public_card(p)
         card["mine"] = p.get("owner_id") == user["id"]
         card["source"] = p.get("source") or "builtin"
+        card["status"] = p.get("status")
         out.append(card)
     return {"puzzles": out}
 
@@ -209,6 +214,13 @@ async def api_analyze_puzzle(body: DraftPuzzle, req: Request):
         body.title or surface[:40], "分析",
         usage.get("ptok", 0), usage.get("ctok", 0),
     )
+
+    if result.get("muddy"):
+        raise HTTPException(
+            400,
+            f"汤底太浑浊 喝不下去～ 无法判断。。。（{result['reason']}）",
+        )
+
     return {"draft": result}
 
 
@@ -259,6 +271,94 @@ async def api_delete_puzzle(pid: str, req: Request):
     store.delete_puzzle(pid)
     store.audit(user["id"], "puzzle_delete", pid)
     return {"ok": True, "message": "已删除"}
+
+
+@app.get("/api/puzzles/{pid}")
+async def api_get_puzzle(pid: str, req: Request):
+    """只有作者和管理员能拿到完整内容（含汤底），用来回填编辑表单。"""
+    user = cur_user(req)
+    p = store.get_puzzle(pid)
+    if not p:
+        raise HTTPException(404, "没有这碗汤")
+    if p.get("owner_id") != user["id"] and user["role"] != "admin":
+        raise HTTPException(403, "只能看自己加的汤")
+    full = puzzles.public_card(p)
+    full.update(
+        {
+            "truth": p.get("truth") or "",
+            "core": p.get("core") or "",
+            "facts": p.get("facts") or [],
+            "forbidden": p.get("forbidden") or [],
+            "openers": p.get("openers") or [],
+            "status": p.get("status"),
+            "source": p.get("source") or "builtin",
+        }
+    )
+    return {"puzzle": full}
+
+
+def _assert_can_edit(p: dict | None, user: dict) -> None:
+    if not p:
+        raise HTTPException(404, "没有这碗汤")
+    if (p.get("source") or "builtin") == "builtin":
+        raise HTTPException(403, "内置汤不能改")
+    if p.get("owner_id") != user["id"] and user["role"] != "admin":
+        raise HTTPException(403, "只能改自己加的汤")
+
+
+@app.put("/api/puzzles/{pid}")
+async def api_update_puzzle(pid: str, body: CustomPuzzle, req: Request):
+    """改自己加的汤。汤面/汤底/所有参数都能改，owner 和可见性不变。"""
+    user = cur_user(req)
+    p = store.get_puzzle(pid)
+    _assert_can_edit(p, user)
+
+    surface = (body.surface or "").strip()
+    truth = (body.truth or "").strip()
+    if len(surface) < 10 or len(truth) < 10:
+        raise HTTPException(400, "汤面和汤底各自至少写 10 个字")
+    if len(truth) > 4000:
+        raise HTTPException(400, "汤底太长了")
+
+    updated = store.update_puzzle(
+        pid,
+        {
+            "title": (body.title or p["title"])[:60],
+            "surface": surface,
+            "truth": truth,
+            "type": body.type,
+            "flavor": body.flavor,
+            "difficulty": body.difficulty,
+            "per_player": max(4, min(20, int(body.per_player or 6))),
+            "core": body.core,
+            "facts": body.facts or [],
+            "forbidden": body.forbidden or [],
+            "openers": body.openers or [],
+        },
+        user["id"],
+    )
+    card = puzzles.public_card(updated)
+    card["mine"] = True
+    card["source"] = "custom"
+    card["status"] = updated.get("status")
+    return {"ok": True, "puzzle": card, "message": "已保存修改"}
+
+
+@app.post("/api/puzzles/{pid}/visibility")
+async def api_puzzle_visibility(pid: str, body: Visibility, req: Request):
+    """私有 ↔ 公开。公开后所有人能在选汤列表里看到并开局。"""
+    user = cur_user(req)
+    p = store.get_puzzle(pid)
+    _assert_can_edit(p, user)
+    status = "active" if body.public else "private"
+    store.set_puzzle_status(pid, status, user["id"])
+    return {
+        "ok": True,
+        "status": status,
+        "message": "已公开，所有人都能在选汤列表里看到"
+        if body.public
+        else "已收回，只有你自己能选",
+    }
 
 
 # ---------------- 账号 ----------------

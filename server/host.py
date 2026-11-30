@@ -296,7 +296,26 @@ async def judge_guess(puzzle: dict, guess_text: str) -> dict:
     return await asyncio.to_thread(_call)
 
 
-ANALYZE_PROMPT = """你是海龟汤（情境猜谜）的策划编辑。用户给了汤面和汤底，你要把一碗"raw 的故事"整理成能上桌出题的格式，并给出可调整的建议参数。
+ANALYZE_PROMPT = """你是海龟汤（情境猜谜）的策划编辑。用户给了汤面和汤底。
+
+## 判断依据：只看汤底
+
+**类型、难度、问数、facts、core、禁词，全部从汤底判断。** 汤面只是玩家看到的那一句现象，很多汤的汤面故意什么都不说，拿它当依据会判错。
+汤面只用来做两件事：
+1. 禁词过滤：汤面里已经出现的词不能当禁词（说了等于没泄）
+2. 完整性提醒：汤底揭示了汤面完全没暗示的东西，不阻止，但把这条差异写进 reason
+
+## 先判浑浊
+
+汤底是判断的唯一依据。如果它浑到读不出真相，**直接输出 {"muddy": true, "reason": "..."}，不要给任何其他字段**：
+
+- 少于 30 个字，或者只有一句没有因果的结论（「因为他其实早就死了」）
+- 和汤面说的不是同一件事（汤面写狗在叫，汤底讲股市）
+- 关键信息无法被任何是非问句触及（通篇「他心里很难受」这类纯情绪，问不出事实）
+- 真相依赖一个汤面完全没提到的设定（「这是个魔法世界」「他们都是机器人」）
+- 自相矛盾，或者读三遍仍然说不清"谁、做了什么、为什么"
+
+reason 用一句话说清哪里浑，别客套，别安慰。
 
 ## 判断规则
 
@@ -345,7 +364,8 @@ ANALYZE_PROMPT = """你是海龟汤（情境猜谜）的策划编辑。用户给
 
 ## 输出
 严格 JSON，不要 markdown 代码块：
-{"title":"...","type":"物理机制|身份错位|语义陷阱|数字诡计|红汤现场|人心长期行为","flavor":"清汤|红汤","difficulty":"浅|中|深","per_player":5,"core":"...","facts":[{"id":"f1","text":"..."}],"forbidden":["..."],"openers":["..."]}
+澄清的汤：{"muddy":false,"title":"...","type":"物理机制|身份错位|语义陷阱|数字诡计|红汤现场|人心长期行为","flavor":"清汤|红汤","difficulty":"浅|中|深","per_player":5,"core":"...","facts":[{"id":"f1","text":"..."}],"forbidden":["..."],"openers":["..."],"reason":""}
+浑浊的汤：{"muddy":true,"reason":"..."}
 """
 
 _TYPES = {"物理机制", "身份错位", "语义陷阱", "数字诡计", "红汤现场", "人心长期行为"}
@@ -386,6 +406,10 @@ async def analyze_puzzle(surface: str, truth: str, title_hint: str = "") -> dict
 
 def _normalize_analysis(data: dict, surface: str, title_hint: str, resp) -> dict:
     """模型输出不一定规矩，这里把它压成能直接用的形状。"""
+    if data.get("muddy"):
+        reason = str(data.get("reason") or "").strip()[:120] or "汤底信息不足，读不出真相"
+        return {"muddy": True, "reason": reason, "_usage": _usage_of(resp)}
+
     ptype = str(data.get("type") or "").strip()
     if ptype not in _TYPES:
         ptype = "人心长期行为"
@@ -440,6 +464,7 @@ def _normalize_analysis(data: dict, surface: str, title_hint: str, resp) -> dict
         "facts": facts,
         "forbidden": forbidden,
         "openers": openers,
+        "reason": str(data.get("reason") or "").strip()[:160],
         "_usage": _usage_of(resp),
     }
 
