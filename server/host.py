@@ -296,26 +296,30 @@ async def judge_guess(puzzle: dict, guess_text: str) -> dict:
     return await asyncio.to_thread(_call)
 
 
-ANALYZE_PROMPT = """你是海龟汤（情境猜谜）的策划编辑。用户给了汤面和汤底。
+ANALYZE_PROMPT = """你是海龟汤（情境猜谜）的策划编辑兼结构师。作者给的汤底**可能只是一句灵感**，你的第一件事是把因果补全成一个能判通关的机制。
 
-## 判断依据：只看汤底
+## 产出：一份「开局前确认、开局后固定」的判分表
 
-**类型、难度、问数、facts、core、禁词，全部从汤底判断。** 汤面只是玩家看到的那一句现象，很多汤的汤面故意什么都不说，拿它当依据会判错。
-汤面只用来做两件事：
-1. 禁词过滤：汤面里已经出现的词不能当禁词（说了等于没泄）
-2. 完整性提醒：汤底揭示了汤面完全没暗示的东西，不阻止，但把这条差异写进 reason
+- 一个核心机制（谁、做了什么、为什么）
+- **最少的通关点**（keystones，1–2 条；确认齐了就算通关）
+- **可接受的说法**（accepted，同一机制的不同表述，猜底时都算对）
+- **容易误判的反例**（reject，听起来像但其实不算）
 
-## 先判浑浊
+## 补全规则
 
-汤底是判断的唯一依据。如果它浑到读不出真相，**直接输出 {"muddy": true, "reason": "..."}，不要给任何其他字段**：
+- 草稿里因果断了，按**最省**的解释补上，不要凭空加人物和设定
+- 补完必须仍然「只有一个关键机制」。如果草稿有两种会改变通关结果的解释，
+  **不要自己选**，直接追问作者
+- 汤面只用于两件事：禁词过滤（汤面已出现的词不能当禁词）、检查汤面能不能撑起这个机制
+- 汤面没给就替作者写一句，只写现象不写原因
 
-- 少于 30 个字，或者只有一句没有因果的结论（「因为他其实早就死了」）
-- 和汤面说的不是同一件事（汤面写狗在叫，汤底讲股市）
-- 关键信息无法被任何是非问句触及（通篇「他心里很难受」这类纯情绪，问不出事实）
-- 真相依赖一个汤面完全没提到的设定（「这是个魔法世界」「他们都是机器人」）
-- 自相矛盾，或者读三遍仍然说不清"谁、做了什么、为什么"
+## 什么时候必须追问（ready=false）
 
-reason 用一句话说清哪里浑，别客套，别安慰。
+- 两种解释会导出完全不同的通关点
+- 人物关系有歧义（「他」到底指谁）
+- 机制依赖作者没说清的设定（时间、地点、身份）
+
+追问要短：一个问题、两个选项，别写作文。
 
 ## 判断规则
 
@@ -327,48 +331,63 @@ reason 用一句话说清哪里浑，别客套，别安慰。
 - 红汤现场：有现场证据（血迹、尸温、监控时间、物品状态），可按刑侦逻辑推
 - 人心长期行为：真相是一个人长期、有条理地把一件假事过下去（等、记、递饭、装作没看见）
 
-**flavor**
-- 有死亡、血腥、犯罪、囚禁 → 红汤
-- 否则 → 清汤
+**flavor**：有死亡、血腥、犯罪、囚禁 → 红汤；否则清汤
 
-**difficulty / per_player（难度决定每人问数）**
-- 浅：单一反转。per_player 5
-- 中：两层反转，或需要先问出机制才能问动机。per_player 8
-- 深：三层以上，或信息藏在回答的形状里。per_player 10
-- 可以按汤面信息量微调，范围 4–12。
+**difficulty / per_player**
+- 浅：单一反转，per_player 5
+- 中：两层反转，per_player 8
+- 深：三层以上，per_player 10
+- 范围 4–12
 
-**facts（最重要的字段）**
-从汤底里提炼 4–7 条关键事实。主持人靠它们判分、算进度，格式错了他就判错。
+**facts（每个字都要能判定）**
+4–7 条关键事实，**陈述句不是问句**：
+- 对：「她在葬礼上第一次见到这个男人」
+- 错：「她是在葬礼上第一次见到他的吗？」← 主持人会以为已经问过
+- 错：「她当时很难过」← 形容词，判不了
+- 按自然发现顺序排：先表层，再机制，最后动机
+- 不要写常识；以「吗」「？」结尾的一律算写错
 
-- **每条都是陈述句，不是问句。**
-  对：「她在葬礼上第一次见到这个男人」
-  错：「她是在葬礼上第一次见到他的吗？」← 问句，主持人会以为玩家已经问过了
-- 内容要能被一个是非问句验证（"是不是/有没有"能回答），但写成事实陈述
-  错：「她当时很难过」← 形容词，没法判定
-- 按玩家自然发现的顺序排：先表层现象，再机制，最后动机
-- 不要写常识（"人死了"不算一条）
-- **凡是以「吗」「？」结尾的，都算写错了，重写**
+**keystones**
+从 facts 里挑 1–2 个 id。玩家确认到这些就等于破案。
+只挑"确认后真相就塌了"的那几条，别把流程性事实塞进去。
 
-**core**
-一句话说清核心机制：谁、发生了什么、为什么。这是判定"玩家猜对了"的标准。
+**accepted**
+3–5 条可以接受的猜底说法。要覆盖不同表述：
+「灯是广告屏反光」和「他看见的是映在窗户上的光」都要算对。
+每条一句话，用玩家会说的话，不要用术语。
 
-**forbidden**
-汤底里那些"说出来就等于给答案"的关键词，3–8 个。
-**硬约束：这些词不得出现在汤面里**——汤面已经写出来的词不算泄底，选它没有意义。只挑真正能一击致命的。
+**reject**
+2–4 条"听起来像但不算"的说法。这是给判定用的护栏：
+只猜到表象（「对面有人住」）、或者反了因果（「他被人跟踪」）都放这里。
 
-**openers**
-3–5 条"玩家一上来最可能问的方向"，每条是一句方向描述（"屋里是不是还有别人"），不是答案。
+**core**：一句话说清机制：谁、发生了什么、为什么
 
-**title**
-一两个名词或极短偏正短语（《多盛的一碗饭》《声控灯》）。不要剧透。
+**forbidden**：汤底里说出来就等于给答案的词，3–8 个。
+**硬约束：不得出现在汤面里**——汤面已经写出来的词不算泄底。
+
+**openers**：3–5 条玩家一上来最可能问的方向，是方向不是答案
+
+**title**：一两个名词，不剧透
 
 ## 输出
-严格 JSON，不要 markdown 代码块：
-澄清的汤：{"muddy":false,"title":"...","type":"物理机制|身份错位|语义陷阱|数字诡计|红汤现场|人心长期行为","flavor":"清汤|红汤","difficulty":"浅|中|深","per_player":5,"core":"...","facts":[{"id":"f1","text":"..."}],"forbidden":["..."],"openers":["..."],"reason":""}
-浑浊的汤：{"muddy":true,"reason":"..."}
+
+严格 JSON，不要 markdown。两种形状：
+
+需要追问：
+{"ready": false, "questions": ["他说的「她」是妹妹还是母亲？"], "partial": {"core": "先把已确定的一句写这里"}}
+
+可以出题：
+{"ready": true, "draft": {"title":"...","type":"...","flavor":"...","difficulty":"...","per_player":5,"surface":["第一行现象","第二行现象"],"truth":"完整因果","core":"...","facts":[{"id":"f1","text":"..."}],"keystones":["f1"],"accepted":["..."],"reject":["..."],"forbidden":["..."],"openers":["..."]}}
 """
 
 _TYPES = {"物理机制", "身份错位", "语义陷阱", "数字诡计", "红汤现场", "人心长期行为"}
+
+
+def _as_lines(v) -> list[str]:
+    if isinstance(v, list):
+        return [str(x).strip() for x in v if str(x).strip()]
+    s = str(v or "").strip()
+    return [s] if s else []
 
 
 async def analyze_puzzle(surface: str, truth: str, title_hint: str = "") -> dict:
@@ -376,9 +395,14 @@ async def analyze_puzzle(surface: str, truth: str, title_hint: str = "") -> dict
 
     def _call() -> dict:
         client = _get_client()
-        user = f"## 汤面\n{surface.strip()}\n\n## 汤底\n{truth.strip()}\n"
+        user = ""
+        if surface.strip():
+            user += f"## 汤面（作者写的，可以改）\n{surface.strip()}\n\n"
+        else:
+            user += "## 汤面\n（作者没写。你自己写，只写现象不写原因。）\n\n"
+        user += f"## 汤底草稿\n{truth.strip()}\n"
         if title_hint.strip():
-            user += f"\n## 用户暂定的标题\n{title_hint.strip()}\n（合适就用它，不合适自己起一个）\n"
+            user += f"\n## 暂定标题\n{title_hint.strip()}\n"
         user += "\n只输出 JSON。"
 
         last_err: Exception | None = None
@@ -406,9 +430,19 @@ async def analyze_puzzle(surface: str, truth: str, title_hint: str = "") -> dict
 
 def _normalize_analysis(data: dict, surface: str, title_hint: str, resp) -> dict:
     """模型输出不一定规矩，这里把它压成能直接用的形状。"""
-    if data.get("muddy"):
-        reason = str(data.get("reason") or "").strip()[:120] or "汤底信息不足，读不出真相"
-        return {"muddy": True, "reason": reason, "_usage": _usage_of(resp)}
+    usage = _usage_of(resp)
+
+    if data.get("ready") is False:
+        qs = [str(q).strip()[:120] for q in (data.get("questions") or []) if str(q).strip()]
+        return {
+            "ready": False,
+            "questions": qs[:3] or ["草稿有两种读法，你想用哪一种？"],
+            "partial": data.get("partial") or {},
+            "_usage": usage,
+        }
+
+    draft = data.get("draft") if isinstance(data.get("draft"), dict) else data
+    data = draft if isinstance(draft, dict) else {}
 
     ptype = str(data.get("type") or "").strip()
     if ptype not in _TYPES:
@@ -439,7 +473,8 @@ def _normalize_analysis(data: dict, surface: str, title_hint: str, resp) -> dict
         facts = [{"id": "f1", "text": (data.get("core") or "核心机制").strip()[:120]}]
 
     # 禁词不能出现在汤面里，否则这条禁词是废的（汤面已经说出来了）
-    surface_text = surface.replace("\n", "")
+    surface_lines = _as_lines(data.get("surface") or surface) or ["（汤面还没写）"]
+    surface_text = "".join(surface_lines)
     forbidden = []
     for w in (data.get("forbidden") or [])[:10]:
         w = str(w).strip()
@@ -454,18 +489,31 @@ def _normalize_analysis(data: dict, surface: str, title_hint: str, resp) -> dict
 
     title = (title_hint or str(data.get("title") or "")).strip()[:20] or "无题"
 
+    ids = {f["id"] for f in facts}
+    keystones = [str(k) for k in (data.get("keystones") or []) if str(k) in ids][:2] or [facts[0]["id"]]
+
+    accepted = [str(x).strip()[:160] for x in (data.get("accepted") or []) if str(x).strip()][:5]
+    reject = [str(x).strip()[:160] for x in (data.get("reject") or []) if str(x).strip()][:4]
+
     return {
-        "title": title,
-        "type": ptype,
-        "flavor": flavor,
-        "difficulty": difficulty,
-        "per_player": per_player,
-        "core": str(data.get("core") or "").strip()[:300],
-        "facts": facts,
-        "forbidden": forbidden,
-        "openers": openers,
-        "reason": str(data.get("reason") or "").strip()[:160],
-        "_usage": _usage_of(resp),
+        "ready": True,
+        "draft": {
+            "title": title,
+            "type": ptype,
+            "flavor": flavor,
+            "difficulty": difficulty,
+            "per_player": per_player,
+            "surface": surface_lines,
+            "truth": str(data.get("truth") or "").strip()[:4000],
+            "core": str(data.get("core") or "").strip()[:300],
+            "facts": facts,
+            "keystones": keystones,
+            "accepted": accepted,
+            "reject": reject,
+            "forbidden": forbidden,
+            "openers": openers,
+        },
+        "_usage": usage,
     }
 
 

@@ -14,7 +14,7 @@ log = logging.getLogger("haiguitang")
 RATE_LIMIT_ASK = 1.0
 RATE_LIMIT_GUESS = 2.0
 RATE_LIMIT_TALK = 1.5
-MAX_SCORED_TALK = 8      # 每人每局最多记分的讨论条数，防刷
+MAX_TALK_JUDGE = 5       # 每人每局最多主动提交几次讨论判定（省 token）
 EFFICIENCY_MAX = 8       # 通关时剩余预算最多换多少效率分
 MAX_PLAYERS = 10
 
@@ -73,6 +73,7 @@ class Room:
         self.confirmed: set[str] = set()
         self.history: list[dict] = []
         self.talk_log: list[dict] = []
+        self.judged_talk: set[str] = set()
         self.seq = 0
         self.notice = ""
         self.started_at = 0.0
@@ -199,6 +200,7 @@ class Room:
         self.seq = 0
         self.hint_used.clear()
         self.talk_log.clear()
+        self.judged_talk.clear()
         for p in self.players.values():
             p.score = 0
             p.asks = 0
@@ -215,7 +217,7 @@ class Room:
         self.notice = ""
         self.settled = False
         self._push("system", f"本局《{puzzle['title']}》开始 · {puzzle['difficulty']}汤 · 全场 {self.budget} 问")
-        self._push("system", "先在讨论区商量，再派人去问——讨论也算分，但复述别人说过的、把问题丢给主持人都算 0 分。")
+        self._push("system", "先在讨论区商量，再派人去问。讨论不花钱，觉得哪句有价值就点它右上角的「值得一判」，判过才计分。")
         return self.snapshot()
 
     # ---------- 回合 ----------
@@ -342,8 +344,12 @@ class Room:
             )
             self._advance()
 
-            # 事实被钉完 → 直接可通关提示
-            if len(self.confirmed) == len(self.puzzle["facts"]):
+            # 通关点齐了就揭底——不用再猜，真相已经拼出来了
+            ks = puzzle.get("keystones") or [f["id"] for f in puzzle["facts"]]
+            if ks and all(k in self.confirmed for k in ks):
+                self._push("system", "通关点全部确认，真相拼出来了")
+                self._reveal("关键点确认齐了")
+            elif len(self.confirmed) == len(puzzle["facts"]):
                 self.notice = "所有关键事实都问出来了，随便谁都可以直接说答案。"
             else:
                 self.notice = ""
@@ -424,10 +430,9 @@ class Room:
             return self.snapshot()
 
     async def talk(self, pid: str, text: str) -> dict:
-        """讨论区发言：不占轮次、不耗预算，但会被主持人评估。
+        """讨论区发言：不占轮次、不耗预算，**也不调模型**。
 
-        海龟汤的乐趣在商量，所以"提出假设/串线索/找矛盾"也该得分。
-        复述别人的、纯情绪、直接把问题抛给主持人的，0 分并给一句提示。
+        token 只花在判定上——玩家觉得某条推理值得一判，再点「提交判定」。
         """
         text = (text or "").strip()
         if not text:
@@ -446,38 +451,48 @@ class Room:
                 raise ValueError("慢一点，刚说过一句")
             p.last_talk_at = now
 
-            puzzle = self.puzzle
-            # 原样重复：直接 0 分，不浪费一次模型调用
-            dup = next((t for t in self.talk_log if t["text"].strip() == text), None)
-            if dup:
-                self._push(
-                    "coach",
-                    f"这句 {dup['name']} 刚才说过了。换个方向，或者自己去问一次",
-                    name="主持人",
-                    to=p.name,
-                )
-                return self.snapshot()
-
+            # 原样重复不拦（不花钱），只是不记入判定历史
             self._push("talk", text, pid=pid, name=p.name)
-            self.talk_log.append({"name": p.name, "text": text, "at": now})
+            self.talk_log.append({"name": p.name, "text": text, "pid": pid, "at": now})
             self.talk_log = self.talk_log[-20:]
 
-            scoring = p.talk_count < MAX_SCORED_TALK
-            ctx = {
-                "confirmed_facts": sorted(self.confirmed),
-                "recent_talk": self.talk_log[:-1],
-                "recent": self.history[-6:],
-            }
+        return self.snapshot()
 
-        if not scoring:
-            # 超过限额还让说，只是不再算分，避免有人靠刷讨论堆分
-            return self.snapshot()
+    async def judge_talk(self, pid: str, text: str) -> dict:
+        """把某条讨论提交给主持人判定，才花 token。
+
+        每人每局最多 MAX_TALK_JUDGE 次，同一句只能判一次。
+        """
+        text = (text or "").strip()
+        if not text:
+            raise ValueError("要判哪一句？")
+        if self.phase != "playing":
+            raise ValueError("现在不能判定")
+
+        p = self.players.get(pid)
+        if p is None:
+            raise ValueError("你不在这个房间")
+        if p.talk_count >= MAX_TALK_JUDGE:
+            raise ValueError(f"这一局你已经提交 {MAX_TALK_JUDGE} 次判定了")
+        if text in self.judged_talk:
+            raise ValueError("这句已经判过了")
+        if not any(t["text"] == text and t["pid"] == pid for t in self.talk_log):
+            raise ValueError("只能判自己说过的话")
+
+        puzzle = self.puzzle
+        self.judged_talk.add(text)
+        ctx = {
+            "confirmed_facts": sorted(self.confirmed),
+            "recent_talk": [t for t in self.talk_log if t["text"] != text][-6:],
+            "recent": self.history[-4:],
+        }
 
         try:
             r = await host.judge_talk(puzzle, ctx, text, p.name)
         except Exception:  # noqa: BLE001
             log.warning("judge_talk failed (room=%s, player=%s)", self.id, p.name)
-            return self.snapshot()
+            self.judged_talk.discard(text)
+            raise ValueError("主持人没响应，这次判定没算") from None
 
         if self.puzzle is not puzzle or self.phase != "playing":
             return self.snapshot()

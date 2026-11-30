@@ -415,3 +415,10 @@ select:focus{border-color:var(--amber)}
 .item.talk .q { color: var(--dim); }
 .system.score { color: var(--green); }
 .system.coach { color: #d9a05b; }
+.judgebtn {
+  margin-left: auto; background: transparent; color: var(--dim);
+  border: 1px solid var(--line); border-radius: 999px;
+  padding: 1px 8px; font-size: 11px; cursor: pointer;
+}
+.judgebtn:hover { color: var(--amber); border-color: rgba(217,160,91,.5); }
+.item.talk .top { display: flex; align-items: center; gap: 8px; }

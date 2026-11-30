@@ -142,7 +142,7 @@ class ChangePassword(BaseModel):
 
 
 class DraftPuzzle(BaseModel):
-    surface: str
+    surface: str = ""
     truth: str
     title: str = ""
 
@@ -159,6 +159,9 @@ class CustomPuzzle(BaseModel):
     facts: list[dict] | None = None
     forbidden: list[str] | None = None
     openers: list[str] | None = None
+    keystones: list[str] | None = None
+    accepted: list[str] | None = None
+    reject: list[str] | None = None
 
 
 class Visibility(BaseModel):
@@ -197,12 +200,17 @@ async def api_puzzles(req: Request):
 
 @app.post("/api/puzzles/analyze")
 async def api_analyze_puzzle(body: DraftPuzzle, req: Request):
-    """用户只给汤面和汤底，让模型先判断性质、难度、问数。结果可改。"""
+    """作者只写一句灵感也行：模型补全因果、定通关点、给可接受说法和反例。
+
+    草稿有歧义时返回 ready=false + questions，前端让作者补一句再来。
+    """
     user = cur_user(req)
     surface = (body.surface or "").strip()
     truth = (body.truth or "").strip()
-    if len(surface) < 10 or len(truth) < 10:
-        raise HTTPException(400, "汤面和汤底各自至少写 10 个字")
+    if len(truth) < 5:
+        raise HTTPException(400, "汤底至少写一句，五个字以上")
+    if len(truth) > 4000:
+        raise HTTPException(400, "汤底太长了")
     try:
         result = await host.analyze_puzzle(surface, truth, body.title)
     except Exception:  # noqa: BLE001
@@ -212,17 +220,17 @@ async def api_analyze_puzzle(body: DraftPuzzle, req: Request):
     usage = result.pop("_usage", {})
     store.log_usage(
         user["id"], user["username"], "-", "analyze",
-        body.title or surface[:40], "分析",
+        body.title or truth[:40], "补全" if result.get("ready") else "追问",
         usage.get("ptok", 0), usage.get("ctok", 0),
     )
 
-    if result.get("muddy"):
-        raise HTTPException(
-            400,
-            f"汤底太浑浊 喝不下去～ 无法判断。。。（{result['reason']}）",
-        )
-
-    return {"draft": result}
+    if not result.get("ready"):
+        return {
+            "ready": False,
+            "questions": result.get("questions") or [],
+            "partial": result.get("partial") or {},
+        }
+    return {"ready": True, "draft": result["draft"]}
 
 
 @app.post("/api/puzzles")
@@ -250,6 +258,9 @@ async def api_create_puzzle(body: CustomPuzzle, req: Request):
             "facts": body.facts or [],
             "forbidden": body.forbidden or [],
             "openers": body.openers or [],
+            "keystones": body.keystones or [],
+            "accepted": body.accepted or [],
+            "reject": body.reject or [],
             "status": "private",
         },
     )
@@ -291,6 +302,9 @@ async def api_get_puzzle(pid: str, req: Request):
             "facts": p.get("facts") or [],
             "forbidden": p.get("forbidden") or [],
             "openers": p.get("openers") or [],
+            "keystones": p.get("keystones") or [],
+            "accepted": p.get("accepted") or [],
+            "reject": p.get("reject") or [],
             "status": p.get("status"),
             "source": p.get("source") or "builtin",
         }
@@ -335,6 +349,9 @@ async def api_update_puzzle(pid: str, body: CustomPuzzle, req: Request):
             "facts": body.facts or [],
             "forbidden": body.forbidden or [],
             "openers": body.openers or [],
+            "keystones": body.keystones or [],
+            "accepted": body.accepted or [],
+            "reject": body.reject or [],
         },
         user["id"],
     )
@@ -783,6 +800,9 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     await broadcast(room)
                 elif kind == "talk":
                     await room.talk(pid, str(msg.get("text") or ""))
+                    await broadcast(room)
+                elif kind == "judge_talk":
+                    await room.judge_talk(pid, str(msg.get("text") or ""))
                     await broadcast(room)
                 elif kind == "guess":
                     text = str(msg.get("text") or "")

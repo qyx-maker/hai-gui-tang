@@ -525,6 +525,11 @@
       const top = el("div", "top");
       top.appendChild(el("span", "who", item.name));
       top.appendChild(el("span", "dim small", "讨论"));
+      if (S.me && item.pid === S.me.id) {
+        const b = el("button", "judgebtn", "值得一判");
+        b.onclick = () => send({ type: "judge_talk", text: item.text });
+        top.appendChild(b);
+      }
       box.appendChild(top);
       box.appendChild(el("div", "q", item.text));
       return box;
@@ -697,7 +702,7 @@
 
     if (S.composeMode === "talk") {
       line.appendChild(el("b", "", "讨论区。"));
-      line.appendChild(document.createTextNode("不占轮次、不耗预算。提假设、串线索、找矛盾都算分；复述别人的不算。"));
+      line.appendChild(document.createTextNode("不占轮次、不耗预算、不花钱。觉得哪句有价值，点它右上角的「值得一判」。"));
       $("#askInput").disabled = false;
       $("#askBtn").disabled = false;
       $("#askInput").placeholder = "说说你的思路，比如「这两条线索可能是一回事」";
@@ -1116,7 +1121,7 @@
     人心长期行为: "真相是一个人长期、有条理地把一件假事过下去",
   };
 
-  const C = { type: "", flavor: "", diff: "", pp: 6, facts: [], core: "", forbidden: [], openers: [], editingId: null };
+  const C = { type: "", flavor: "", diff: "", pp: 6, facts: [], core: "", forbidden: [], openers: [], editingId: null, keystones: [], accepted: [], reject: [] };
 
   function segSet(id, value) {
     document.querySelectorAll(`#${id} button`).forEach((b) => {
@@ -1164,6 +1169,11 @@
 
   function applyDraft(d) {
     if (d.title && !$("#pzTitle").value.trim()) $("#pzTitle").value = d.title;
+    if (d.surface) {
+      const lines = Array.isArray(d.surface) ? d.surface : [d.surface];
+      $("#pzSurface").value = lines.join("\n");
+    }
+    if (d.truth) $("#pzTruth").value = d.truth;
     C.type = d.type;
     segSet("segType", d.type);
     $("#typeHint").textContent = TYPE_HINT[d.type] || "";
@@ -1178,6 +1188,9 @@
     C.core = d.core || "";
     C.forbidden = d.forbidden || [];
     C.openers = d.openers || [];
+    C.keystones = d.keystones || [];
+    C.accepted = d.accepted || [];
+    C.reject = d.reject || [];
 
     $("#factsList").innerHTML = "";
     C.facts.forEach((f) => {
@@ -1194,9 +1207,9 @@
     const surface = $("#pzSurface").value.trim();
     const truth = $("#pzTruth").value.trim();
     const msg = $("#pzMsg");
-    if (surface.length < 10 || truth.length < 10) {
+    if (truth.length < 5) {
       msg.className = "msg bad";
-      msg.textContent = "汤面和汤底各自至少写 10 个字";
+      msg.textContent = "汤底至少写一句，五个字以上。写不完整也没关系，主持人会帮你补。";
       return;
     }
     const btn = $("#pzAnalyze");
@@ -1209,15 +1222,31 @@
         method: "POST",
         body: { surface, truth, title: $("#pzTitle").value.trim() },
       });
+
+      if (!r.ready) {
+        msg.className = "msg bad";
+        msg.innerHTML = "";
+        msg.appendChild(el("div", "", "草稿有两种读法，你先定一句："));
+        (r.questions || []).forEach((q) =>
+          msg.appendChild(el("div", "", "· " + q))
+        );
+        msg.appendChild(el("div", "dim small", "补一句再点一次就好。"));
+        return;
+      }
+
       applyDraft(r.draft);
       msg.className = "msg ok";
-      msg.textContent = "主持人读完了。下面是它的判断，都能改。";
+      msg.textContent =
+        "主持人补全了。" +
+        (r.draft.keystones
+          ? `通关点 ${r.draft.keystones.length} 个，猜中说法 ${(r.draft.accepted || []).length} 种。`
+          : "");
     } catch (e) {
       msg.className = "msg bad";
       msg.textContent = e.message;
     } finally {
       btn.disabled = false;
-      btn.textContent = "让主持人判断这碗汤";
+      btn.textContent = "让主持人帮忙补全";
     }
   };
 
@@ -1227,6 +1256,9 @@
     C.core = "";
     C.forbidden = [];
     C.openers = [];
+    C.keystones = [];
+    C.accepted = [];
+    C.reject = [];
     $("#pzTitle").value = "";
     $("#pzSurface").value = "";
     $("#pzTruth").value = "";
@@ -1256,6 +1288,9 @@
       C.core = full.core || "";
       C.forbidden = full.forbidden || [];
       C.openers = full.openers || [];
+      C.keystones = full.keystones || [];
+      C.accepted = full.accepted || [];
+      C.reject = full.reject || [];
 
       $("#pzTitle").value = full.title;
       $("#pzSurface").value = full.surface;
@@ -1288,10 +1323,13 @@
       facts: C.facts || [],
       forbidden: C.forbidden || [],
       openers: C.openers || [],
+      keystones: C.keystones || [],
+      accepted: C.accepted || [],
+      reject: C.reject || [],
     };
-    if (body.surface.length < 10 || body.truth.length < 10) {
+    if (body.truth.length < 5) {
       msg.className = "msg bad";
-      msg.textContent = "汤面和汤底各自至少写 10 个字";
+      msg.textContent = "汤底至少写一句，五个字以上";
       return;
     }
     const editing = C.editingId;

@@ -135,6 +135,9 @@ puzzles = Table(
     Column("facts", JSON, nullable=False),
     Column("forbidden", JSON),
     Column("openers", JSON),
+    Column("keystones", JSON),  # 通关点：确认这些事实就算破案
+    Column("accepted", JSON),   # 可接受的猜底说法
+    Column("reject", JSON),     # 听起来像但不算的说法
     Column("status", String(16), nullable=False, default="active"),
     Column("owner_id", Integer),  # NULL = 内置汤；有值 = 谁加的自定义汤
     Column("source", String(16), nullable=False, default="builtin"),  # builtin | custom
@@ -200,6 +203,9 @@ def _migrate(eng) -> None:
         [
             ("owner_id", "INTEGER"),
             ("source", "VARCHAR(16) DEFAULT 'builtin'"),
+            ("keystones", "JSON"),
+            ("accepted", "JSON"),
+            ("reject", "JSON"),
         ],
     )
     _add(
@@ -672,6 +678,9 @@ def create_custom_puzzle(owner_id: int, data: dict) -> dict:
                 facts=data.get("facts") or [],
                 forbidden=data.get("forbidden") or [],
                 openers=data.get("openers") or [],
+                keystones=data.get("keystones") or [],
+                accepted=data.get("accepted") or [],
+                reject=data.get("reject") or [],
                 status=data.get("status") or "private",
                 owner_id=owner_id,
                 source="custom",
@@ -689,6 +698,7 @@ def create_custom_puzzle(owner_id: int, data: dict) -> dict:
 _PUZZLE_EDITABLE = {
     "title", "surface", "truth", "type", "flavor",
     "difficulty", "per_player", "core", "facts", "forbidden", "openers",
+    "keystones", "accepted", "reject",
 }
 
 
