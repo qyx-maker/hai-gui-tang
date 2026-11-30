@@ -11,3 +11,4 @@ smoke.py
 README.md
 Dockerfile
 docker-compose.yml
+deploy/

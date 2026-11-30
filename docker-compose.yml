@@ -7,7 +7,7 @@
 # 数据库的库、账号、密码、表全部自动创建，不用手工准备：
 #   - MySQL 容器首次启动时按 MYSQL_DATABASE / MYSQL_USER / MYSQL_PASSWORD 建库建号
 #   - 应用启动时 create_all 建表、导入题库
-#   - MySQL 端口不对外暴露，只有 compose 网络内的 app 能连
+#   - Nginx 对外监听 9818，应用和 MySQL 使用容器网络
 
 services:
   db:
@@ -22,11 +22,13 @@ services:
     volumes:
       - dbdata:/var/lib/mysql
     healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql --protocol=TCP -h 127.0.0.1 -u \"$$MYSQL_USER\" -D \"$$MYSQL_DATABASE\" -Nse 'SELECT 1'"]
       interval: 5s
       timeout: 5s
       retries: 30
       start_period: 20s
+    networks:
+      - database
     restart: unless-stopped
 
   app:
@@ -34,21 +36,48 @@ services:
     build: .
     environment:
       HAIGUITANG_DATABASE_URL: mysql+pymysql://hgt:${MYSQL_PASSWORD:-hgt_internal_pw_2026}@db:3306/haiguitang?charset=utf8mb4
-      HAIGUITANG_API_KEY: ${HAIGUITANG_API_KEY}
+      HAIGUITANG_API_KEY: ${HAIGUITANG_API_KEY:-}
       HAIGUITANG_BASE_URL: ${HAIGUITANG_BASE_URL:-https://api.deepseek.com}
       HAIGUITANG_MODEL: ${HAIGUITANG_MODEL:-deepseek-chat}
       HAIGUITANG_ADMIN_USER: ${HAIGUITANG_ADMIN_USER:-admin}
       HAIGUITANG_ADMIN_PASSWORD: ${HAIGUITANG_ADMIN_PASSWORD:-}
       HAIGUITANG_ALLOW_REGISTER: ${HAIGUITANG_ALLOW_REGISTER:-0}
-    ports:
-      - "${PORT:-8000}:8000"
+      # 应用端口由 Nginx 代理，Nginx 会覆盖客户端传入的转发头。
+      FORWARDED_ALLOW_IPS: "*"
     volumes:
       # 自动生成的管理员密码写在这里，宿主机能直接看：cat data/admin_password.txt
-      - ./data:/app/data
+      - ./data:/app/data:Z
     depends_on:
       db:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    networks:
+      - default
+      - database
     restart: unless-stopped
+
+  nginx:
+    build: ./deploy/nginx
+    ports:
+      - "9818:9818"
+    depends_on:
+      app:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9818/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+
+networks:
+  database:
+    internal: true
 
 volumes:
   dbdata:

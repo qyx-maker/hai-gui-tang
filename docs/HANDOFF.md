@@ -29,15 +29,9 @@ cp .env.example .env      # 填 HAIGUITANG_API_KEY，管理员密码可留空
 **管理员密码没配就自动生成**，只写在服务端日志和 `data/admin_password.txt`（权限 600），
 不会通过任何 HTTP 接口返回。登录后点右上角「改密码」改掉，然后删掉那个文件。
 
-### Docker（MySQL，给别人部署用）
+### Rocky Linux 上运行 Docker Compose
 
-```bash
-docker build -t haiguitang .
-docker compose up -d
-docker compose logs app | grep -A3 "管理员已生成"
-```
-
-数据库的库、账号、密码、表全自动。MySQL 端口不对宿主机暴露，只在 compose 网络内可达。
+按 [Rocky Linux 部署手册](DEPLOY_ROCKY.md) 安装 Docker 和 Compose 插件。拉代码后只需在 `.env` 填 `HAIGUITANG_API_KEY`，执行 `sudo docker compose up -d --build`。Nginx 统一代理网页、API 和 WebSocket，公网入口为 HTTP `9818`。应用和 MySQL 在容器网络内运行。
 
 ### 必须要知道的一条
 
@@ -64,7 +58,7 @@ docker compose logs app | grep -A3 "管理员已生成"
 | 账号与审核 | ✅ | 管理员开号 / 自助注册 + 审批、踢人、封禁、解封、删号 |
 | 房间和管理 | ✅ | 普通玩家仅列自己的房间，限一个未关闭自建房；凭码加入其他房。创建者管自己的房，管理员管全部 |
 | 用量审计 | ✅ | 记录玩家、结果和 token；最终答案及触发个人通关的提问原文隐藏 |
-| 部署 | ✅ | Dockerfile + compose，SQLite / MySQL 一套代码 |
+| 部署 | ✅ | Rocky 上 Compose 一键启动 Nginx、应用和 MySQL，唯一公开入口 TCP 9818 |
 
 ---
 

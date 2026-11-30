@@ -174,7 +174,7 @@
   改表结构要自己写 ALTER（或重建库）。
 - 题库以**数据库**为准，`server/puzzles.py` 只是内置种子数据（按 ID 补新题，原有编辑与下架状态保留）。
   不要在业务代码里再直接读 `puzzles.PUZZLES`。
-- 部署：`Dockerfile` + `docker-compose.yml`。**uvicorn 不加 `--workers`**（同上）。
+- 部署：`docker-compose.yml` 启动 Nginx、应用和 MySQL。Nginx 在 TCP 9818 代理 HTTP 和 WebSocket。应用和数据库保留内部端口。**uvicorn 不加 `--workers`**。
   `.env` 和 `data/` 在 `.dockerignore` 里，不会进镜像。
 
 ## 4. 代码约定

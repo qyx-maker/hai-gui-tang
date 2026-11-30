@@ -260,28 +260,15 @@ docker run -d --name hgt-mysql -p 3307:3306 \
 python3 tools/mysql_test.py          # 在 MySQL 上验证持久层全部功能
 ```
 
-### 容器部署（MySQL + 应用）
+### Rocky Linux 容器部署（Nginx + 应用 + MySQL）
+
+准备好 Git、Docker Engine 和 Compose 插件后，拉取项目，复制 `.env.example` 为 `.env`，填写 `HAIGUITANG_API_KEY`，在项目目录一次启动：
 
 ```bash
-cp .env.example .env      # 只填 HAIGUITANG_API_KEY 就能跑
-docker compose up -d --build
+sudo docker compose up -d --build
 ```
 
-也可以先单独构建再起（镜像名固定在 compose 里）：
-
-```bash
-docker build -t haiguitang .
-docker compose up -d
-```
-
-**数据库全部自动**，部署者不用准备任何东西：
-
-- MySQL 容器首次启动时按环境变量建库、建账号、授权
-- 应用启动时自动建表、按题目 ID 补齐新增内置题、创建管理员
-- MySQL 端口**不对外暴露**，只有 compose 网络内的应用能连
-
-数据落在 `dbdata` 卷；自动生成的管理员密码落在 `./data/admin_password.txt`。
-**uvicorn 不要加 `--workers`**（原因同上）。
+Nginx 提供 `http://服务器公网IP:9818/`，网页、API 和房间 WebSocket 走同一入口。应用和 MySQL 只在容器网络内监听。MySQL 数据落在 `dbdata` 卷，自动生成的初始管理员密码落在 `data/admin_password.txt`。完整步骤见 [Rocky Linux 部署手册](docs/DEPLOY_ROCKY.md)。
 
 ---
 
@@ -294,14 +281,9 @@ docker compose up -d
 - 登录失败限流：同一「用户名 + IP」5 分钟内 5 次即锁定。
 - 所有页面和 WebSocket 都需要登录；管理员操作走独立 API 并在服务端校验角色。
 
-### 放到公网前
+### 好友试玩入口
 
-`./run.sh` 默认监听 `0.0.0.0`（方便局域网）。上了云服务器建议：
-
-1. **不要**把应用端口直接对 `0.0.0.0/0` 开，用 Nginx 反代，只放 80/443；
-2. Nginx 必须转发 `Upgrade` / `Connection` 头，否则 WebSocket 握手失败（页面能开、一进房就断）；
-3. **uvicorn 不要加 `--workers`** —— 房间状态在进程内存里，多进程会分裂成互不相通的房间；
-4. 建议套 HTTPS，前端会自动切 `wss://`。
+在云安全组放行 TCP `9818`。当前 Compose 入口使用 HTTP。Nginx 已配置 WebSocket 转发，Uvicorn 使用单进程来管理内存中的房间状态。
 
 ---
 
