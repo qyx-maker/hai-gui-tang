@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>海龟汤 · 联机</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<div id="gate" class="gate">
+  <div class="gate-card">
+    <div class="shell">🐢</div>
+    <h1>海龟汤</h1>
+    <p class="sub">一个人问不出的真相 · 几个人一起问</p>
+    <label>你的名字
+      <input id="nameInput" maxlength="12" placeholder="随便叫什么都行" autocomplete="off">
+    </label>
+    <label>房间码
+      <input id="roomInput" maxlength="24" placeholder="lobby" autocomplete="off">
+    </label>
+    <button id="enterBtn">进房间</button>
+    <p class="tip" id="gateTip"></p>
+  </div>
+</div>
+
+<div id="app" hidden>
+  <header>
+    <div class="brand">海龟汤<span id="roomTag" class="roomtag"></span></div>
+    <div class="hdr-right">
+      <span id="llmTag" class="pill"></span>
+      <span id="budgetTag" class="pill"></span>
+      <button id="leaveBtn" class="pill pillbtn">退出</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="center">
+      <div id="lobby" hidden>
+        <p class="hint">选一碗汤。房主点一下就开始，其他人等一等。</p>
+        <div id="puzzleList" class="puzzles"></div>
+      </div>
+
+      <div id="play" hidden>
+        <div id="surface" class="surface"></div>
+        <div id="feed" class="feed"></div>
+        <div id="revealBox" class="reveal" hidden></div>
+      </div>
+    </section>
+
+    <aside id="side">
+      <div class="panel">
+        <h3>积分榜</h3>
+        <ol id="rank" class="rank"></ol>
+      </div>
+      <div class="panel">
+        <h3>进度 <span id="progNum" class="num"></span></h3>
+        <div class="bar"><i id="progBar"></i></div>
+        <p id="progHint" class="dim"></p>
+      </div>
+      <div class="panel">
+        <h3>方向板</h3>
+        <ul id="openers" class="openers"></ul>
+      </div>
+      <div class="panel">
+        <h3>操作</h3>
+        <div id="actions" class="actions"></div>
+      </div>
+    </aside>
+  </main>
+
+  <footer id="composer" hidden>
+    <div id="turnLine" class="turnline"></div>
+    <div class="inputrow">
+      <textarea id="askInput" rows="1" placeholder="问一个能用是／否回答的问题" autocomplete="off"></textarea>
+      <button id="askBtn">提问</button>
+    </div>
+    <div class="subrow">
+      <button id="guessBtn" class="ghost">我要说答案</button>
+      <span class="dim small">Enter 发送 · Shift+Enter 换行</span>
+    </div>
+  </footer>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,509 @@
+"""房间状态机（内存态，首版不做持久化）。"""
+from __future__ import annotations
+
+import asyncio
+import time
+import uuid
+from dataclasses import dataclass, field
+
+from . import host, puzzles
+
+
+@dataclass
+class Player:
+    id: str
+    name: str
+    score: int = 0
+    asks: int = 0
+    hits: int = 0        # 钉住关键事实的次数
+    best: int = 0        # 单问最高分
+    online: bool = True
+    joined: float = field(default_factory=time.time)
+    offline_since: float | None = None
+    role: str = "player"  # player | host
+    watching: bool = False  # 在房间但不在本局里
+
+    def public(self) -> dict:
+        avg = round(self.score / self.asks, 2) if self.asks else 0.0
+        return {
+            "id": self.id,
+            "name": self.name,
+            "score": self.score,
+            "asks": self.asks,
+            "hits": self.hits,
+            "best": self.best,
+            "avg": avg,
+            "online": self.online,
+            "watching": self.watching,
+        }
+
+
+class Room:
+    def __init__(self, room_id: str):
+        self.id = room_id
+        self.players: dict[str, Player] = {}
+        self.order: list[str] = []
+        self.host_id: str | None = None
+        self.puzzle: dict | None = None
+        self.phase = "lobby"          # lobby | playing | revealed
+        self.turn = 0
+        self.asks_used = 0
+        self.budget = 0
+        self.confirmed: set[str] = set()
+        self.history: list[dict] = []
+        self.seq = 0
+        self.notice = ""
+        self.started_at = 0.0
+        self.hint_used: list[int] = []
+        self._lock = asyncio.Lock()
+        self.touched = time.time()
+
+    # ---------- 房间管理 ----------
+
+    def join(self, name: str, client_id: str | None = None) -> Player:
+        self.touched = time.time()
+        # 同一个浏览器重连时复用原玩家，分数不丢
+        if client_id and client_id in self.players:
+            p = self.players[client_id]
+            p.online = True
+            p.offline_since = None
+            if name:
+                p.name = name[:12] or p.name
+            if self.host_id is None:
+                self._make_host(p)
+            return p
+        pid = client_id or uuid.uuid4().hex[:8]
+        base = (name or "无名").strip()[:12] or "无名"
+        # 重名加尾号
+        if any(p.name == base for p in self.players.values()):
+            n = 2
+            while any(p.name == f"{base}{n}" for p in self.players.values()):
+                n += 1
+            base = f"{base}{n}"
+        p = Player(id=pid, name=base)
+        self.players[pid] = p
+        self.order.append(pid)
+        if self.host_id is None:
+            self._make_host(p)
+        elif self.phase == "playing":
+            self.budget += self.puzzle["per_player"]
+            self._push("system", f"{p.name} 加入，预算 +{self.puzzle['per_player']} 问")
+        return p
+
+    def _make_host(self, p: Player) -> None:
+        for other in self.players.values():
+            other.role = "player"
+        p.role = "host"
+        self.host_id = p.id
+        # 房主排在 order 首位，轮转从房主开始
+        if p.id in self.order:
+            self.order.remove(p.id)
+            self.order.insert(0, p.id)
+            if self.phase == "playing" and self.turn > 0:
+                self.turn = 0
+
+    def transfer_host(self, reason: str = "") -> str | None:
+        """把房主交给第一个在线的人；没有在线的人则保留原房主。"""
+        candidates = [pid for pid in self.order if self.players[pid].online and pid != self.host_id]
+        if not candidates:
+            return None
+        new = self.players[candidates[0]]
+        self._make_host(new)
+        if reason:
+            self._push("system", f"{reason}「{new.name}」现在是房主")
+        return new.id
+
+    def leave(self, pid: str, hard: bool = False) -> None:
+        """hard=False 只是掉线（保留座位等重连）；hard=True 是主动退出，彻底移除。"""
+        p = self.players.get(pid)
+        if not p:
+            return
+        p.online = False
+        p.offline_since = time.time()
+
+        if hard:
+            self.players.pop(pid, None)
+            if pid in self.order:
+                self.order.remove(pid)
+            if self.phase == "playing":
+                self._push("system", f"{p.name} 退出了房间")
+            if self.host_id == pid:
+                self.host_id = None
+                if self.players:
+                    self.transfer_host("房主退出，")
+            if self.order and self.turn >= len(self.order):
+                self.turn = 0
+        else:
+            if self.phase == "playing":
+                self._push("system", f"{p.name} 掉线了，轮到他时自动跳过")
+            # 房主掉线会让整个房间卡住，先交出去
+            if self.host_id == pid:
+                self.transfer_host(f"{p.name} 掉线，")
+
+    def gc_offline(self, ttl: float = 180.0) -> None:
+        """清掉长时间掉线的座位。"""
+        now = time.time()
+        gone = [
+            pid for pid, p in self.players.items()
+            if (not p.online) and p.offline_since is not None and now - p.offline_since > ttl
+        ]
+        for pid in gone:
+            if pid == self.host_id:
+                continue
+            self.leave(pid, hard=True)
+
+    def rejoin(self, pid: str) -> bool:
+        p = self.players.get(pid)
+        if not p:
+            return False
+        p.online = True
+        p.offline_since = None
+        return True
+
+    def is_host(self, pid: str) -> bool:
+        return self.host_id == pid
+
+    # ---------- 开局 ----------
+
+    def start(self, pid: str, puzzle_id: str) -> dict:
+        if not self.is_host(pid):
+            raise ValueError("只有房主可以选汤")
+        puzzle = puzzles.get_puzzle(puzzle_id)
+        if not puzzle:
+            raise ValueError("没有这碗汤")
+        self.puzzle = puzzle
+        self.phase = "playing"
+        self.turn = 0
+        self.asks_used = 0
+        self.confirmed.clear()
+        self.history.clear()
+        self.seq = 0
+        self.hint_used.clear()
+        for p in self.players.values():
+            p.watching = False
+        self.budget = puzzle["per_player"] * max(1, len(self.players))
+        self.started_at = time.time()
+        self.notice = ""
+        self._push("system", f"本局《{puzzle['title']}》开始 · {puzzle['difficulty']}汤 · 全场 {self.budget} 问")
+        return self.snapshot()
+
+    # ---------- 回合 ----------
+
+    def current_player_id(self) -> str | None:
+        if self.phase != "playing" or not self.order:
+            return None
+        for _ in range(len(self.order)):
+            pid = self.order[self.turn % len(self.order)]
+            p = self.players[pid]
+            if p.online and not p.watching:
+                return pid
+            self.turn += 1
+        return None
+
+    def _advance(self) -> None:
+        if self.order:
+            self.turn = (self.turn + 1) % len(self.order)
+
+    def _push(self, kind: str, text: str, **extra) -> dict:
+        self.seq += 1
+        item = {"seq": self.seq, "kind": kind, "text": text, **extra}
+        self.history.append(item)
+        return item
+
+    async def ask(self, pid: str, text: str) -> dict:
+        text = (text or "").strip()
+        if not text:
+            raise ValueError("问题不能为空")
+        if self.phase != "playing":
+            raise ValueError("这一局还没开始，或者已经结束了")
+
+        async with self._lock:
+            p = self.players.get(pid)
+            if p is None:
+                raise ValueError("你不在这个房间")
+            if p.watching:
+                raise ValueError("你这一局在旁观，点「回来玩」才能提问")
+            cur = self.current_player_id()
+            if cur != pid:
+                raise ValueError("还没轮到你")
+            if self.asks_used >= self.budget:
+                raise ValueError("问数已经用完了，可以直接说答案或者看汤底")
+
+            p.asks += 1
+            self.asks_used += 1
+
+            ctx = {
+                "confirmed_facts": sorted(self.confirmed),
+                "recent": [
+                    {"name": self._name_of(h.get("pid")), "q": h.get("q", ""), "a": h.get("a", "")}
+                    for h in self.history
+                    if h.get("kind") == "answer"
+                ],
+                "asks_used": self.asks_used,
+                "budget": self.budget,
+                "asker": p.name,
+            }
+
+            try:
+                result = await host.judge_answer(self.puzzle, ctx, text)
+            except Exception as e:  # noqa: BLE001
+                result = {
+                    "answer": "无关",
+                    "split": "",
+                    "score": 0,
+                    "comment": "",
+                    "coach": f"（主持人暂时掉线：{str(e)[:40]}）",
+                    "new_facts": [],
+                    "repeat": False,
+                    "downgraded": False,
+                }
+
+            gained = 0
+            fresh = [f for f in result["new_facts"] if f not in self.confirmed]
+            if fresh:
+                self.confirmed.update(fresh)
+                gained = len(fresh)
+                p.hits += gained
+
+            delta = result["score"] + gained
+            p.score += delta
+            p.best = max(p.best, result["score"])
+
+            item = self._push(
+                "answer",
+                result["answer"],
+                pid=pid,
+                name=p.name,
+                n=self.asks_used,
+                q=text,
+                a=result["answer"],
+                split=result["split"],
+                score=result["score"],
+                delta=delta,
+                comment=result["comment"],
+                coach=result["coach"],
+                new_facts=fresh,
+                repeat=result["repeat"],
+            )
+            self._advance()
+
+            # 事实被钉完 → 直接可通关提示
+            if len(self.confirmed) == len(self.puzzle["facts"]):
+                self.notice = "所有关键事实都问出来了，随便谁都可以直接说答案。"
+            else:
+                self.notice = ""
+
+            return {"item": item, "snapshot": self.snapshot()}
+
+    async def guess(self, pid: str, text: str) -> dict:
+        text = (text or "").strip()
+        if not text:
+            raise ValueError("说出你的推理")
+        if self.phase != "playing":
+            raise ValueError("现在不能提交答案")
+
+        async with self._lock:
+            p = self.players[pid]
+            try:
+                verdict = await host.judge_guess(self.puzzle, text)
+            except Exception as e:  # noqa: BLE001
+                verdict = {"correct": False, "hit": "", "missing": "", "comment": f"主持人掉线：{str(e)[:40]}"}
+
+            if verdict["correct"]:
+                p.score += 10
+                self._push(
+                    "guess",
+                    "命中",
+                    pid=pid,
+                    name=p.name,
+                    guess=text,
+                    correct=True,
+                    hit=verdict["hit"],
+                    comment=verdict["comment"],
+                )
+                self._reveal("有人把汤底说破了")
+            else:
+                p.score = max(0, p.score - 2)
+                self._push(
+                    "guess",
+                    "没中",
+                    pid=pid,
+                    name=p.name,
+                    guess=text,
+                    correct=False,
+                    missing=verdict["missing"],
+                    comment=verdict["comment"],
+                )
+                self._advance()
+
+            return self.snapshot()
+
+    def hint(self, pid: str) -> dict:
+        """花 2 问买一条方向（不给答案，只给层面）。"""
+        if self.phase != "playing":
+            raise ValueError("现在不能买提示")
+        cost = 2
+        if self.asks_used + cost > self.budget:
+            raise ValueError(f"预算不够了（提示要 {cost} 问，只剩 {self.budget - self.asks_used}）")
+        openers = self.puzzle.get("openers") or []
+        if len(self.hint_used) >= len(openers):
+            raise ValueError("方向已经全部给过了")
+        idx = len(self.hint_used)
+        self.hint_used.append(idx)
+        self.asks_used += cost
+        p = self.players[pid]
+        self._push("hint", f"{p.name} 买了方向 {idx + 1}／{len(openers)}：{openers[idx]}", pid=pid, name=p.name)
+        return self.snapshot()
+
+    def pass_turn(self, pid: str) -> dict:
+        if self.phase != "playing":
+            raise ValueError("现在不用跳过")
+        if self.current_player_id() != pid:
+            raise ValueError("还没轮到你")
+        p = self.players[pid]
+        self._push("pass", f"{p.name} 让过")
+        self._advance()
+        return self.snapshot()
+
+    def watch(self, pid: str) -> dict:
+        """退出本局但留在房间：不参与轮转，不占座位，能继续看。"""
+        if self.phase == "lobby":
+            raise ValueError("还没开局，不用退出")
+        p = self.players.get(pid)
+        if p is None:
+            raise ValueError("你不在这个房间")
+        if p.watching:
+            return self.snapshot()
+        p.watching = True
+        self._push("system", f"{p.name} 退出本局，留在房间旁观")
+        return self.snapshot()
+
+    def unwatch(self, pid: str) -> dict:
+        p = self.players.get(pid)
+        if p is None:
+            raise ValueError("你不在这个房间")
+        if not p.watching:
+            return self.snapshot()
+        if self.phase == "lobby":
+            p.watching = False
+            return self.snapshot()
+        p.watching = False
+        self._push("system", f"{p.name} 回到本局")
+        return self.snapshot()
+
+    def _reveal(self, reason: str) -> None:
+        self.phase = "revealed"
+        self.notice = reason
+
+    def reveal(self, pid: str) -> dict:
+        if not self.is_host(pid):
+            raise ValueError("只有房主可以揭底")
+        if self.phase != "playing":
+            return self.snapshot()
+        self._reveal("房主揭底")
+        return self.snapshot()
+
+    def end_round(self, pid: str) -> dict:
+        """房主结束本局，回大厅重新选汤。玩家和房主身份保留，本局分数清零。"""
+        if not self.is_host(pid):
+            raise ValueError("只有房主可以结束本局")
+        if self.phase == "lobby":
+            return self.snapshot()
+        self.phase = "lobby"
+        self.puzzle = None
+        self.confirmed.clear()
+        self.hint_used = []
+        self.asks_used = 0
+        self.budget = 0
+        self.turn = 0
+        self.notice = ""
+        self.history = []
+        self.seq = 0
+        for p in self.players.values():
+            p.score = 0
+            p.asks = 0
+            p.hits = 0
+            p.best = 0
+            p.watching = False
+        self._push("system", "回到大厅，重新选一碗汤")
+        return self.snapshot()
+
+    # ---------- 视图 ----------
+
+    def _name_of(self, pid: str | None) -> str:
+        if not pid:
+            return "?"
+        p = self.players.get(pid)
+        return p.name if p else "?"
+
+    def ranking(self) -> list[dict]:
+        rows = [p.public() for p in self.players.values()]
+        rows.sort(key=lambda r: (-r["score"], -r["hits"], r["asks"]))
+        for i, r in enumerate(rows, 1):
+            r["rank"] = i
+        return rows
+
+    def snapshot(self) -> dict:
+        pz = self.puzzle
+        card = puzzles.public_card(pz) if pz else None
+        cur = self.current_player_id() if self.phase == "playing" else None
+        board = None
+        if pz:
+            board = {
+                "confirmed": [f["id"] for f in pz["facts"] if f["id"] in self.confirmed],
+                "total": len(pz["facts"]),
+                "openers": pz.get("openers", []),
+                "openers_shown": self.hint_used,
+            }
+        return {
+            "room": self.id,
+            "phase": self.phase,
+            "host": self.host_id,
+            "card": card,
+            "players": [p.public() for p in self.players.values()],
+            "ranking": self.ranking(),
+            "turn": cur,
+            "turn_name": self._name_of(cur) if cur else None,
+            "asks_used": self.asks_used,
+            "budget": self.budget,
+            "board": board,
+            "history": self.history[-40:],
+            "notice": self.notice,
+            "openers": [],
+            "reveal": (
+                {"truth": pz["truth"], "core": pz["core"]} if (pz and self.phase == "revealed") else None
+            ),
+        }
+
+
+class RoomRegistry:
+    def __init__(self) -> None:
+        self.rooms: dict[str, Room] = {}
+
+    def get_or_create(self, room_id: str) -> Room:
+        room_id = (room_id or "lobby").strip()[:24] or "lobby"
+        self._sweep()
+        if room_id not in self.rooms:
+            self.rooms[room_id] = Room(room_id)
+        return self.rooms[room_id]
+
+    def get(self, room_id: str) -> Room | None:
+        return self.rooms.get(room_id)
+
+    def drop_if_empty(self, room_id: str) -> None:
+        room = self.rooms.get(room_id)
+        if room is not None and not room.players:
+            self.rooms.pop(room_id, None)
+
+    def _sweep(self) -> None:
+        """清掉没人的房间和长时间没人碰的房间。"""
+        now = time.time()
+        for rid, room in list(self.rooms.items()):
+            room.gc_offline()
+            if not room.players:
+                self.rooms.pop(rid, None)
+            elif all(not p.online for p in room.players.values()) and now - room.touched > 3600:
+                self.rooms.pop(rid, None)
+
+
+registry = RoomRegistry()

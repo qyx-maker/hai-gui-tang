@@ -1,0 +1,250 @@
+"""自检脚本。
+
+python3 smoke.py        只测逻辑，不花 token
+python3 smoke.py --llm  额外真调一次主持人（验证接口与 JSON 约束）
+"""
+from __future__ import annotations
+
+import asyncio
+import sys
+
+from server import host, puzzles
+from server.game import Room
+
+
+def check_puzzles() -> None:
+    assert puzzles.PUZZLES, "题库空了"
+    ids = [p["id"] for p in puzzles.PUZZLES]
+    assert len(ids) == len(set(ids)), "汤 id 重复"
+
+    for p in puzzles.PUZZLES:
+        assert len(p["surface"]) >= 3, f"{p['id']} 汤面太短"
+        assert len(p["facts"]) >= 4, f"{p['id']} 关键事实太少"
+        assert p.get("core"), f"{p['id']} 缺 core"
+        assert p.get("truth"), f"{p['id']} 缺汤底"
+        assert len(p.get("forbidden") or []) >= 3, f"{p['id']} 泄底禁词太少"
+        assert len(p.get("openers") or []) >= 3, f"{p['id']} 方向板太少"
+        assert p["per_player"] >= 3
+
+        joined = "".join(p["surface"])
+        for w in p["forbidden"]:
+            assert w not in joined, f"{p['id']} 的汤面里出现了禁词「{w}」"
+
+    types = {p["type"] for p in puzzles.PUZZLES}
+    assert len(types) >= 4, f"类型太单一：{types}"
+    print(f"✓ 题库 {len(puzzles.PUZZLES)} 碗，{len(types)} 种类型：{', '.join(sorted(types))}")
+
+
+def check_sanitize() -> None:
+    p = puzzles.get_puzzle("seven_minutes")
+    dirty = {
+        "answer": "是的",
+        "score": 9,
+        "comment": "你猜到了广告牌，很好",
+        "coach": "往反射那层想",
+        "new_facts": ["f2", "zzz"],
+    }
+    clean = host._sanitize(p, dirty)
+    assert clean["answer"] == "是", clean
+    assert clean["score"] == 3, clean
+    assert clean["comment"] == "" , clean       # 含禁词被清空
+    assert clean["coach"] == "", clean          # 含禁词被清空
+    assert clean["new_facts"] == ["f2"], clean
+    print("✓ 后处理：答案白名单 / 分数夹紧 / 泄底词过滤 正常")
+
+
+async def check_game_flow() -> None:
+    calls = {"n": 0}
+
+    async def fake_judge(puzzle, ctx, question):
+        calls["n"] += 1
+        # 第一问钉住 f1，后面不推进
+        facts = ["f1"] if calls["n"] == 1 else []
+        return {
+            "answer": "是" if calls["n"] == 1 else "否",
+            "split": "",
+            "score": 3 if calls["n"] == 1 else 1,
+            "comment": "" if calls["n"] == 1 else "问得太宽",
+            "coach": "",
+            "new_facts": facts,
+            "repeat": False,
+            "downgraded": False,
+        }
+
+    async def fake_guess(puzzle, text):
+        return {"correct": False, "hit": "", "missing": "动机那一层", "comment": "只碰到现象"}
+
+    fake_judge_saved = host.judge_answer
+    fake_guess_saved = host.judge_guess
+    host.judge_answer = fake_judge
+    host.judge_guess = fake_guess
+    try:
+        await _flow_body()
+    finally:
+        host.judge_answer = fake_judge_saved
+        host.judge_guess = fake_guess_saved
+
+
+async def _flow_body() -> None:
+
+    room = Room("test")
+    a = room.join("甲")
+    b = room.join("乙")
+    assert room.phase == "lobby"
+
+    snap = room.start(a.id, "seven_minutes")
+    assert snap["phase"] == "playing"
+    assert snap["budget"] == 10, snap["budget"]      # 浅汤 5 问 × 2 人
+    assert snap["turn"] == a.id
+
+    # 甲问
+    r = await room.ask(a.id, "对面那间有人住吗")
+    assert r["item"]["a"] == "是"
+    assert room.players[a.id].score == 4           # 3 分 + 1 条新事实
+    assert "f1" in room.confirmed
+
+    # 没轮到乙不能越过甲问？此时已轮到乙
+    assert room.snapshot()["turn"] == b.id
+
+    # 乙问
+    await room.ask(b.id, "灯是有人开的吗")
+    assert room.players[b.id].asks == 1
+
+    # 猜错扣分
+    await room.guess(b.id, "有人住在里面")
+    assert room.players[b.id].score == 0           # max(0, 1-2)
+
+    # 买提示花 2 问
+    used_before = room.asks_used
+    room.hint(a.id)
+    assert room.asks_used == used_before + 2
+    assert room.snapshot()["board"]["openers_shown"] == [0]
+
+    # 房主才能揭底
+    try:
+        room.reveal(b.id)
+        raise AssertionError("非房主不该能揭底")
+    except ValueError:
+        pass
+    room.reveal(a.id)
+    final = room.snapshot()
+    assert final["phase"] == "revealed"
+    assert final["reveal"]["truth"]
+    assert final["ranking"][0]["rank"] == 1
+    print(f"✓ 房间流程：轮转 / 预算 / 评分 / 提示 / 揭底 / 排名 正常（{len(final['history'])} 条记录）")
+    print("  最终排名：" + "，".join(f"{r['name']} {r['score']}分" for r in final["ranking"]))
+
+
+async def check_leaving() -> None:
+    """退出 / 掉线 / 房主交棒 / 回大厅。"""
+
+    # 场景 1：房主主动退出 → 座位移除，房主交给下一个人，房间继续
+    r1 = Room("leave-1")
+    a = r1.join("甲")
+    b = r1.join("乙")
+    c = r1.join("丙")
+    assert r1.host_id == a.id
+    r1.start(a.id, "seven_minutes")
+    assert r1.snapshot()["budget"] == 15
+    r1.leave(a.id, hard=True)
+    assert a.id not in r1.players
+    assert r1.host_id == b.id
+    assert r1.snapshot()["phase"] == "playing"
+    print(f"✓ 房主主动退出：座位移除，房主交给 {r1.players[r1.host_id].name}，房间继续")
+
+    # 场景 2：房主直接关浏览器（掉线）→ 必须交棒，否则全房卡死
+    r2 = Room("leave-2")
+    x = r2.join("老房主")
+    y = r2.join("二手房主")
+    r2.start(x.id, "seven_minutes")
+    r2.leave(x.id, hard=False)
+    assert x.id in r2.players and not r2.players[x.id].online
+    assert r2.host_id == y.id
+    print(f"✓ 房主掉线自动交棒给 {r2.players[r2.host_id].name}（房间不会卡死）")
+
+    # 重连：座位恢复，但不抢回房主（避免来回跳）
+    r2.join("老房主", x.id)
+    assert r2.players[x.id].online
+    assert r2.host_id == y.id
+    print("✓ 原房主重连：座位恢复，不抢回房主")
+
+    # 结束本局回大厅
+    r2.end_round(y.id)
+    snap = r2.snapshot()
+    assert snap["phase"] == "lobby" and snap["card"] is None
+    assert all(p["score"] == 0 and p["asks"] == 0 for p in snap["players"])
+    print("✓ 结束本局回大厅：阶段 / 汤 / 分数 / 进度全部重置")
+
+    # 掉线超时的座位被回收
+    r2.leave(x.id, hard=False)
+    r2.players[x.id].offline_since = 0
+    r2.gc_offline(ttl=1)
+    assert x.id not in r2.players
+    print("✓ 掉线超时（默认 180 秒）的座位被回收")
+
+    # 旁观：退出本局但留在房间
+    r3 = Room("leave-3")
+    m = r3.join("甲")
+    n = r3.join("乙")
+    r3.start(m.id, "seven_minutes")
+    r3.watch(n.id)
+    assert r3.players[n.id].watching
+    assert r3.current_player_id() == m.id, "旁观的人不该被轮转点到"
+    try:
+        await r3.ask(n.id, "对面那间有人住吗")
+        raise AssertionError("旁观的人不该能提问")
+    except ValueError as e:
+        assert "旁观" in str(e), e
+    r3.unwatch(n.id)
+    assert not r3.players[n.id].watching
+    print("✓ 退出本局留房旁观：轮转跳过、不能提问、随时能回来玩")
+
+    # 非房主不能结束本局；最后一人退出后房间为空
+    try:
+        r2.end_round("nobody")
+        raise AssertionError("非房主不该能结束本局")
+    except ValueError:
+        pass
+    r2.leave(y.id, hard=True)
+    assert not r2.players
+    print("✓ 非房主不能结束本局；最后一人退出后房间为空（可回收）")
+
+
+async def check_llm() -> None:
+    from server import config
+
+    info = config.status()
+    print(f"· 模型 {info['model']} @ {info['base_url']} （key 来源：{info['key_source']}）")
+    if not info["llm_ready"]:
+        print("✗ 没有 API key，跳过真实调用")
+        return
+
+    hc = await host.healthcheck()
+    print("✓ 连通性：", hc)
+
+    p = puzzles.get_puzzle("seven_minutes")
+    ctx = {"confirmed_facts": [], "recent": [], "asks_used": 0, "budget": 10, "asker": "测试"}
+    r = await host.judge_answer(p, ctx, "对面那间屋子是空的吗？")
+    print("✓ 主持判定：", r)
+    assert r["answer"] in ("是", "否", "无关", "一半对")
+
+    r2 = await host.judge_answer(p, ctx, "为什么那盏灯每天晚上都亮？")
+    print("✓ 开放问句处理：", r2)
+
+    g = await host.judge_guess(p, "对面是空房，灯其实是街对面广告屏映在玻璃上的反光")
+    print("✓ 猜底判定：", g)
+
+
+async def main() -> None:
+    check_puzzles()
+    check_sanitize()
+    await check_game_flow()
+    await check_leaving()
+    if "--llm" in sys.argv:
+        print("--- 真实调用主持人 ---")
+        await check_llm()
+    print("\n全部通过。")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
