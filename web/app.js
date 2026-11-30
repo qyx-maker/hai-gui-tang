@@ -504,8 +504,11 @@
       box.appendChild(el("div", "q", "「" + item.guess + "」"));
       const row = el("div", "ansrow");
       row.appendChild(badge(item.correct ? "是" : "否"));
-      row.appendChild(el("span", "delta" + (item.correct ? "" : " zero"), item.correct ? "+10" : "-2"));
+      row.appendChild(el("span", "delta" + (item.correct ? "" : " zero"), item.correct ? `+${10 + (item.eff || 0)}` : "-2"));
       box.appendChild(row);
+      if (item.correct && item.eff) {
+        box.appendChild(el("div", "note", `效率奖励 +${item.eff}（剩的预算换来的）`));
+      }
       if (item.hit) box.appendChild(el("div", "split", "答对的部分：" + item.hit));
       if (item.missing) {
         const n = el("div", "note");
@@ -515,6 +518,24 @@
       }
       if (item.comment) box.appendChild(el("div", "note", item.comment));
       return box;
+    }
+
+    if (item.kind === "talk") {
+      const box = el("div", "item talk");
+      const top = el("div", "top");
+      top.appendChild(el("span", "who", item.name));
+      top.appendChild(el("span", "dim small", "讨论"));
+      box.appendChild(top);
+      box.appendChild(el("div", "q", item.text));
+      return box;
+    }
+
+    if (item.kind === "score") {
+      return el("div", "system score", `${item.name} ${item.text}`);
+    }
+
+    if (item.kind === "coach") {
+      return el("div", "system coach", `主持人 → ${item.to || ""}：${item.text}`);
     }
 
     if (item.kind === "system" || item.kind === "pass" || item.kind === "hint") {
@@ -674,6 +695,18 @@
       return;
     }
 
+    if (S.composeMode === "talk") {
+      line.appendChild(el("b", "", "讨论区。"));
+      line.appendChild(document.createTextNode("不占轮次、不耗预算。提假设、串线索、找矛盾都算分；复述别人的不算。"));
+      $("#askInput").disabled = false;
+      $("#askBtn").disabled = false;
+      $("#askInput").placeholder = "说说你的思路，比如「这两条线索可能是一回事」";
+      $("#askBtn").textContent = "讨论";
+      $("#guessBtn").textContent = "我要说答案";
+      $("#talkBtn").textContent = "← 回到提问";
+      return;
+    }
+
     if (myTurn) {
       line.appendChild(el("b", "", "轮到你了。"));
       line.appendChild(document.createTextNode("问一个能被「是／否」回答的问题。"));
@@ -696,6 +729,7 @@
           : "还没轮到你，可以先说答案";
     $("#askBtn").textContent = S.composeMode === "guess" ? "提交答案" : "提问";
     $("#guessBtn").textContent = S.composeMode === "guess" ? "← 回去提问" : "我要说答案";
+    $("#talkBtn").textContent = "讨论";
   }
 
   function showThinking(who, text) {
@@ -1048,7 +1082,10 @@
     const input = $("#askInput");
     const text = input.value.trim();
     if (!text) return;
-    send({ type: S.composeMode === "guess" ? "guess" : "ask", text });
+    send({
+      type: S.composeMode === "guess" ? "guess" : S.composeMode === "talk" ? "talk" : "ask",
+      text,
+    });
     input.value = "";
     input.style.height = "auto";
     if (S.composeMode === "guess") setMode("ask");
@@ -1066,6 +1103,7 @@
     e.target.style.height = Math.min(e.target.scrollHeight, 120) + "px";
   });
   $("#guessBtn").onclick = () => setMode(S.composeMode === "guess" ? "ask" : "guess");
+  $("#talkBtn").onclick = () => setMode(S.composeMode === "talk" ? "ask" : "talk");
 
   /* ---------------- 自定义汤 ---------------- */
 

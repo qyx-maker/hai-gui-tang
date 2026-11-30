@@ -409,3 +409,9 @@ select:focus{border-color:var(--amber)}
 #pmStats .stat b { font-size: 19px; }
 .rank li { cursor: pointer; }
 .rank li:hover { background: rgba(255,255,255,.03); }
+
+/* 讨论区 */
+.item.talk { border-left: 2px solid var(--line); padding-left: 10px; opacity: .92; }
+.item.talk .q { color: var(--dim); }
+.system.score { color: var(--green); }
+.system.coach { color: #d9a05b; }

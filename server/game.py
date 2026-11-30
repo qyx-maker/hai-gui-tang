@@ -13,6 +13,9 @@ log = logging.getLogger("haiguitang")
 # 同一个人的两次提问/猜底之间的最小间隔（秒），防连点把模型打爆
 RATE_LIMIT_ASK = 1.0
 RATE_LIMIT_GUESS = 2.0
+RATE_LIMIT_TALK = 1.5
+MAX_SCORED_TALK = 8      # 每人每局最多记分的讨论条数，防刷
+EFFICIENCY_MAX = 8       # 通关时剩余预算最多换多少效率分
 MAX_PLAYERS = 10
 
 
@@ -26,6 +29,10 @@ class Player:
     hits: int = 0        # 钉住关键事实的次数
     best: int = 0        # 单问最高分
     best_q: str = ""     # 得分最高的那一问（排位高光）
+    talk_score: int = 0      # 讨论探索分
+    talk_count: int = 0      # 已被评估的讨论条数（防刷）
+    ask_score: int = 0       # 提问分（不含讨论和效率）
+    last_talk_at: float = 0.0
     online: bool = True
     joined: float = field(default_factory=time.time)
     offline_since: float | None = None
@@ -44,6 +51,8 @@ class Player:
             "asks": self.asks,
             "hits": self.hits,
             "best": self.best,
+            "talk_score": self.talk_score,
+            "ask_score": self.ask_score,
             "avg": avg,
             "online": self.online,
             "watching": self.watching,
@@ -63,6 +72,7 @@ class Room:
         self.budget = 0
         self.confirmed: set[str] = set()
         self.history: list[dict] = []
+        self.talk_log: list[dict] = []
         self.seq = 0
         self.notice = ""
         self.started_at = 0.0
@@ -188,18 +198,24 @@ class Room:
         self.history.clear()
         self.seq = 0
         self.hint_used.clear()
+        self.talk_log.clear()
         for p in self.players.values():
             p.score = 0
             p.asks = 0
             p.hits = 0
             p.best = 0
             p.best_q = ""
+            p.talk_score = 0
+            p.talk_count = 0
+            p.ask_score = 0
+            p.last_talk_at = 0.0
             p.watching = False
         self.budget = puzzle["per_player"] * max(1, len(self.players))
         self.started_at = time.time()
         self.notice = ""
         self.settled = False
         self._push("system", f"本局《{puzzle['title']}》开始 · {puzzle['difficulty']}汤 · 全场 {self.budget} 问")
+        self._push("system", "先在讨论区商量，再派人去问——讨论也算分，但复述别人说过的、把问题丢给主持人都算 0 分。")
         return self.snapshot()
 
     # ---------- 回合 ----------
@@ -303,6 +319,7 @@ class Room:
 
             delta = result["score"] + gained
             p.score += delta
+            p.ask_score += delta
             if result["score"] > p.best:
                 p.best = result["score"]
                 p.best_q = text
@@ -373,7 +390,11 @@ class Room:
             )
 
             if verdict["correct"]:
-                p.score += 10
+                # 效率奖励：剩得越多，说明解得越干净
+                left = max(0, self.budget - self.asks_used)
+                eff = round(left / max(1, self.budget) * EFFICIENCY_MAX)
+                p.score += 10 + eff
+                p.ask_score += 10 + eff
                 self._push(
                     "guess",
                     "命中",
@@ -383,6 +404,7 @@ class Room:
                     correct=True,
                     hit=verdict["hit"],
                     comment=verdict["comment"],
+                    eff=eff,
                 )
                 self._reveal("有人把汤底说破了")
             else:
@@ -400,6 +422,87 @@ class Room:
                 self._advance()
 
             return self.snapshot()
+
+    async def talk(self, pid: str, text: str) -> dict:
+        """讨论区发言：不占轮次、不耗预算，但会被主持人评估。
+
+        海龟汤的乐趣在商量，所以"提出假设/串线索/找矛盾"也该得分。
+        复述别人的、纯情绪、直接把问题抛给主持人的，0 分并给一句提示。
+        """
+        text = (text or "").strip()
+        if not text:
+            return self.snapshot()
+        if self.phase != "playing":
+            raise ValueError("还没开局，没什么可讨论的")
+        if len(text) > 200:
+            text = text[:200]
+
+        async with self._lock:
+            p = self.players.get(pid)
+            if p is None:
+                raise ValueError("你不在这个房间")
+            now = time.time()
+            if now - p.last_talk_at < RATE_LIMIT_TALK:
+                raise ValueError("慢一点，刚说过一句")
+            p.last_talk_at = now
+
+            puzzle = self.puzzle
+            # 原样重复：直接 0 分，不浪费一次模型调用
+            dup = next((t for t in self.talk_log if t["text"].strip() == text), None)
+            if dup:
+                self._push(
+                    "coach",
+                    f"这句 {dup['name']} 刚才说过了。换个方向，或者自己去问一次",
+                    name="主持人",
+                    to=p.name,
+                )
+                return self.snapshot()
+
+            self._push("talk", text, pid=pid, name=p.name)
+            self.talk_log.append({"name": p.name, "text": text, "at": now})
+            self.talk_log = self.talk_log[-20:]
+
+            scoring = p.talk_count < MAX_SCORED_TALK
+            ctx = {
+                "confirmed_facts": sorted(self.confirmed),
+                "recent_talk": self.talk_log[:-1],
+                "recent": self.history[-6:],
+            }
+
+        if not scoring:
+            # 超过限额还让说，只是不再算分，避免有人靠刷讨论堆分
+            return self.snapshot()
+
+        try:
+            r = await host.judge_talk(puzzle, ctx, text, p.name)
+        except Exception:  # noqa: BLE001
+            log.warning("judge_talk failed (room=%s, player=%s)", self.id, p.name)
+            return self.snapshot()
+
+        if self.puzzle is not puzzle or self.phase != "playing":
+            return self.snapshot()
+
+        p.talk_count += 1
+        usage = r.get("_usage") or {}
+        store.log_usage(
+            p.user_id,
+            p.name,
+            self.id,
+            "talk",
+            text,
+            f"{r['score']}分",
+            usage.get("ptok", 0),
+            usage.get("ctok", 0),
+        )
+
+        if r["score"] > 0:
+            p.talk_score += r["score"]
+            p.score += r["score"]
+            self._push("score", f"讨论 +{r['score']}", pid=pid, name=p.name)
+        if r.get("hint"):
+            self._push("coach", r["hint"], name="主持人", to=p.name)
+
+        return self.snapshot()
 
     def hint(self, pid: str) -> dict:
         """花 2 问买一条方向（不给答案，只给层面）。"""
@@ -522,6 +625,10 @@ class Room:
             p.hits = 0
             p.best = 0
             p.best_q = ""
+            p.talk_score = 0
+            p.talk_count = 0
+            p.ask_score = 0
+            p.last_talk_at = 0.0
             p.watching = False
         self._push("system", "回到大厅，重新选一碗汤")
         return self.snapshot()

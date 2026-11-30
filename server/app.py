@@ -781,6 +781,9 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     await broadcast(room, {"type": "thinking", "who": room._name_of(pid), "text": text})
                     await room.ask(pid, text)
                     await broadcast(room)
+                elif kind == "talk":
+                    await room.talk(pid, str(msg.get("text") or ""))
+                    await broadcast(room)
                 elif kind == "guess":
                     text = str(msg.get("text") or "")
                     await broadcast(room, {"type": "thinking", "who": room._name_of(pid), "text": "（正在提交答案）"})

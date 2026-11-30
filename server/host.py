@@ -469,6 +469,102 @@ def _normalize_analysis(data: dict, surface: str, title_hint: str, resp) -> dict
     }
 
 
+TALK_PROMPT = """你是这场海龟汤的主持人。玩家在**讨论区**说了一句话——不是问你的，是给同桌人听的。你要判断这句话有没有推进思考，并给出分数。
+
+## 这一句为什么值得分
+海龟汤的乐趣在商量。有人提出假设、有人把两条线索串起来、有人发现前面说法互相打架——这些和"问出一个好问题"一样值钱。
+
+## 记分
+- **2 分**：提出新假设、把两条已知事实串起来、发现矛盾。
+  注意：讨论区里带问号但**本身就是一个具体假设**的（「那盏灯是不是从别处照过来的」），
+  这是假设，不是提问，要正常给分。
+- **1 分**：方向对但太含糊，落不到具体对象上
+- **0 分**，满足任一条就是 0：
+  * **复述别人已经说过的**（最常见，也最要防）。判这条时**逐条比对"刚刚的讨论"**：
+    文字不同但意思一样也算复述，比如把别人的假设换个说法重说一遍。
+  * 纯情绪：「好难」「我想不出来」「牛」
+  * 和这碗汤无关的闲聊
+  * 空泛问句（「是不是啊」「对吗」「有人知道吗」），或者明确要主持人下判定
+
+## hint 字段（对着这个人说）
+- 复述 → 「这句刚才已经有人说过了，往别的方向想，或者自己去问一次」
+- 抛问题 → 「讨论区不下判断。想确认就去提问，那才计入提问分」
+- 含糊 → 给一个更具体的落点，比如「说清你怀疑的是哪个人，或者哪件东西」
+- 2 分 → 空字符串
+
+**绝对禁止**：说出汤底里的具体事实、人物身份、物件名称、原因。你在管讨论秩序，不是在发答案。
+
+## 输出
+严格 JSON：
+{"score": 2, "hint": ""}
+"""
+
+
+async def judge_talk(puzzle: dict, ctx: dict, text: str, name: str) -> dict:
+    """评估一句讨论发言值多少分。0/1/2 三档，带一句给本人的提示。"""
+
+    def _call() -> dict:
+        client = _get_client()
+
+        facts_lines = []
+        for f in puzzle["facts"]:
+            mark = "✓已确认" if f["id"] in (ctx.get("confirmed_facts") or []) else "　未确认"
+            facts_lines.append(f'  {mark} {f["text"]}')
+
+        talk_lines = [f'  {t.get("name", "?")}：{t.get("text", "")}' for t in (ctx.get("recent_talk") or [])[-8:]]
+        qa_lines = [f'  {h.get("name", "?")}：{h.get("q", "")} → {h.get("a", "")}' for h in (ctx.get("recent") or [])[-4:]]
+
+        user = f"""## 汤面（玩家可见）
+{chr(10).join(puzzle["surface"])}
+
+## 汤底（只有你知道，绝不外泄）
+{puzzle["truth"]}
+
+## 关键事实
+{chr(10).join(facts_lines)}
+
+## 刚刚的讨论
+{chr(10).join(talk_lines) if talk_lines else "  （还没有人讨论）"}
+
+## 刚才的问答
+{chr(10).join(qa_lines) if qa_lines else "  （还没有人提问）"}
+
+## 现在要评的是 {name} 说的这句
+{text}
+
+只输出 JSON。"""
+
+        last_err = None
+        for _ in range(config.MAX_RETRY + 1):
+            try:
+                resp = client.chat.completions.create(
+                    model=config.MODEL,
+                    messages=[
+                        {"role": "system", "content": TALK_PROMPT},
+                        {"role": "user", "content": user},
+                    ],
+                    temperature=0.3,
+                    response_format={"type": "json_object"},
+                    max_tokens=300,
+                )
+                data = _extract_json(resp.choices[0].message.content or "")
+                try:
+                    score = int(data.get("score") or 0)
+                except (TypeError, ValueError):
+                    score = 0
+                return {
+                    "score": max(0, min(2, score)),
+                    "hint": str(data.get("hint") or "").strip()[:120],
+                    "_usage": _usage_of(resp),
+                }
+            except Exception as e:  # noqa: BLE001
+                last_err = e
+                continue
+        raise RuntimeError(f"讨论评估失败：{last_err}")
+
+    return await asyncio.to_thread(_call)
+
+
 BIO_PROMPT = """你是海龟汤（情境猜谜）的解说员。根据这个玩家的战绩和最佳提问，写一小段画像。
 
 ## 要求
