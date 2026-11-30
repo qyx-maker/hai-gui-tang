@@ -167,7 +167,26 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
 
         st_a = await last_state(wa)
         assert len(st_a["players"]) == 3, st_a["players"]
-        print("✓ 玩家侧广播一致（也是 3 个人）")
+        assert st_a["host"] == id_owner and all(p["online"] for p in st_a["players"])
+
+        await wb.close()
+        st = (await recv_until(wo, "state"))["state"]
+        assert [p["online"] for p in st["players"] if p["id"] == id_b] == [False]
+        wb, rejoined_id = await connect(tb)
+        await wb.send(json.dumps({"type": "enter", "room": room, "password": ""}))
+        await recv_until(wb, "entered")
+        st = (await recv_until(wo, "state"))["state"]
+        assert rejoined_id == id_b and [p["online"] for p in st["players"] if p["id"] == id_b] == [True]
+
+        await wb.send(json.dumps({"type": "leave"}))
+        await recv_until(wb, "left")
+        st = (await recv_until(wo, "state"))["state"]
+        assert {p["id"] for p in st["players"]} == {id_a, id_owner}
+        await wb.send(json.dumps({"type": "enter", "room": room, "password": ""}))
+        await recv_until(wb, "entered")
+        st = (await recv_until(wo, "state"))["state"]
+        assert {p["id"] for p in st["players"]} == {id_a, id_b, id_owner}
+        print("✓ 房间成员状态随加入、掉线、重连和主动离开实时更新")
 
         # 非房主发起投票，三人投完后，按 2 比 1 自动开局。
         await wa.send(json.dumps({"type": "vote_soup", "puzzle_id": "jade_rubbing"}))

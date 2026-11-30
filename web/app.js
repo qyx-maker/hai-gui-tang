@@ -335,6 +335,7 @@
     S.ws = ws;
     ws.onopen = () => send(tutorialId ? { type: "tutorial", puzzle_id: tutorialId } : { type: "enter", room: code, password });
     ws.onmessage = (ev) => {
+      if (S.ws !== ws) return;
       let msg;
       try {
         msg = JSON.parse(ev.data);
@@ -375,6 +376,7 @@
         S.room = { ...S.room, code: msg.room, name: msg.name, practice: !!msg.practice };
         S.puzzles = null;
         $("#puzzleList").replaceChildren();
+        $("#roomRoster").hidden = true;
         $("#pzSearch").value = "";
         $("#lobbySeries").value = "";
         $("#roomTag").textContent = " " + msg.name;
@@ -434,6 +436,7 @@
     const stick = nearBottom($("#center"));
     const key = `${s.room}|${s.phase}|${s.card ? s.card.id : ""}`;
     if (key !== S.lastKey) {
+      $("#roomRoster").open = s.phase === "lobby";
       clearTimeout(S.giveUpTimer);
       S.giveUpTimer = null;
       S.lastKey = key;
@@ -449,6 +452,7 @@
     $("#budgetTag").hidden = !s.budget;
     $("#budgetTag").textContent = s.budget ? `${s.asks_used} / ${s.budget} 问` : "";
     renderHeaderBtn();
+    renderRoomRoster(s);
 
     const isLobby = s.phase === "lobby";
     if (!isLobby) clearInterval(voteClock);
@@ -467,6 +471,31 @@
     renderSide(s);
     renderComposer(s);
     if (stick) scrollDown();
+  }
+
+  function renderRoomRoster(s) {
+    const roster = $("#roomRoster");
+    roster.hidden = !!S.room?.practice;
+    if (roster.hidden) return;
+    const online = s.players.filter((p) => p.online);
+    const label = `${online.length} 人在线`;
+    const count = $("#roomOnlineCount");
+    if (count.textContent !== label) count.textContent = label;
+    const players = [...s.players].sort((a, b) =>
+      Number(b.id === s.host) - Number(a.id === s.host) || Number(b.online) - Number(a.online));
+    $("#roomMembers").replaceChildren(...players.map((p) => {
+      const member = el("li", "room-member");
+      member.classList.toggle("offline", !p.online);
+      member.appendChild(el("span", "room-member-name", p.name));
+      const labels = [
+        p.id === s.host && "房主",
+        p.id === S.me?.id && "我",
+        !p.online && "离线",
+        p.online && p.watching && "旁观",
+      ].filter(Boolean);
+      if (labels.length) member.appendChild(el("span", "room-member-label", labels.join(" · ")));
+      return member;
+    }));
   }
 
   async function loadPuzzles() {

@@ -44,3 +44,5 @@ curl -fsS http://127.0.0.1:9818/healthz
 三个容器应显示 `healthy`，健康接口返回 `"ok":true`。本机检查通过后，从自己电脑打开公网 IP 的 `9818`。登录并进房，可一起验证网页和 WebSocket。
 
 更新时在项目目录执行 `git pull --ff-only`，然后重跑启动命令。容器重建会中断进行中的对局，账号、题库和战绩留在 `dbdata` 卷。需要暂停服务时运行 `sudo docker compose stop`，可再次运行启动命令恢复。
+
+只更新应用代码时，可用 `sudo docker compose up -d --build --no-deps --wait app` 重建应用，然后执行 `sudo docker compose exec -T nginx nginx -s reload`，让 Nginx 重新解析应用容器的地址。数据库容器及其数据卷继续运行。
