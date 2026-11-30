@@ -107,6 +107,20 @@
 - `smoke.py` 会写 `usage_log`，所以它必须用临时库（`HAIGUITANG_DB`），别污染真实数据。
 - 不要为了"省事"把记账挪到后台异步队列——现在量级下同步写 SQLite 足够，且不会丢。
 
+### 3.9 数据库（v0.4 起）
+
+- `server/store.py` 用 **SQLAlchemy Core**，一套代码同时支持 SQLite 和 MySQL。
+  连接串来自 `HAIGUITANG_DATABASE_URL`（留空 = `sqlite:///data/app.db`）。
+- **不要把房间的实时状态搬进库**。用户说过"加数据库减轻内存压力"——这个说法是错的，
+  不要顺着实现：实时状态（在线、轮转、历史、预算）必须在进程内，走库只会更慢且需要分布式协调。
+  数据库负责持久化、备份、共享和后台管理。
+- 表定义都在 `store.py`，`initialize()` 自动 `create_all`。**没有迁移工具**，
+  改表结构要自己写 ALTER（或重建库）。
+- 题库以**数据库**为准，`server/puzzles.py` 只是首次的种子数据（表空才导）。
+  不要在业务代码里再直接读 `puzzles.PUZZLES`。
+- 部署：`Dockerfile` + `docker-compose.yml`。**uvicorn 不加 `--workers`**（同上）。
+  `.env` 和 `data/` 在 `.dockerignore` 里，不会进镜像。
+
 ## 4. 代码约定
 
 - Python 3.11+，`from __future__ import annotations`，类型注解。

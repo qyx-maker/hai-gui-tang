@@ -5,6 +5,57 @@
 
 ---
 
+## 2026-11-30 · 第 8 轮：数据库抽象（SQLite / MySQL）、题库入库、容器部署
+
+**动机**
+用户要：数据全部进库（题库还没进）、用 MySQL（本机有镜像）、docker-compose 部署。
+原话里有个判断需要纠正：
+
+> 所以我们现在逻辑就是要加上数据库，减轻程序的内存压力
+
+**换数据库不会减轻内存占用。** 房间的实时状态（谁在线、轮到谁、问答历史、预算）必须留在进程内：
+每问一句都要广播、轮转、判分，走库只会更慢，还得处理多进程一致性。
+数据库解决的是**持久化、备份、多实例共享、后台可管理**——按这个目标做，没做"状态外置"。
+
+**改了什么**
+
+1. `server/store.py` 重写为 **SQLAlchemy Core**，一套代码支持两种库：
+   - `sqlite:///data/app.db`（默认，零依赖）
+   - `mysql+pymysql://...?charset=utf8mb4`（部署）
+   连接串来自 `HAIGUITANG_DATABASE_URL`（环境变量或 `.env`，留空走 SQLite）。
+2. 新增 **puzzles 表**：题库从硬编码变成数据。首次启动 `seed_puzzles()` 把 `puzzles.py`
+   导入（表空才导），之后以库为准，`game.start` 和 `/api/puzzles` 都读库。
+   以后加汤可以不改代码。
+3. `Dockerfile` + `docker-compose.yml`（mysql:8.0 + app）+ `.dockerignore`。
+   `.env` 和 `data/` 被排除在镜像外。
+4. `tools/mysql_test.py`：在真实 MySQL 上跑持久层全流程。
+
+**踩到的坑**
+1. **`audit` 表名和 `audit()` 函数名冲突**：模块级 `audit = Table(...)` 被后面的
+   `def audit(...)` 覆盖，`audit.c.at` 直接报 `TypeError: audit() missing 2 required arguments`。
+   表改名 `audit_log`。
+2. `tools/mysql_test.py` 直接跑找不到 `server` 包（`sys.path[0]` 是 `tools/`），要手动插项目根。
+3. `store` 最初只读 `os.environ`，`.env` 里写的连接串读不到。改成走 `config._get`。
+
+**验证**
+```
+✓ 连接： mysql+pymysql://hgt:***@127.0.0.1:3307/haiguitang?charset=utf8mb4
+✓ 题库导入 6 碗 / 读回正常（JSON 列反序列化为 list）
+✓ 建用户 / 密码校验 / 会话
+✓ 建房 / 口令校验
+✓ 用量汇总正确：{'calls': 2, 'tokens': 2210}
+✓ 状态变更 / 删除账号连带房间
+MySQL 持久层全部通过。
+```
+SQLite 侧 `smoke.py` 14 项、`auth_test.py` 18 项全过；`docker compose up` 起完整环境验证。
+
+**遗留**
+- 题库只做了"入库 + 只读"，管理面板还不能编辑/导入汤（`store.upsert_puzzle` 已就绪，差 UI）。
+- 没有迁移工具（改表结构要手动 ALTER）；表定义在 `store.py` 里，`create_all` 只建不改。
+- 单机 SQLite 与 MySQL 都没做压测；预计瓶颈在模型调用而不是数据库。
+
+---
+
 ## 2026-11-30 · 第 7 轮：管理员开号、用量审计、删除账号（v0.3.1）
 
 **动机**

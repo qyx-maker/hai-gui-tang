@@ -209,6 +209,50 @@ haiguitang/
 
 ---
 
+## 数据库
+
+默认 **SQLite**（零依赖，单文件 `data/app.db`）；部署换成 MySQL 只改一个环境变量：
+
+| 变量 | 说明 |
+|---|---|
+| `HAIGUITANG_DATABASE_URL` | `sqlite:///data/app.db`（默认）或 `mysql+pymysql://user:pass@host:3306/db?charset=utf8mb4` |
+
+**库里存**：账号、房间、会话、审计日志、用量记录、题库。
+**内存里留**：房间的实时状态（谁在线、轮到谁、问答历史）。
+
+> 换数据库**不会**减少内存占用。实时状态必须留在进程内——每问一句都要广播和轮转，
+> 走库只会更慢，还得处理多进程一致性。数据库解决的是持久化、备份、多实例共享和后台管理。
+
+题库首次启动时从 `server/puzzles.py` 导入（表空才导），之后以数据库为准，
+可以直接在库里加汤，不用改代码。
+
+### 本机试 MySQL
+
+```bash
+docker run -d --name hgt-mysql -p 3307:3306 \
+  -e MYSQL_ROOT_PASSWORD=root-test-pass -e MYSQL_DATABASE=haiguitang \
+  -e MYSQL_USER=hgt -e MYSQL_PASSWORD=hgt-test-pass mysql:8.0 \
+  --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+```
+
+```bash
+python3 tools/mysql_test.py          # 在 MySQL 上验证持久层全部功能
+```
+
+### 容器部署（MySQL + 应用）
+
+```bash
+cp .env.example .env    # 填 API key、管理员密码，再加 MYSQL_PASSWORD / MYSQL_ROOT_PASSWORD
+docker compose up -d --build
+```
+
+compose 起 `mysql:8.0` 和应用容器，应用通过 `HAIGUITANG_DATABASE_URL` 连过去，
+数据落在 `dbdata` 卷。**uvicorn 不要加 `--workers`**（原因同上）。
+
+首次启动会自动建表、导入题库、创建管理员；重启不会重复导入，也不会覆盖已有账号。
+
+---
+
 ## 安全
 
 - **密钥**只存在本地 `.env`（权限 600），已在 `.gitignore` 里。不要提交，不要贴进对话。
@@ -261,5 +305,5 @@ v0.1 已完成的能力清单、v0.2 的候选（AI 同桌、难度档、prompt 
 
 ## 接手开发
 
-**如果你（或你的 AI 助手）要改这个项目，先读 [`docs/AI-GUIDE.md`](docs/AI-GUIDE.md)**——那里写了不可动的设计主线和安全红线，以及踩过的坑。
+**如果你（或你的 AI 助手）要改这个项目，先读 [`docs/AGENTS.md`](docs/AGENTS.md)**——那里写了不可动的设计主线和安全红线，以及踩过的坑。
 然后看 [`docs/DEVLOG.md`](docs/DEVLOG.md) 最新一条，了解上一轮为什么那么改。

@@ -15,7 +15,7 @@ from pathlib import Path
 _TMPDB = Path(tempfile.gettempdir()) / f"hgt_smoke_{os.getpid()}.db"
 os.environ["HAIGUITANG_DB"] = str(_TMPDB)
 
-from server import host, puzzles  # noqa: E402
+from server import host, puzzles, store  # noqa: E402
 from server.game import Room  # noqa: E402
 
 
@@ -310,6 +310,8 @@ async def check_llm() -> None:
 
 
 async def main() -> None:
+    store.initialize()
+    store.seed_puzzles(puzzles.PUZZLES)
     check_puzzles()
     check_sanitize()
     await check_game_flow()

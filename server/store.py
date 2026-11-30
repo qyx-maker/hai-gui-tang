@@ -1,9 +1,14 @@
-"""SQLite 持久层：用户、房间、会话、审计。
+"""持久层：SQLAlchemy Core，SQLite（开发/单机）与 MySQL（部署）同一套代码。
 
-设计要点：
-- 密码只存 PBKDF2 哈希 + 随机 salt，不存明文，日志里也不出现。
-- 所有 SQL 参数化。
-- 单连接 + 线程锁：SQLite 在本项目的写入量下完全够，WAL 模式避免读写互斥。
+连接串来自 `HAIGUITANG_DATABASE_URL`：
+    sqlite:///data/app.db                                  ← 默认，零依赖
+    mysql+pymysql://user:pass@host:3306/db?charset=utf8mb4 ← 生产
+
+设计说明：
+- 账号、房间、会话、审计、用量、题库都在库里。
+- **房间的实时状态仍然在内存**（谁在线、轮到谁、问答历史）。换数据库不会减轻内存压力，
+  也不应该把实时状态放进库——每问一句都要广播和轮转，走库只会更慢，还得处理多进程一致性。
+- 所有表由 SQLAlchemy 定义，`initialize()` 时自动建表（首次启动即用）。
 """
 from __future__ import annotations
 
@@ -11,96 +16,158 @@ import hashlib
 import hmac
 import os
 import secrets
-import sqlite3
-import threading
 import time
 from pathlib import Path
 
-DB_PATH = Path(
-    os.environ.get("HAIGUITANG_DB")
-    or (Path(__file__).resolve().parent.parent / "data" / "app.db")
+from sqlalchemy import (
+    JSON,
+    Column,
+    Float,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    Text,
+    create_engine,
+    delete,
+    func,
+    insert,
+    select,
+    update,
 )
+from sqlalchemy.engine import Engine
+
+ROOT = Path(__file__).resolve().parent.parent
 
 PBKDF2_ROUNDS = 200_000
-SESSION_TTL = 7 * 86400  # 7 天
-
-_conn: sqlite3.Connection | None = None
-_lock = threading.Lock()
+SESSION_TTL = 7 * 86400
 
 
-def conn() -> sqlite3.Connection:
-    global _conn
-    if _conn is None:
-        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-        _conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-        _conn.row_factory = sqlite3.Row
-        _conn.execute("PRAGMA journal_mode=WAL")
-        _conn.execute("PRAGMA foreign_keys=ON")
-        _init(_conn)
-    return _conn
+def _default_url() -> str:
+    p = Path(os.environ.get("HAIGUITANG_DB") or (ROOT / "data" / "app.db"))
+    p.parent.mkdir(parents=True, exist_ok=True)
+    return f"sqlite:///{p}"
 
 
-def _init(c: sqlite3.Connection) -> None:
-    with _lock, c:
-        c.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS users (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                username    TEXT UNIQUE NOT NULL,
-                pass_hash   TEXT NOT NULL,
-                pass_salt   TEXT NOT NULL,
-                role        TEXT NOT NULL DEFAULT 'player',
-                status      TEXT NOT NULL DEFAULT 'pending',
-                created_at  REAL NOT NULL,
-                last_login  REAL
-            );
+from . import config  # noqa: E402  只为读 .env 里的连接串
 
-            CREATE TABLE IF NOT EXISTS rooms (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                code        TEXT UNIQUE NOT NULL,
-                name        TEXT NOT NULL,
-                host_id     INTEGER NOT NULL,
-                pass_hash   TEXT,
-                pass_salt   TEXT,
-                status      TEXT NOT NULL DEFAULT 'pending',
-                created_at  REAL NOT NULL,
-                FOREIGN KEY(host_id) REFERENCES users(id)
-            );
+DATABASE_URL = config.DATABASE_URL or _default_url()
 
-            CREATE TABLE IF NOT EXISTS sessions (
-                token       TEXT PRIMARY KEY,
-                user_id     INTEGER NOT NULL,
-                created_at  REAL NOT NULL,
-                expires_at  REAL NOT NULL,
-                FOREIGN KEY(user_id) REFERENCES users(id)
-            );
+metadata = MetaData()
 
-            CREATE TABLE IF NOT EXISTS audit (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                at          REAL NOT NULL,
-                actor_id    INTEGER,
-                action      TEXT NOT NULL,
-                detail      TEXT
-            );
+users = Table(
+    "users", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("username", String(40), unique=True, nullable=False),
+    Column("pass_hash", String(128), nullable=False),
+    Column("pass_salt", String(64), nullable=False),
+    Column("role", String(16), nullable=False, default="player"),
+    Column("status", String(16), nullable=False, default="pending"),
+    Column("created_at", Float, nullable=False),
+    Column("last_login", Float),
+)
 
-            CREATE TABLE IF NOT EXISTS usage_log (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                at          REAL NOT NULL,
-                user_id     INTEGER NOT NULL,
-                username    TEXT,
-                room        TEXT,
-                kind        TEXT,
-                question    TEXT,
-                answer      TEXT,
-                ptok        INTEGER NOT NULL DEFAULT 0,
-                ctok        INTEGER NOT NULL DEFAULT 0,
-                total       INTEGER NOT NULL DEFAULT 0
-            );
+rooms = Table(
+    "rooms", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("code", String(16), unique=True, nullable=False),
+    Column("name", String(40), nullable=False),
+    Column("host_id", Integer, nullable=False),
+    Column("pass_hash", String(128)),
+    Column("pass_salt", String(64)),
+    Column("status", String(16), nullable=False, default="pending"),
+    Column("created_at", Float, nullable=False),
+)
 
-            CREATE INDEX IF NOT EXISTS idx_usage_user ON usage_log(user_id);
-            CREATE INDEX IF NOT EXISTS idx_usage_at ON usage_log(at);
-            """
-        )
+sessions = Table(
+    "sessions", metadata,
+    Column("token", String(64), primary_key=True),
+    Column("user_id", Integer, nullable=False),
+    Column("created_at", Float, nullable=False),
+    Column("expires_at", Float, nullable=False),
+)
+
+audit_log = Table(
+    "audit", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("at", Float, nullable=False),
+    Column("actor_id", Integer),
+    Column("action", String(40), nullable=False),
+    Column("detail", String(255)),
+)
+
+usage_log = Table(
+    "usage_log", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("at", Float, nullable=False),
+    Column("user_id", Integer, nullable=False, index=True),
+    Column("username", String(40)),
+    Column("room", String(16)),
+    Column("kind", String(16)),
+    Column("question", String(400)),
+    Column("answer", String(40)),
+    Column("ptok", Integer, nullable=False, default=0),
+    Column("ctok", Integer, nullable=False, default=0),
+    Column("total", Integer, nullable=False, default=0),
+)
+
+puzzles = Table(
+    "puzzles", metadata,
+    Column("id", String(40), primary_key=True),
+    Column("title", String(60), nullable=False),
+    Column("type", String(40)),
+    Column("flavor", String(60)),
+    Column("difficulty", String(16)),
+    Column("per_player", Integer, nullable=False, default=5),
+    Column("surface", JSON, nullable=False),
+    Column("truth", Text, nullable=False),
+    Column("core", Text, nullable=False),
+    Column("facts", JSON, nullable=False),
+    Column("forbidden", JSON),
+    Column("openers", JSON),
+    Column("status", String(16), nullable=False, default="active"),
+    Column("created_at", Float, nullable=False),
+)
+
+_engine: Engine | None = None
+
+
+def engine() -> Engine:
+    global _engine
+    if _engine is not None:
+        return _engine
+    kw: dict = {"pool_pre_ping": True, "future": True}
+    if DATABASE_URL.startswith("sqlite"):
+        kw["connect_args"] = {"check_same_thread": False}
+    else:
+        kw["pool_recycle"] = 1800
+        kw["pool_size"] = 5
+    _engine = create_engine(DATABASE_URL, **kw)
+    if DATABASE_URL.startswith("sqlite"):
+        with _engine.connect() as c:
+            c.exec_driver_sql("PRAGMA journal_mode=WAL")
+    metadata.create_all(_engine)
+    return _engine
+
+
+def initialize() -> str:
+    """建表，返回使用的连接串摘要（不含密码）。"""
+    engine()
+    if DATABASE_URL.startswith("sqlite"):
+        return DATABASE_URL
+    # mysql+pymysql://user:***@host:3306/db
+    head, _, tail = DATABASE_URL.partition("://")
+    cred, _, host = tail.partition("@")
+    user, _, _ = cred.partition(":")
+    return f"{head}://{user}:***@{host}"
+
+
+def _row(r) -> dict | None:
+    return dict(r._mapping) if r is not None else None
+
+
+def _rows(rs) -> list[dict]:
+    return [dict(r._mapping) for r in rs]
 
 
 # ---------------- 密码 ----------------
@@ -121,60 +188,68 @@ def verify(password: str, hash_hex: str, salt_hex: str) -> bool:
 # ---------------- 用户 ----------------
 
 def create_user(username: str, password: str, role: str = "player", status: str = "pending") -> int:
-    username = username.strip()
+    username = (username or "").strip()
     if not (3 <= len(username) <= 20):
         raise ValueError("用户名 3–20 个字符")
-    if len(password) < 8:
+    if len(password or "") < 8:
         raise ValueError("密码至少 8 位")
     h, s = _hash(password)
-    c = conn()
-    with _lock, c:
-        try:
-            cur = c.execute(
-                "INSERT INTO users (username, pass_hash, pass_salt, role, status, created_at)"
-                " VALUES (?,?,?,?,?,?)",
-                (username, h, s, role, status, time.time()),
+    eng = engine()
+    with eng.begin() as c:
+        exists = c.scalar(select(func.count()).select_from(users).where(users.c.username == username))
+        if exists:
+            raise ValueError("这个用户名已经被用了")
+        res = c.execute(
+            insert(users).values(
+                username=username,
+                pass_hash=h,
+                pass_salt=s,
+                role=role,
+                status=status,
+                created_at=time.time(),
             )
-        except sqlite3.IntegrityError:
-            raise ValueError("这个用户名已经被用了") from None
-        c.execute(
-            "INSERT INTO audit (at, actor_id, action, detail) VALUES (?,?,?,?)",
-            (time.time(), cur.lastrowid, "register", f"{username}/{role}/{status}"),
         )
-        return int(cur.lastrowid)
+        uid = int(res.inserted_primary_key[0])
+        c.execute(
+            insert(audit_log).values(at=time.time(), actor_id=uid, action="register", detail=f"{username}/{role}/{status}")
+        )
+        return uid
 
 
-def get_user_by_name(username: str) -> sqlite3.Row | None:
-    return conn().execute("SELECT * FROM users WHERE username = ?", (username.strip(),)).fetchone()
+def get_user(user_id: int) -> dict | None:
+    with engine().connect() as c:
+        return _row(c.execute(select(users).where(users.c.id == user_id)).first())
 
 
-def get_user(user_id: int) -> sqlite3.Row | None:
-    return conn().execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+def get_user_by_name(username: str) -> dict | None:
+    with engine().connect() as c:
+        return _row(c.execute(select(users).where(users.c.username == (username or "").strip())).first())
 
 
 def set_user_status(user_id: int, status: str, actor_id: int | None = None) -> None:
-    c = conn()
-    with _lock, c:
-        c.execute("UPDATE users SET status = ? WHERE id = ?", (status, user_id))
+    with engine().begin() as c:
+        c.execute(update(users).where(users.c.id == user_id).values(status=status))
         c.execute(
-            "INSERT INTO audit (at, actor_id, action, detail) VALUES (?,?,?,?)",
-            (time.time(), actor_id, f"user_{status}", str(user_id)),
+            insert(audit_log).values(at=time.time(), actor_id=actor_id, action=f"user_{status}", detail=str(user_id))
         )
 
 
-def list_users(status: str | None = None) -> list[sqlite3.Row]:
-    c = conn()
+def list_users(status: str | None = None) -> list[dict]:
+    stmt = select(users).order_by(users.c.created_at.desc())
     if status:
-        return c.execute(
-            "SELECT * FROM users WHERE status = ? ORDER BY created_at DESC", (status,)
-        ).fetchall()
-    return c.execute("SELECT * FROM users ORDER BY created_at DESC").fetchall()
+        stmt = stmt.where(users.c.status == status)
+    with engine().connect() as c:
+        return _rows(c.execute(stmt).all())
 
 
 def touch_login(user_id: int) -> None:
-    c = conn()
-    with _lock, c:
-        c.execute("UPDATE users SET last_login = ? WHERE id = ?", (time.time(), user_id))
+    with engine().begin() as c:
+        c.execute(update(users).where(users.c.id == user_id).values(last_login=time.time()))
+
+
+def user_count() -> int:
+    with engine().connect() as c:
+        return int(c.scalar(select(func.count()).select_from(users)) or 0)
 
 
 # ---------------- 会话 ----------------
@@ -182,23 +257,22 @@ def touch_login(user_id: int) -> None:
 def create_session(user_id: int) -> str:
     token = secrets.token_urlsafe(32)
     now = time.time()
-    c = conn()
-    with _lock, c:
+    with engine().begin() as c:
         c.execute(
-            "INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?,?,?,?)",
-            (token, user_id, now, now + SESSION_TTL),
+            insert(sessions).values(token=token, user_id=user_id, created_at=now, expires_at=now + SESSION_TTL)
         )
     return token
 
 
-def session_user(token: str) -> sqlite3.Row | None:
+def session_user(token: str) -> dict | None:
     if not token:
         return None
-    row = conn().execute(
-        "SELECT u.id, u.username, u.role, u.status, u.created_at, s.expires_at"
-        " FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?",
-        (token,),
-    ).fetchone()
+    j = sessions.join(users, sessions.c.user_id == users.c.id)
+    stmt = select(
+        users.c.id, users.c.username, users.c.role, users.c.status, sessions.c.expires_at
+    ).select_from(j).where(sessions.c.token == token)
+    with engine().connect() as c:
+        row = _row(c.execute(stmt).first())
     if not row:
         return None
     if row["expires_at"] < time.time():
@@ -208,87 +282,95 @@ def session_user(token: str) -> sqlite3.Row | None:
 
 
 def drop_session(token: str) -> None:
-    c = conn()
-    with _lock, c:
-        c.execute("DELETE FROM sessions WHERE token = ?", (token,))
+    with engine().begin() as c:
+        c.execute(delete(sessions).where(sessions.c.token == token))
 
 
 def drop_sessions_for_user(user_id: int) -> None:
-    c = conn()
-    with _lock, c:
-        c.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+    with engine().begin() as c:
+        c.execute(delete(sessions).where(sessions.c.user_id == user_id))
 
 
 # ---------------- 房间 ----------------
 
 def _gen_code() -> str:
-    # 去掉容易看错的字符
     alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
     return "".join(secrets.choice(alphabet) for _ in range(6))
 
 
 def create_room(name: str, host_id: int, password: str | None = None, status: str = "pending") -> dict:
-    name = name.strip()[:20] or "未命名房间"
+    name = (name or "").strip()[:20] or "未命名房间"
     if password and len(password) < 4:
         raise ValueError("房间口令至少 4 位")
     ph = ps = None
     if password:
         ph, ps = _hash(password)
-    c = conn()
+    eng = engine()
     for _ in range(5):
         code = _gen_code()
-        with _lock, c:
-            try:
-                cur = c.execute(
-                    "INSERT INTO rooms (code, name, host_id, pass_hash, pass_salt, status, created_at)"
-                    " VALUES (?,?,?,?,?,?,?)",
-                    (code, name, host_id, ph, ps, status, time.time()),
+        try:
+            with eng.begin() as c:
+                dup = c.scalar(select(func.count()).select_from(rooms).where(rooms.c.code == code))
+                if dup:
+                    continue
+                c.execute(
+                    insert(rooms).values(
+                        code=code, name=name, host_id=host_id, pass_hash=ph, pass_salt=ps,
+                        status=status, created_at=time.time(),
+                    )
                 )
-            except sqlite3.IntegrityError:
-                continue
-            c.execute(
-                "INSERT INTO audit (at, actor_id, action, detail) VALUES (?,?,?,?)",
-                (time.time(), host_id, "room_create", f"{code}/{name}/{status}"),
-            )
+                c.execute(
+                    insert(audit_log).values(
+                        at=time.time(), actor_id=host_id, action="room_create", detail=f"{code}/{name}/{status}"
+                    )
+                )
             return {"code": code, "name": name, "status": status}
+        except Exception:  # noqa: BLE001  唯一键冲突时重试
+            continue
     raise RuntimeError("生成房间码失败，请重试")
 
 
-def get_room(code: str) -> sqlite3.Row | None:
-    return conn().execute(
-        "SELECT r.*, u.username AS host_name FROM rooms r JOIN users u ON u.id = r.host_id"
-        " WHERE r.code = ?",
-        (code,),
-    ).fetchone()
+_ROOM_SELECT = select(
+    rooms.c.id,
+    rooms.c.code,
+    rooms.c.name,
+    rooms.c.host_id,
+    rooms.c.pass_hash,
+    rooms.c.pass_salt,
+    rooms.c.status,
+    rooms.c.created_at,
+    users.c.username.label("host_name"),
+).select_from(rooms.join(users, rooms.c.host_id == users.c.id))
 
 
-def list_rooms(status: str | None = None) -> list[sqlite3.Row]:
-    c = conn()
-    sql = (
-        "SELECT r.*, u.username AS host_name FROM rooms r JOIN users u ON u.id = r.host_id"
-    )
+def get_room(code: str) -> dict | None:
+    with engine().connect() as c:
+        return _row(c.execute(_ROOM_SELECT.where(rooms.c.code == code)).first())
+
+
+def list_rooms(status: str | None = None) -> list[dict]:
+    stmt = _ROOM_SELECT.order_by(rooms.c.created_at.desc())
     if status:
-        return c.execute(sql + " WHERE r.status = ? ORDER BY r.created_at DESC", (status,)).fetchall()
-    return c.execute(sql + " ORDER BY r.created_at DESC").fetchall()
+        stmt = stmt.where(rooms.c.status == status)
+    with engine().connect() as c:
+        return _rows(c.execute(stmt).all())
 
 
 def set_room_status(code: str, status: str, actor_id: int | None = None) -> None:
-    c = conn()
-    with _lock, c:
-        c.execute("UPDATE rooms SET status = ? WHERE code = ?", (status, code))
+    with engine().begin() as c:
+        c.execute(update(rooms).where(rooms.c.code == code).values(status=status))
         c.execute(
-            "INSERT INTO audit (at, actor_id, action, detail) VALUES (?,?,?,?)",
-            (time.time(), actor_id, f"room_{status}", code),
+            insert(audit_log).values(at=time.time(), actor_id=actor_id, action=f"room_{status}", detail=code)
         )
 
 
-def check_room_password(row: sqlite3.Row, password: str) -> bool:
-    if not row["pass_hash"]:
+def check_room_password(row: dict, password: str) -> bool:
+    if not row.get("pass_hash"):
         return True
     return bool(password) and verify(password, row["pass_hash"], row["pass_salt"])
 
 
-# ---------------- 用量记录 ----------------
+# ---------------- 用量 ----------------
 
 def log_usage(
     user_id: int,
@@ -300,34 +382,32 @@ def log_usage(
     ptok: int,
     ctok: int,
 ) -> None:
-    """每次模型调用记一条：谁、在哪、问了什么、花了多少 token。"""
-    c = conn()
-    with _lock, c:
+    with engine().begin() as c:
         c.execute(
-            "INSERT INTO usage_log (at, user_id, username, room, kind, question, answer, ptok, ctok, total)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (
-                time.time(),
-                user_id,
-                username[:20],
-                room,
-                kind,
-                (question or "")[:300],
-                (answer or "")[:40],
-                int(ptok or 0),
-                int(ctok or 0),
-                int(ptok or 0) + int(ctok or 0),
-            ),
+            insert(usage_log).values(
+                at=time.time(),
+                user_id=user_id,
+                username=(username or "")[:40],
+                room=(room or "")[:16],
+                kind=(kind or "")[:16],
+                question=(question or "")[:400],
+                answer=(answer or "")[:40],
+                ptok=int(ptok or 0),
+                ctok=int(ctok or 0),
+                total=int(ptok or 0) + int(ctok or 0),
+            )
         )
 
 
 def usage_summary() -> dict[int, dict]:
-    """按用户聚合：调用次数、总 token、最近一次。"""
-    rows = conn().execute(
-        "SELECT user_id, MAX(username) AS username, COUNT(*) AS calls,"
-        " SUM(total) AS tokens, MAX(at) AS last_at"
-        " FROM usage_log GROUP BY user_id"
-    ).fetchall()
+    stmt = select(
+        usage_log.c.user_id,
+        func.count().label("calls"),
+        func.sum(usage_log.c.total).label("tokens"),
+        func.max(usage_log.c.at).label("last_at"),
+    ).group_by(usage_log.c.user_id)
+    with engine().connect() as c:
+        rows = _rows(c.execute(stmt).all())
     return {
         int(r["user_id"]): {
             "calls": int(r["calls"]),
@@ -338,54 +418,116 @@ def usage_summary() -> dict[int, dict]:
     }
 
 
-def recent_usage(user_id: int, limit: int = 10) -> list[sqlite3.Row]:
-    return conn().execute(
-        "SELECT * FROM usage_log WHERE user_id = ? ORDER BY id DESC LIMIT ?",
-        (user_id, limit),
-    ).fetchall()
+def recent_usage(user_id: int, limit: int = 10) -> list[dict]:
+    stmt = select(usage_log).where(usage_log.c.user_id == user_id).order_by(usage_log.c.id.desc()).limit(limit)
+    with engine().connect() as c:
+        return _rows(c.execute(stmt).all())
 
 
 def delete_user(user_id: int) -> None:
-    """删账号：先清掉他名下的房间，再删会话和账号。用量记录保留（审计用）。"""
-    c = conn()
-    with _lock, c:
-        c.execute("DELETE FROM rooms WHERE host_id = ?", (user_id,))
-        c.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
-        c.execute("DELETE FROM users WHERE id = ?", (user_id,))
+    """删账号：先清他名下的房间，再删会话和账号。用量记录保留（审计用）。"""
+    with engine().begin() as c:
+        c.execute(delete(rooms).where(rooms.c.host_id == user_id))
+        c.execute(delete(sessions).where(sessions.c.user_id == user_id))
+        c.execute(delete(users).where(users.c.id == user_id))
 
 
 # ---------------- 审计 ----------------
 
 def audit(actor_id: int | None, action: str, detail: str = "") -> None:
-    c = conn()
-    with _lock, c:
+    with engine().begin() as c:
         c.execute(
-            "INSERT INTO audit (at, actor_id, action, detail) VALUES (?,?,?,?)",
-            (time.time(), actor_id, action, detail),
+            insert(audit_log).values(at=time.time(), actor_id=actor_id, action=action, detail=(detail or "")[:255])
         )
 
 
-def recent_audit(limit: int = 50) -> list[sqlite3.Row]:
-    return conn().execute(
-        "SELECT a.*, u.username FROM audit a LEFT JOIN users u ON u.id = a.actor_id"
-        " ORDER BY a.id DESC LIMIT ?",
-        (limit,),
-    ).fetchall()
+def recent_audit(limit: int = 50) -> list[dict]:
+    j = audit_log.outerjoin(users, audit_log.c.actor_id == users.c.id)
+    stmt = select(
+        audit_log.c.at, audit_log.c.action, audit_log.c.detail, users.c.username
+    ).select_from(j).order_by(audit_log.c.id.desc()).limit(limit)
+    with engine().connect() as c:
+        return _rows(c.execute(stmt).all())
+
+
+# ---------------- 题库 ----------------
+
+def seed_puzzles(items: list[dict]) -> int:
+    """表空时把内置题库导进去。已经有数据就什么都不做。"""
+    eng = engine()
+    with eng.begin() as c:
+        n = c.scalar(select(func.count()).select_from(puzzles))
+        if n:
+            return 0
+        for p in items:
+            c.execute(
+                insert(puzzles).values(
+                    id=p["id"],
+                    title=p["title"],
+                    type=p.get("type"),
+                    flavor=p.get("flavor"),
+                    difficulty=p.get("difficulty"),
+                    per_player=int(p.get("per_player") or 5),
+                    surface=p["surface"],
+                    truth=p["truth"],
+                    core=p["core"],
+                    facts=p["facts"],
+                    forbidden=p.get("forbidden") or [],
+                    openers=p.get("openers") or [],
+                    status="active",
+                    created_at=time.time(),
+                )
+            )
+    return len(items)
+
+
+def list_puzzles(include_hidden: bool = False) -> list[dict]:
+    stmt = select(puzzles)
+    if not include_hidden:
+        stmt = stmt.where(puzzles.c.status == "active")
+    with engine().connect() as c:
+        return _rows(c.execute(stmt.order_by(puzzles.c.created_at)).all())
+
+
+def get_puzzle(puzzle_id: str) -> dict | None:
+    with engine().connect() as c:
+        return _row(c.execute(select(puzzles).where(puzzles.c.id == puzzle_id)).first())
+
+
+def upsert_puzzle(p: dict) -> None:
+    """管理面板导入/更新一碗汤。"""
+    values = {
+        "id": p["id"],
+        "title": p["title"],
+        "type": p.get("type"),
+        "flavor": p.get("flavor"),
+        "difficulty": p.get("difficulty"),
+        "per_player": int(p.get("per_player") or 5),
+        "surface": p["surface"],
+        "truth": p["truth"],
+        "core": p["core"],
+        "facts": p["facts"],
+        "forbidden": p.get("forbidden") or [],
+        "openers": p.get("openers") or [],
+        "status": p.get("status", "active"),
+        "created_at": time.time(),
+    }
+    eng = engine()
+    with eng.begin() as c:
+        exists = c.scalar(select(func.count()).select_from(puzzles).where(puzzles.c.id == p["id"]))
+        if exists:
+            values.pop("created_at")
+            c.execute(update(puzzles).where(puzzles.c.id == p["id"]).values(**values))
+        else:
+            c.execute(insert(puzzles).values(**values))
 
 
 # ---------------- 初始化 ----------------
 
 def ensure_admin(username: str, password: str) -> bool:
-    """按 .env 配置确保管理员存在。返回是否新建。"""
     if not username or not password:
         return False
-    existing = get_user_by_name(username)
-    if existing:
+    if get_user_by_name(username):
         return False
     create_user(username, password, role="admin", status="active")
     return True
-
-
-def user_count() -> int:
-    row = conn().execute("SELECT COUNT(*) AS n FROM users").fetchone()
-    return int(row["n"])

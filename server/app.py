@@ -33,7 +33,12 @@ USER_ROOM: dict[int, str] = {}
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    store.conn()
+    from . import puzzles as puzzle_seed
+
+    dsn = store.initialize()
+    log.warning("数据库：%s", dsn)
+    if store.seed_puzzles(puzzle_seed.PUZZLES):
+        log.warning("已导入内置题库到数据库")
     if config.ADMIN_USER and config.ADMIN_PASSWORD:
         if store.ensure_admin(config.ADMIN_USER, config.ADMIN_PASSWORD):
             log.warning("已创建初始管理员：%s", config.ADMIN_USER)
@@ -105,7 +110,7 @@ async def api_status():
 @app.get("/api/puzzles")
 async def api_puzzles(req: Request):
     cur_user(req)
-    return {"puzzles": [puzzles.public_card(p) for p in puzzles.PUZZLES]}
+    return {"puzzles": [puzzles.public_card(p) for p in store.list_puzzles()]}
 
 
 # ---------------- 账号 ----------------

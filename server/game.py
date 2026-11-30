@@ -175,7 +175,7 @@ class Room:
     def start(self, pid: str, puzzle_id: str) -> dict:
         if not self.is_host(pid):
             raise ValueError("只有房主可以选汤")
-        puzzle = puzzles.get_puzzle(puzzle_id)
+        puzzle = store.get_puzzle(puzzle_id)
         if not puzzle:
             raise ValueError("没有这碗汤")
         self.puzzle = puzzle

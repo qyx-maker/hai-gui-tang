@@ -1,0 +1,48 @@
+# 一条命令起全套：docker compose up -d --build
+#
+# 密钥从同目录的 .env 读取（compose 自动加载），需要至少这些：
+#   HAIGUITANG_API_KEY=...
+#   HAIGUITANG_ADMIN_PASSWORD=...
+#   MYSQL_PASSWORD=...          ← 生产环境务必改掉默认值
+#   MYSQL_ROOT_PASSWORD=...
+#
+# 不用改任何代码，应用通过 HAIGUITANG_DATABASE_URL 连上 MySQL。
+
+services:
+  db:
+    image: mysql:8.0
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    environment:
+      MYSQL_DATABASE: haiguitang
+      MYSQL_USER: hgt
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-hgt-change-me}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root-change-me}
+    volumes:
+      - dbdata:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    restart: unless-stopped
+
+  app:
+    build: .
+    environment:
+      HAIGUITANG_DATABASE_URL: mysql+pymysql://hgt:${MYSQL_PASSWORD:-hgt-change-me}@db:3306/haiguitang?charset=utf8mb4
+      HAIGUITANG_API_KEY: ${HAIGUITANG_API_KEY}
+      HAIGUITANG_BASE_URL: ${HAIGUITANG_BASE_URL:-https://api.deepseek.com}
+      HAIGUITANG_MODEL: ${HAIGUITANG_MODEL:-deepseek-chat}
+      HAIGUITANG_ADMIN_USER: ${HAIGUITANG_ADMIN_USER:-admin}
+      HAIGUITANG_ADMIN_PASSWORD: ${HAIGUITANG_ADMIN_PASSWORD}
+      HAIGUITANG_ALLOW_REGISTER: ${HAIGUITANG_ALLOW_REGISTER:-0}
+    ports:
+      - "${PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  dbdata:
