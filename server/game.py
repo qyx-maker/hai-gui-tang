@@ -25,6 +25,7 @@ class Player:
     asks: int = 0
     hits: int = 0        # 钉住关键事实的次数
     best: int = 0        # 单问最高分
+    best_q: str = ""     # 得分最高的那一问（排位高光）
     online: bool = True
     joined: float = field(default_factory=time.time)
     offline_since: float | None = None
@@ -68,6 +69,7 @@ class Room:
         self.hint_used: list[int] = []
         self._lock = asyncio.Lock()
         self.touched = time.time()
+        self.settled = False
 
     # ---------- 房间管理 ----------
 
@@ -187,10 +189,16 @@ class Room:
         self.seq = 0
         self.hint_used.clear()
         for p in self.players.values():
+            p.score = 0
+            p.asks = 0
+            p.hits = 0
+            p.best = 0
+            p.best_q = ""
             p.watching = False
         self.budget = puzzle["per_player"] * max(1, len(self.players))
         self.started_at = time.time()
         self.notice = ""
+        self.settled = False
         self._push("system", f"本局《{puzzle['title']}》开始 · {puzzle['difficulty']}汤 · 全场 {self.budget} 问")
         return self.snapshot()
 
@@ -295,7 +303,9 @@ class Room:
 
             delta = result["score"] + gained
             p.score += delta
-            p.best = max(p.best, result["score"])
+            if result["score"] > p.best:
+                p.best = result["score"]
+                p.best_q = text
 
             item = self._push(
                 "answer",
@@ -444,7 +454,29 @@ class Room:
         self._push("system", f"{p.name} 回到本局")
         return self.snapshot()
 
+    def _settle(self) -> None:
+        """本局结束结算一次：场次、总分、最佳单局、高光提问。
+
+        只在真正结束（揭底 / 回大厅）时记一次，重复调用无效。
+        中途走的玩家（asks=0 且 score=0）不记账，免得把场均拉低。
+        """
+        if self.settled or not self.puzzle:
+            return
+        self.settled = True
+        for p in self.players.values():
+            if p.asks <= 0 and p.score <= 0:
+                continue
+            try:
+                store.record_round(
+                    p.user_id,
+                    p.score,
+                    p.best_q if p.best >= 2 else "",
+                )
+            except Exception:  # noqa: BLE001
+                log.exception("record_round failed user=%s room=%s", p.user_id, self.id)
+
     def _reveal(self, reason: str) -> None:
+        self._settle()
         self.phase = "revealed"
         self.notice = reason
 
@@ -462,6 +494,7 @@ class Room:
             raise ValueError("只有房主可以结束本局")
         if self.phase == "lobby":
             return self.snapshot()
+        self._settle()
         self.phase = "lobby"
         self.puzzle = None
         self.confirmed.clear()
@@ -477,6 +510,7 @@ class Room:
             p.asks = 0
             p.hits = 0
             p.best = 0
+            p.best_q = ""
             p.watching = False
         self._push("system", "回到大厅，重新选一碗汤")
         return self.snapshot()

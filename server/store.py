@@ -67,6 +67,14 @@ users = Table(
     Column("status", String(16), nullable=False, default="pending"),
     Column("created_at", Float, nullable=False),
     Column("last_login", Float),
+    # 排位：场均分 = total_score / rounds_played
+    Column("rounds_played", Integer, default=0),
+    Column("total_score", Integer, default=0),
+    Column("best_round", Integer, default=0),
+    Column("highlights", JSON),  # 每局最佳提问，最新在前，最多 12 条
+    Column("bio", Text),         # 模型生成的玩家画像
+    Column("bio_at", Float),
+    Column("bio_rounds", Integer, default=0),  # 生成画像时的场次，用来限频
 )
 
 rooms = Table(
@@ -172,18 +180,40 @@ def _migrate(eng) -> None:
     from sqlalchemy import inspect
 
     try:
-        cols = {c["name"] for c in inspect(eng).get_columns("puzzles")}
-    except Exception:  # noqa: BLE001  表还不存在
+        insp = inspect(eng)
+    except Exception:  # noqa: BLE001
         return
-    stmts = []
-    if "owner_id" not in cols:
-        stmts.append("ALTER TABLE puzzles ADD COLUMN owner_id INTEGER")
-    if "source" not in cols:
-        stmts.append("ALTER TABLE puzzles ADD COLUMN source VARCHAR(16) DEFAULT 'builtin'")
-    if stmts:
-        with eng.begin() as c:
-            for s in stmts:
-                c.exec_driver_sql(s)
+
+    def _add(table: str, cols: list[tuple[str, str]]) -> None:
+        try:
+            have = {c["name"] for c in insp.get_columns(table)}
+        except Exception:  # noqa: BLE001  表还不存在
+            return
+        stmts = [f"ALTER TABLE {table} ADD COLUMN {name} {typ}" for name, typ in cols if name not in have]
+        if stmts:
+            with eng.begin() as c:
+                for s in stmts:
+                    c.exec_driver_sql(s)
+
+    _add(
+        "puzzles",
+        [
+            ("owner_id", "INTEGER"),
+            ("source", "VARCHAR(16) DEFAULT 'builtin'"),
+        ],
+    )
+    _add(
+        "users",
+        [
+            ("rounds_played", "INTEGER DEFAULT 0"),
+            ("total_score", "INTEGER DEFAULT 0"),
+            ("best_round", "INTEGER DEFAULT 0"),
+            ("highlights", "JSON"),
+            ("bio", "TEXT"),
+            ("bio_at", "FLOAT"),
+            ("bio_rounds", "INTEGER DEFAULT 0"),
+        ],
+    )
 
 
 def _row(r) -> dict | None:
@@ -264,6 +294,67 @@ def list_users(status: str | None = None) -> list[dict]:
         stmt = stmt.where(users.c.status == status)
     with engine().connect() as c:
         return _rows(c.execute(stmt).all())
+
+
+def record_round(user_id: int, score: int, best_q: str = "") -> None:
+    """一局结束给玩家记账：场次、总分、最佳单局、最佳提问。"""
+    with engine().begin() as c:
+        row = c.execute(
+            select(
+                users.c.rounds_played,
+                users.c.total_score,
+                users.c.best_round,
+                users.c.highlights,
+            ).where(users.c.id == user_id)
+        ).first()
+        if row is None:
+            return
+        rounds = int(row[0] or 0) + 1
+        total = int(row[1] or 0) + int(score or 0)
+        best = max(int(row[2] or 0), int(score or 0))
+        hl = list(row[3] or [])
+        q = (best_q or "").strip()
+        if q:
+            hl = [q[:160]] + hl[:11]
+        c.execute(
+            update(users)
+            .where(users.c.id == user_id)
+            .values(rounds_played=rounds, total_score=total, best_round=best, highlights=hl)
+        )
+
+
+def player_profile(user_id: int) -> dict:
+    from .ranks import rank_of
+
+    row = get_user(user_id)
+    if not row:
+        return {}
+    rounds = int(row.get("rounds_played") or 0)
+    total = int(row.get("total_score") or 0)
+    avg = round(total / rounds, 2) if rounds else 0.0
+    return {
+        "user_id": user_id,
+        "username": row.get("username"),
+        "role": row.get("role"),
+        "rounds": rounds,
+        "total": total,
+        "avg": avg,
+        "best": int(row.get("best_round") or 0),
+        "highlights": (row.get("highlights") or [])[:6],
+        "rank": rank_of(avg),
+        "bio": row.get("bio") or "",
+        "bio_at": row.get("bio_at") or 0,
+        "bio_rounds": int(row.get("bio_rounds") or 0),
+    }
+
+
+def set_bio(user_id: int, text: str, rounds: int) -> None:
+    with engine().begin() as c:
+        c.execute(
+            update(users)
+            .where(users.c.id == user_id)
+            .values(bio=text[:1200], bio_at=time.time(), bio_rounds=int(rounds or 0))
+        )
 
 
 def touch_login(user_id: int) -> None:

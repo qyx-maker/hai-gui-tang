@@ -469,6 +469,52 @@ def _normalize_analysis(data: dict, surface: str, title_hint: str, resp) -> dict
     }
 
 
+BIO_PROMPT = """你是海龟汤（情境猜谜）的解说员。根据这个玩家的战绩和最佳提问，写一小段画像。
+
+## 要求
+- 2–3 句，总共不超过 80 字
+- 说他是**怎么问的**：先问环境还是先问人、爱抠细节还是爱跳结论、问得急还是稳
+- 可以从高光提问里看出风格，但**不要复述问题原文**
+- 称呼用「你」
+- 不评价好坏，不发奖状，不写「继续加油」「进步空间」这类话
+- 场次为 0 就写一句催他开局的话
+- 不要 markdown，不要引号，不要分行
+
+只输出那 2–3 句中文。"""
+
+
+async def generate_bio(profile: dict) -> dict:
+    """按战绩 + 高光提问生成玩家画像。返回 {"bio": str, "_usage": {...}}。"""
+
+    def _call() -> dict:
+        client = _get_client()
+        hl = profile.get("highlights") or []
+        lines = [
+            f"玩家：{profile.get('username')}",
+            f"场次：{profile.get('rounds')}",
+            f"场均分：{profile.get('avg')}",
+            f"最佳单局：{profile.get('best')}",
+            f"段位：{(profile.get('rank') or {}).get('name')}",
+        ]
+        if hl:
+            lines.append("最近的高光提问：")
+            lines.extend(f"- {q}" for q in hl[:5])
+
+        resp = client.chat.completions.create(
+            model=config.MODEL,
+            messages=[
+                {"role": "system", "content": BIO_PROMPT},
+                {"role": "user", "content": "\n".join(lines) + "\n\n只输出画像正文。"},
+            ],
+            temperature=0.7,
+            max_tokens=300,
+        )
+        text = (resp.choices[0].message.content or "").strip().strip("「」\"'")
+        return {"bio": text[:400], "_usage": _usage_of(resp)}
+
+    return await asyncio.to_thread(_call)
+
+
 async def healthcheck() -> dict:
     """给启动自检用：一次极小的真实调用。"""
 

@@ -378,3 +378,24 @@ select:focus{border-color:var(--amber)}
   .mycard { flex-direction: column; align-items: stretch; gap: 10px; }
   .myacts { justify-content: flex-end; }
 }
+
+/* 玩家主页 */
+.rankcard { text-align: center; }
+.rank-badge {
+  font-family: "Songti SC", "Noto Serif SC", Georgia, serif;
+  font-size: 34px; color: var(--amber); letter-spacing: .04em;
+  margin: 2px 0 6px; line-height: 1.3;
+}
+.rankcard .bar { margin: 10px 0 8px; }
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; text-align: center; }
+.stat { padding: 8px 4px; }
+.stat b { display: block; font-size: 22px; color: var(--text); font-weight: 600; }
+.stat span { font-size: 11.5px; color: var(--dim); }
+.hl { margin: 8px 0 0; padding-left: 20px; font-size: 13px; line-height: 1.9; }
+.hl li { margin-bottom: 4px; }
+.bio { font-size: 14px; line-height: 1.9; color: var(--text); margin: 4px 0 14px; }
+@media (max-width: 640px) {
+  .stats { grid-template-columns: repeat(2, 1fr); }
+  .rank-badge { font-size: 28px; }
+}
+.rankcard .bar i { min-width: 5px; }

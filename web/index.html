@@ -41,6 +41,7 @@
     <div class="brand">海龟汤</div>
     <div class="hdr-right">
       <span id="whoTag" class="pill"></span>
+      <button id="profileBtn" class="pill pillbtn">我的</button>
       <button id="pwdBtn" class="pill pillbtn">改密码</button>
       <button id="adminBtn" class="pill pillbtn" hidden>管理</button>
       <button id="logoutBtn" class="pill pillbtn">退出登录</button>
@@ -149,6 +150,41 @@
       <h3>我加的汤</h3>
       <p class="hint">只有你和管理员能用它们开局；不进别人的代码，别人也不用。</p>
       <div id="myPuzzles" class="rooms"></div>
+    </section>
+  </main>
+</div>
+
+<div id="profile" hidden>
+  <header class="top">
+    <div class="brand">我的主页</div>
+    <div class="hdr-right">
+      <button id="profileBack" class="pill pillbtn">返回</button>
+    </div>
+  </header>
+  <main class="creator-main">
+    <section class="panel rankcard">
+      <p class="hint" style="margin:0 0 6px">当前段位</p>
+      <div class="rank-badge" id="rankName">—</div>
+      <p class="hint" id="rankNote"></p>
+      <div class="bar"><i id="rankBar"></i></div>
+      <p class="hint" id="rankNext"></p>
+    </section>
+
+    <section class="panel">
+      <div class="stats" id="stats"></div>
+    </section>
+
+    <section class="panel">
+      <h3>高光提问</h3>
+      <p class="hint">每局里得分最高的那一问，问到 2 分以上才记。</p>
+      <ol id="hlList" class="hl"></ol>
+    </section>
+
+    <section class="panel">
+      <h3>解说员说你 <span class="dim" id="bioAt"></span></h3>
+      <p id="bioText" class="bio"></p>
+      <button id="bioRefresh" class="ghost">重新生成画像</button>
+      <p class="msg" id="bioMsg"></p>
     </section>
   </main>
 </div>

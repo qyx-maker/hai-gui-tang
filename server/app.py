@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import os
 import secrets
+import time
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -390,6 +391,52 @@ async def api_logout(req: Request):
     user = cur_user(req)
     auth.logout(bearer(req), user["id"])
     return {"ok": True}
+
+
+@app.get("/api/me/profile")
+async def api_profile(req: Request):
+    """玩家主页：段位（按场均分）、战绩、高光提问、模型画像。"""
+    user = cur_user(req)
+    p = store.player_profile(user["id"])
+    if not p:
+        raise HTTPException(404, "没有这个账号")
+    return {"profile": p}
+
+
+@app.post("/api/me/profile/bio")
+async def api_profile_bio(req: Request):
+    """重新生成画像。限频：打满 5 局，或过 24 小时。"""
+    user = cur_user(req)
+    p = store.player_profile(user["id"])
+    if not p:
+        raise HTTPException(404, "没有这个账号")
+    if p["rounds"] < 1:
+        raise HTTPException(400, "先打一局，才有东西可写")
+
+    now = time.time()
+    if p["bio"]:
+        played = p["rounds"] - p["bio_rounds"]
+        cooled = now - p["bio_at"] >= 86400
+        if played < 5 and not cooled:
+            hours = int((86400 - (now - p["bio_at"])) // 3600) + 1
+            raise HTTPException(
+                429,
+                f"画像还没旧。再打 {5 - played} 局，或者等 {hours} 小时。",
+            )
+
+    try:
+        r = await host.generate_bio(p)
+    except Exception:  # noqa: BLE001
+        log.exception("generate_bio failed")
+        raise HTTPException(502, "解说员没空，稍后再试") from None
+
+    store.set_bio(user["id"], r["bio"], p["rounds"])
+    usage = r.get("_usage") or {}
+    store.log_usage(
+        user["id"], user["username"], "-", "bio", "玩家画像", "生成",
+        usage.get("ptok", 0), usage.get("ctok", 0),
+    )
+    return {"bio": r["bio"], "profile": store.player_profile(user["id"])}
 
 
 @app.get("/api/me")

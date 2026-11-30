@@ -64,6 +64,7 @@
     $("#app").hidden = view !== "game";
     $("#admin").hidden = view !== "admin";
     $("#creator").hidden = view !== "creator";
+    $("#profile").hidden = view !== "profile";
   }
 
   let toastTimer = null;
@@ -1358,6 +1359,85 @@
       box.innerHTML = `<p class="hint">${e.message}</p>`;
     }
   }
+
+  /* ---------------- 玩家主页 ---------------- */
+
+  $("#profileBtn").onclick = () => {
+    show("profile");
+    loadProfile();
+  };
+
+  $("#profileBack").onclick = () => {
+    show("home");
+    loadRooms();
+  };
+
+  async function loadProfile() {
+    try {
+      const r = await api("/api/me/profile");
+      renderProfile(r.profile);
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  function renderProfile(p) {
+    const rk = p.rank || {};
+    $("#rankName").textContent = rk.name || "还没定段";
+    $("#rankNote").textContent = rk.note || "";
+    $("#rankBar").style.width = Math.round((rk.progress || 0) * 100) + "%";
+    $("#rankNext").textContent = rk.next
+      ? `再 ${rk.next.to_go} 分到场均 ${rk.next.at}，升「${rk.next.name}」`
+      : "到顶了。这已经传说级。";
+
+    const stats = $("#stats");
+    stats.innerHTML = "";
+    [
+      ["场次", p.rounds],
+      ["场均分", p.avg],
+      ["最佳单局", p.best],
+      ["累计分", p.total],
+    ].forEach(([k, v]) => {
+      const d = el("div", "stat");
+      d.appendChild(el("b", "", String(v)));
+      d.appendChild(el("span", "", k));
+      stats.appendChild(d);
+    });
+
+    const hl = $("#hlList");
+    hl.innerHTML = "";
+    if (!p.highlights || !p.highlights.length) {
+      hl.appendChild(el("li", "dim", "还没有。问出 2 分以上的问题，就会记在这里。"));
+    } else {
+      p.highlights.forEach((q) => hl.appendChild(el("li", "", q)));
+    }
+
+    $("#bioText").textContent = p.bio || "还没有画像。打完一局让解说员看看你怎么问的。";
+    $("#bioAt").textContent = p.bio_at
+      ? `· ${new Date(p.bio_at * 1000).toLocaleDateString("zh-CN")}`
+      : "";
+  }
+
+  $("#bioRefresh").onclick = async () => {
+    const msg = $("#bioMsg");
+    const btn = $("#bioRefresh");
+    msg.className = "msg";
+    msg.textContent = "";
+    btn.disabled = true;
+    btn.textContent = "解说员正在写…";
+    try {
+      const r = await api("/api/me/profile/bio", { method: "POST" });
+      renderProfile(r.profile);
+      msg.className = "msg ok";
+      msg.textContent = "写好了";
+    } catch (e) {
+      msg.className = "msg bad";
+      msg.textContent = e.message;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "重新生成画像";
+    }
+  };
 
   /* ---------------- 启动 ---------------- */
 
