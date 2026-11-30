@@ -699,6 +699,8 @@ def seed_puzzles(items: list[dict]) -> int:
                     forbidden=p.get("forbidden") or [],
                     openers=p.get("openers") or [],
                     keystones=p.get("keystones") or [],
+                    accepted=p.get("accepted") or [],
+                    reject=p.get("reject") or [],
                     series=p.get("series"),
                     status="active",
                     owner_id=None,

@@ -346,7 +346,7 @@ ANALYZE_PROMPT = """你是海龟汤（情境猜谜）的策划编辑。作者可
 - 红汤现场：有现场证据（血迹、尸温、监控时间、物品状态），可按刑侦逻辑推
 - 人心长期行为：真相是一个人长期、有条理地把一件假事过下去（等、记、递饭、装作没看见）
 
-**flavor**：有死亡、血腥、犯罪、囚禁 → 红汤；否则清汤
+**flavor**：以死亡、危险或恐怖现场为主是红汤；核心是长期操控、伦理困境或持续的心理压迫是黑汤；其他为清汤。
 
 **difficulty / per_player**
 - 浅：单一反转，per_player 5
@@ -478,8 +478,8 @@ def _normalize_analysis(data: dict, title_hint: str, resp, *, original: tuple[st
         ptype = "人心长期行为"
 
     flavor = str(data.get("flavor") or "").strip()
-    if flavor not in ("清汤", "红汤"):
-        flavor = "红汤" if "红" in flavor else "清汤"
+    if flavor not in ("清汤", "红汤", "黑汤"):
+        flavor = next((tone for tone in ("黑汤", "红汤", "清汤") if tone[0] in flavor), "清汤")
 
     difficulty = str(data.get("difficulty") or "").strip()
     if difficulty not in ("浅", "中", "深"):

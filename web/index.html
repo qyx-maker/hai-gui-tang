@@ -81,7 +81,12 @@
     </div>
     <div class="home-head catalog-heading">
       <h3>正式题库</h3>
-      <select id="hallSeries" aria-label="大厅题库分类"></select>
+      <div class="catalog-filters">
+        <select id="hallSeries" aria-label="大厅题库系列"></select>
+        <select id="hallTradition" aria-label="大厅推理类型"></select>
+        <select id="hallTone" aria-label="大厅汤色"></select>
+        <select id="hallDifficulty" aria-label="大厅难度"></select>
+      </div>
     </div>
     <div id="hallCatalog" class="puzzles catalog-grid"></div>
     </section>
@@ -134,7 +139,7 @@
       <div id="builtinEditorFields" hidden>
         <label for="editorSeries">分类</label>
         <select id="editorSeries">
-          <option>新手教程</option><option>民俗异闻</option><option>本格推理</option><option>反转故事</option>
+          <option>新手教程</option><option>民俗异闻</option><option>本格推理</option><option>反转故事</option><option>变格推理</option>
         </select>
         <label for="builtinFacts">关键事实（每行用竖线分开编号和陈述）</label>
         <textarea id="builtinFacts" rows="4" placeholder="f1 | 一条能通过提问确认的事实"></textarea>
@@ -156,10 +161,11 @@
       </div>
 
       <div class="field">
-        <label>清汤 / 红汤</label>
+        <label>汤色</label>
         <div class="seg" id="segFlavor">
           <button data-v="清汤">清汤</button>
           <button data-v="红汤">红汤</button>
+          <button data-v="黑汤">黑汤</button>
         </div>
       </div>
 
@@ -256,10 +262,14 @@
     <section id="center">
       <div id="lobby" hidden>
         <div class="lobby-head">
-          <p class="hint" style="margin:0">选一碗汤。房主点一下就开始，其他人等一等。</p>
           <input id="pzSearch" class="search" placeholder="搜标题 / 类型 / 汤面">
-          <select id="lobbySeries" aria-label="房间题库分类"></select>
           <button id="roomCreatorBtn" class="ghost">提交新汤</button>
+        </div>
+        <div class="catalog-filters room-filters">
+          <select id="lobbySeries" aria-label="房间题库系列"></select>
+          <select id="lobbyTradition" aria-label="房间推理类型"></select>
+          <select id="lobbyTone" aria-label="房间汤色"></select>
+          <select id="lobbyDifficulty" aria-label="房间难度"></select>
         </div>
         <p id="soupVoteStatus" class="soup-vote-status" aria-live="polite"></p>
         <div id="puzzleList" class="puzzles"></div>

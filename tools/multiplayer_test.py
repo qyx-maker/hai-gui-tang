@@ -189,17 +189,18 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         print("✓ 房间成员状态随加入、掉线、重连和主动离开实时更新")
 
         # 非房主发起投票，三人投完后，按 2 比 1 自动开局。
-        await wa.send(json.dumps({"type": "vote_soup", "puzzle_id": "jade_rubbing"}))
+        await wa.send(json.dumps({"type": "vote_soup", "puzzle_id": "three_dry_alarms"}))
         st = await recv_until(wo, "state")
-        assert st["state"]["vote"]["counts"] == {"jade_rubbing": 1}
+        assert st["state"]["vote"]["counts"] == {"three_dry_alarms": 1}
         assert st["private"]["voted_for"] is None
-        await wb.send(json.dumps({"type": "vote_soup", "puzzle_id": "jade_rubbing"}))
+        await wb.send(json.dumps({"type": "vote_soup", "puzzle_id": "three_dry_alarms"}))
         await wo.send(json.dumps({"type": "vote_soup", "puzzle_id": "silent_meter"}))
         for _ in range(6):
             st = await recv_until(wo, "state")
             if st["state"]["phase"] == "playing":
                 break
-        assert st["state"]["card"]["id"] == "jade_rubbing", st["state"]
+        assert st["state"]["card"]["id"] == "three_dry_alarms", st["state"]
+        assert st["state"]["budget"] == 42 and st["state"]["board"]["total"] == 6
         print(f"✓ 开局成功：{st['state']['card']['title']}")
 
         st_a = await last_state(wa)
@@ -322,8 +323,10 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         print("✓ 关闭房间断开在房玩家并释放自建房额度")
 
         code, catalog = req("/api/puzzles/catalog", token=ta)
-        assert code == 200 and len(catalog["tutorials"]) == 6 and len(catalog["hall"]) >= 9
+        assert code == 200 and len(catalog["tutorials"]) == 6 and len(catalog["hall"]) >= 22
         assert all("truth" not in p for p in catalog["tutorials"] + catalog["hall"])
+        deep = next(p for p in catalog["hall"] if p["id"] == "nightshift_slot_seventeen")
+        assert (deep["tradition"], deep["tone"], deep["difficulty"], deep["per_player"]) == ("变格", "黑汤", "深", 14)
         assert req("/api/admin/puzzles", token=ta)[0] == 403
         assert req("/api/puzzles/jade_rubbing", "DELETE", token=ta)[0] == 403
         code, r = req("/api/puzzles/jade_rubbing", token=atoken)

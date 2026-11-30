@@ -404,7 +404,10 @@ select:focus{border-color:var(--amber)}
 .catalog-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));margin-top:14px}
 .catalog-heading{margin-top:24px}
 #tutorialHome .primary{width:auto;padding:9px 16px}
-.catalog-heading select,.lobby-head select,#editorSeries{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px}
+.catalog-heading{gap:10px;flex-wrap:wrap}
+.catalog-filters{display:flex;flex-wrap:wrap;gap:8px}
+.catalog-filters select,#editorSeries{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px}
+.room-filters{margin-bottom:12px}
 .soup-vote-status{margin:0 0 12px;color:var(--dim);font-size:13px}
 .puzzle-action{display:block;margin-top:10px;font-size:12px;color:var(--amber)}
 .pcard[aria-pressed="true"]{border-color:var(--amber);background:var(--panel2)}
@@ -420,7 +423,7 @@ select:focus{border-color:var(--amber)}
 .vis.on { color: var(--green); border-color: rgba(111,191,139,.45); }
 .vis:hover { color: var(--text); border-color: var(--dim); }
 @media (max-width: 640px) {
-  .lobby-head { flex-direction: column; align-items: stretch; }
+  .catalog-filters {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
   .search { flex: 1 1 auto; }
   .mycard { flex-direction: column; align-items: stretch; gap: 10px; }
   .myacts { justify-content: flex-end; }

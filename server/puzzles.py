@@ -276,7 +276,7 @@ def completion_keys(p: dict) -> set[str]:
     return ids.intersection(configured) or ids
 
 
-BUILTIN_SERIES = ("新手教程", "民俗异闻", "本格推理", "反转故事")
+BUILTIN_SERIES = ("新手教程", "民俗异闻", "本格推理", "反转故事", "变格推理")
 
 
 def series_of(p: dict) -> str:
@@ -289,6 +289,9 @@ def is_tutorial(p: dict) -> bool:
 
 def public_card(p: dict) -> dict:
     """给前端/玩家的可见信息，绝不含汤底。"""
+    flavor = p.get("flavor") or ""
+    tone = next((tone for tone in ("黑汤", "红汤", "清汤") if tone in flavor), "清汤")
+    series = series_of(p)
     return {
         "id": p["id"],
         "title": p["title"],
@@ -297,5 +300,7 @@ def public_card(p: dict) -> dict:
         "difficulty": p["difficulty"],
         "per_player": p["per_player"],
         "surface": p["surface"],
-        "series": series_of(p),
+        "series": series,
+        "tone": tone,
+        "tradition": "变格" if series == "变格推理" else ("本格" if p.get("source", "builtin") == "builtin" else None),
     }

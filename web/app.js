@@ -178,17 +178,33 @@
     await showHomeMode(mode);
   }
 
-  function seriesOptions(select, cards) {
-    const previous = select.value;
-    const options = [...new Set(cards.map((p) => p.series))];
-    select.replaceChildren(new Option("全部分类", ""), ...options.map((series) => new Option(series, series)));
-    select.value = options.includes(previous) ? previous : "";
+  const catalogFilters = [
+    ["Series", "series", "全部系列"],
+    ["Tradition", "tradition", "本格 / 变格", ["本格", "变格"]],
+    ["Tone", "tone", "全部汤色", ["清汤", "红汤", "黑汤"]],
+    ["Difficulty", "difficulty", "全部难度", ["浅", "中", "深"]],
+  ];
+
+  function updateCatalogFilters(prefix, cards) {
+    for (const [suffix, field, label, fixed] of catalogFilters) {
+      const select = $(`#${prefix}${suffix}`);
+      const previous = select.value;
+      const options = fixed || [...new Set(cards.map((p) => p[field]).filter(Boolean))];
+      select.replaceChildren(new Option(label, ""), ...options.map((value) => new Option(value, value)));
+      select.value = options.includes(previous) ? previous : "";
+    }
+  }
+
+  function filteredCards(prefix, cards) {
+    const selected = catalogFilters.map(([suffix, field]) => [field, $(`#${prefix}${suffix}`).value]);
+    return cards.filter((p) => selected.every(([field, value]) => !value || p[field] === value));
   }
 
   function puzzleCard(p, click, detail = "") {
     const card = el(click ? "button" : "article", "pcard");
     card.appendChild(el("div", "t", p.title));
-    card.appendChild(el("div", "meta", `${p.series} · ${p.difficulty}汤 · 每人 ${p.per_player} 问`));
+    const tags = [...(p.series === "新手教程" ? [p.series] : [p.tradition, p.tone]), p.difficulty, `每人 ${p.per_player} 问`];
+    card.appendChild(el("div", "meta", tags.filter(Boolean).join(" · ")));
     card.appendChild(el("div", "line", [].concat(p.surface || []).join(" ")));
     if (detail) card.appendChild(el("span", "puzzle-action", detail));
     if (click) card.onclick = click;
@@ -196,10 +212,8 @@
   }
 
   function renderCatalog() {
-    const select = $("#hallSeries");
-    const series = select.value;
-    $("#hallCatalog").replaceChildren(...(S.catalog?.hall || [])
-      .filter((p) => !series || p.series === series).map((p) => puzzleCard(p)));
+    const cards = filteredCards("hall", S.catalog?.hall || []).map((p) => puzzleCard(p));
+    $("#hallCatalog").replaceChildren(...(cards.length ? cards : [el("p", "hint", "没有匹配的汤。")]));
   }
 
   async function showHomeMode(mode) {
@@ -213,7 +227,7 @@
       S.catalog = result;
       $("#tutorialPuzzles").replaceChildren(...result.tutorials.map((p) =>
         puzzleCard(p, () => enterRoom("", "", "新手练习", p.id), "单人练习")));
-      seriesOptions($("#hallSeries"), result.hall);
+      updateCatalogFilters("hall", result.hall);
       renderCatalog();
     } catch (error) {
       if (S.view === "home") toast(error.message);
@@ -222,7 +236,6 @@
 
   $("#openSoupHall").onclick = () => showHomeMode("hall");
   $("#openTutorials").onclick = () => showHomeMode("tutorial");
-  $("#hallSeries").onchange = renderCatalog;
 
   async function loadRooms() {
     try {
@@ -378,7 +391,7 @@
         $("#puzzleList").replaceChildren();
         $("#roomRoster").hidden = true;
         $("#pzSearch").value = "";
-        $("#lobbySeries").value = "";
+        for (const [suffix] of catalogFilters) $(`#lobby${suffix}`).value = "";
         $("#roomTag").textContent = " " + msg.name;
         $("#pwdModal").hidden = true;
         if (S.view !== "creator") show("game");
@@ -526,10 +539,9 @@
   function renderPuzzles() {
     const s = S.state;
     if (s?.phase !== "lobby") return;
-    const selected = $("#lobbySeries").value;
     const q = $("#pzSearch").value.trim().toLowerCase();
-    const items = (S.puzzles || []).filter((p) => (!selected || p.series === selected) &&
-      (!q || [p.title, p.type, p.flavor, p.surface].join(" ").toLowerCase().includes(q)));
+    const items = filteredCards("lobby", S.puzzles || []).filter((p) =>
+      !q || [p.title, p.type, p.flavor, p.surface].join(" ").toLowerCase().includes(q));
     const cards = items.map((p) => {
       const shared = p.source === "builtin" || (p.room_scoped && p.status === "active");
       const count = s.vote?.counts[p.id] || 0;
@@ -554,12 +566,15 @@
       return;
     }
     if (S.room?.code !== s.room || S.state?.phase !== "lobby") return;
-    seriesOptions($("#lobbySeries"), S.puzzles || []);
+    updateCatalogFilters("lobby", S.puzzles || []);
     renderPuzzles();
   }
 
   $("#pzSearch").oninput = renderPuzzles;
-  $("#lobbySeries").onchange = renderPuzzles;
+  for (const [suffix] of catalogFilters) {
+    $(`#hall${suffix}`).onchange = renderCatalog;
+    $(`#lobby${suffix}`).onchange = renderPuzzles;
+  }
 
   function renderSurface(s) {
     const surf = $("#surface");
@@ -1517,8 +1532,8 @@
     C.type = d.type;
     segSet("segType", d.type);
     $("#typeHint").textContent = TYPE_HINT[d.type] || "";
-    C.flavor = d.flavor;
-    segSet("segFlavor", d.flavor);
+    C.flavor = d.tone || d.flavor;
+    segSet("segFlavor", C.flavor);
     C.diff = d.difficulty;
     segSet("segDiff", d.difficulty);
     C.pp = d.per_player;

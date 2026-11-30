@@ -70,7 +70,19 @@ async def check_hall() -> None:
         assert puzzle["series"] in puzzles.BUILTIN_SERIES[1:]
         assert len(puzzles.completion_keys(puzzle)) == 2
         assert all(word not in "".join(puzzle["surface"]) for word in puzzle["forbidden"])
+    cards = [puzzles.public_card(p) for p in HALL_PUZZLES]
+    assert {(p["tradition"], p["tone"]) for p in cards} == {
+        (tradition, tone) for tradition in ("本格", "变格") for tone in ("清汤", "红汤", "黑汤")
+    }
+    assert all("truth" not in p and "facts" not in p for p in cards)
     assert store.seed_puzzles(HALL_PUZZLES) == len(HALL_PUZZLES)
+    for seed in HALL_PUZZLES:
+        if not seed["accepted"]:
+            continue
+        stored = store.get_puzzle(seed["id"])
+        assert stored["per_player"] == 14 and len(stored["facts"]) >= 6
+        assert stored["accepted"] == seed["accepted"] and stored["reject"] == seed["reject"]
+        assert puzzles.completion_keys(stored) == {"f1", "f2"}
     store.set_puzzle_status("return_ticket", "hidden")
     assert store.seed_puzzles(HALL_PUZZLES) == 0
     assert store.get_puzzle("return_ticket")["status"] == "hidden"
