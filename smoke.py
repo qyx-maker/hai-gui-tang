@@ -88,8 +88,8 @@ async def check_game_flow() -> None:
 async def _flow_body() -> None:
 
     room = Room("test")
-    a = room.join("甲")
-    b = room.join("乙")
+    a = room.join(1, "甲")
+    b = room.join(2, "乙")
     assert room.phase == "lobby"
 
     snap = room.start(a.id, "seven_minutes")
@@ -140,9 +140,9 @@ async def check_leaving() -> None:
 
     # 场景 1：房主主动退出 → 座位移除，房主交给下一个人，房间继续
     r1 = Room("leave-1")
-    a = r1.join("甲")
-    b = r1.join("乙")
-    c = r1.join("丙")
+    a = r1.join(101, "甲")
+    b = r1.join(102, "乙")
+    c = r1.join(103, "丙")
     assert r1.host_id == a.id
     r1.start(a.id, "seven_minutes")
     assert r1.snapshot()["budget"] == 15
@@ -154,8 +154,8 @@ async def check_leaving() -> None:
 
     # 场景 2：房主直接关浏览器（掉线）→ 必须交棒，否则全房卡死
     r2 = Room("leave-2")
-    x = r2.join("老房主")
-    y = r2.join("二手房主")
+    x = r2.join(201, "老房主")
+    y = r2.join(202, "二手房主")
     r2.start(x.id, "seven_minutes")
     r2.leave(x.id, hard=False)
     assert x.id in r2.players and not r2.players[x.id].online
@@ -163,7 +163,7 @@ async def check_leaving() -> None:
     print(f"✓ 房主掉线自动交棒给 {r2.players[r2.host_id].name}（房间不会卡死）")
 
     # 重连：座位恢复，但不抢回房主（避免来回跳）
-    r2.join("老房主", x.id)
+    r2.join(x.user_id, "老房主")
     assert r2.players[x.id].online
     assert r2.host_id == y.id
     print("✓ 原房主重连：座位恢复，不抢回房主")
@@ -184,8 +184,8 @@ async def check_leaving() -> None:
 
     # 旁观：退出本局但留在房间
     r3 = Room("leave-3")
-    m = r3.join("甲")
-    n = r3.join("乙")
+    m = r3.join(301, "甲")
+    n = r3.join(302, "乙")
     r3.start(m.id, "seven_minutes")
     r3.watch(n.id)
     assert r3.players[n.id].watching
@@ -218,7 +218,7 @@ async def check_failure_paths() -> None:
         raise RuntimeError("simulated network failure")
 
     r = Room("fail-1")
-    p = r.join("甲")
+    p = r.join(401, "甲")
     r.start(p.id, "seven_minutes")
     used = r.asks_used
 

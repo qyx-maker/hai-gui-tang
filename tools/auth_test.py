@@ -1,0 +1,208 @@
+"""端到端认证 / 权限测试。
+
+起一个临时服务（独立端口 + 临时数据库），不碰 data/app.db。
+
+    python3 tools/auth_test.py
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import websockets
+
+ROOT = Path(__file__).resolve().parent.parent
+PORT = 8123
+BASE = f"http://127.0.0.1:{PORT}"
+WSURL = f"ws://127.0.0.1:{PORT}/ws"
+ADMIN = "admin"
+ADMIN_PW = "test-admin-pass-123"
+
+
+def req(path: str, method: str = "GET", body=None, token: str | None = None):
+    data = json.dumps(body).encode() if body is not None else None
+    r = urllib.request.Request(BASE + path, data=data, method=method)
+    r.add_header("content-type", "application/json")
+    if token:
+        r.add_header("authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(r, timeout=15) as resp:
+            return resp.status, json.loads(resp.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read() or b"{}")
+        except json.JSONDecodeError:
+            return e.code, {}
+
+
+def wait_up(timeout=20.0) -> None:
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            with urllib.request.urlopen(BASE + "/healthz", timeout=2):
+                return
+        except Exception:  # noqa: BLE001
+            time.sleep(0.2)
+    raise RuntimeError("服务起不来")
+
+
+async def recv_until(ws, kind: str, timeout: float = 10.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        msg = json.loads(await asyncio.wait_for(ws.recv(), timeout))
+        if msg.get("type") == kind:
+            return msg
+    raise TimeoutError(kind)
+
+
+async def main() -> int:
+    tmpdb = Path(tempfile.gettempdir()) / f"hgt_test_{int(time.time())}.db"
+    for suffix in ("", "-wal", "-shm"):
+        p = Path(str(tmpdb) + suffix)
+        if p.exists():
+            p.unlink()
+
+    env = os.environ.copy()
+    env["HAIGUITANG_DB"] = str(tmpdb)
+    env["HAIGUITANG_ADMIN_USER"] = ADMIN
+    env["HAIGUITANG_ADMIN_PASSWORD"] = ADMIN_PW
+
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "server.app:app", "--port", str(PORT), "--log-level", "warning"],
+        cwd=ROOT,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        wait_up()
+        print("✓ 临时服务起来了（临时库）")
+
+        # 1. 注册
+        code, r = req("/api/register", "POST", {"username": "player1", "password": "player1-pass"})
+        assert code == 200, (code, r)
+        print(f"✓ 注册成功：{r['user']['status']}（等审核）")
+
+        # 2. 未审核不能登录
+        code, r = req("/api/login", "POST", {"username": "player1", "password": "player1-pass"})
+        assert code == 401 and "审核" in r.get("detail", ""), (code, r)
+        print(f"✓ 未审核登录被拒：{r['detail']}")
+
+        # 3. 管理员登录
+        code, r = req("/api/login", "POST", {"username": ADMIN, "password": ADMIN_PW})
+        assert code == 200, (code, r)
+        admin_token = r["token"]
+        assert r["user"]["role"] == "admin"
+        print(f"✓ 管理员登录，角色 {r['user']['role']}")
+
+        # 4. 批准玩家
+        code, ov = req("/api/admin/overview", token=admin_token)
+        assert code == 200
+        uid = next(u["id"] for u in ov["users"] if u["username"] == "player1")
+        code, _ = req(f"/api/admin/user/{uid}/approve", "POST", token=admin_token)
+        assert code == 200
+        print("✓ 管理员批准了 player1")
+
+        # 5. 现在能登录
+        code, r = req("/api/login", "POST", {"username": "player1", "password": "player1-pass"})
+        assert code == 200, (code, r)
+        p1_token = r["token"]
+        print("✓ player1 现在能登录了")
+
+        # 6. 普通玩家建房 → pending
+        code, r = req("/api/rooms", "POST", {"name": "玩家的房", "password": ""}, p1_token)
+        assert code == 200, (code, r)
+        room_code = r["room"]["code"]
+        assert r["room"]["status"] == "pending"
+        print(f"✓ 玩家建房进待审：{room_code}（{r['message']}）")
+
+        # 7. 未批准进不去
+        ws = await websockets.connect(f"{WSURL}?token={p1_token}")
+        await recv_until(ws, "hello")
+        await ws.send(json.dumps({"type": "enter", "room": room_code, "password": ""}))
+        msg = await recv_until(ws, "error")
+        assert "批准" in msg["message"], msg
+        print(f"✓ 未批准的房进不去：{msg['message']}")
+
+        # 8. 管理员批准房间
+        code, _ = req(f"/api/admin/room/{room_code}/approve", "POST", token=admin_token)
+        assert code == 200
+
+        # 9. 现在能进
+        await ws.send(json.dumps({"type": "enter", "room": room_code, "password": ""}))
+        msg = await recv_until(ws, "entered")
+        assert msg["room"] == room_code
+        print("✓ 批准后 player1 进房成功")
+
+        # 10. 管理员也进同一个房
+        aws = await websockets.connect(f"{WSURL}?token={admin_token}")
+        await recv_until(aws, "hello")
+        await aws.send(json.dumps({"type": "enter", "room": room_code, "password": ""}))
+        await recv_until(aws, "entered")
+        st = await recv_until(aws, "state")
+        names = [p["name"] for p in st["state"]["players"]]
+        assert "admin" in names and "player1" in names, names
+        print(f"✓ 管理员也在房里：{names}")
+
+        # 11. 踢人
+        code, _ = req(f"/api/admin/kick/{uid}", "POST", token=admin_token)
+        assert code == 200
+        kicked = await recv_until(ws, "kicked")
+        print(f"✓ 踢人生效：{kicked['message']}")
+
+        # 12. 封禁后登录被拒 + 会话失效
+        code, _ = req(f"/api/admin/user/{uid}/ban", "POST", token=admin_token)
+        assert code == 200
+        code, r = req("/api/login", "POST", {"username": "player1", "password": "player1-pass"})
+        assert code == 401 and "封禁" in r.get("detail", ""), (code, r)
+        code, _ = req("/api/me", token=p1_token)
+        assert code == 401, "封禁后旧 token 应该失效"
+        print(f"✓ 封禁生效：{r['detail']}，旧会话也失效了")
+
+        # 13. 口令房间
+        code, r = req("/api/rooms", "POST", {"name": "有口令的房", "password": "s3cret"}, admin_token)
+        assert code == 200 and r["room"]["status"] == "active"
+        code, rooms = req("/api/rooms", token=admin_token)
+        target = next(x for x in rooms["rooms"] if x["code"] == r["room"]["code"])
+        assert target["has_password"] is True
+
+        aws2 = await websockets.connect(f"{WSURL}?token={admin_token}")
+        await recv_until(aws2, "hello")
+        await aws2.send(json.dumps({"type": "enter", "room": r["room"]["code"], "password": "wrong"}))
+        msg = await recv_until(aws2, "error")
+        assert "口令" in msg["message"], msg
+        print(f"✓ 口令错了进不去：{msg['message']}")
+
+        await aws2.send(json.dumps({"type": "enter", "room": r["room"]["code"], "password": "s3cret"}))
+        await recv_until(aws2, "entered")
+        print("✓ 口令对了能进")
+
+        await ws.close()
+        await aws.close()
+        await aws2.close()
+
+        print("\n认证与权限全部通过。")
+        return 0
+
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        for suffix in ("", "-wal", "-shm"):
+            p = Path(str(tmpdb) + suffix)
+            if p.exists():
+                p.unlink()
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))

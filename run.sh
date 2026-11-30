@@ -4,13 +4,23 @@ cd "$(dirname "$0")"
 PORT="${PORT:-8000}"
 
 if [ -z "${HAIGUITANG_API_KEY:-}" ] && [ -z "${DEEPSEEK_API_KEY:-}" ]; then
-  echo "· 未设置 HAIGUITANG_API_KEY，将尝试读取本机 Hermes 的 .env"
+  echo "· 未设置 HAIGUITANG_API_KEY，将尝试读取项目内 .env"
 fi
 
+ADMIN_USER=$(grep -E '^HAIGUITANG_ADMIN_USER=' .env 2>/dev/null | head -1 | cut -d= -f2- || true)
 LAN_IP=$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || echo "")
+
 echo ""
 echo "  本地：http://127.0.0.1:${PORT}"
-[ -n "$LAN_IP" ] && echo "  局域网：http://${LAN_IP}:${PORT}  （朋友用这个）"
+[ -n "$LAN_IP" ] && echo "  局域网：http://${LAN_IP}:${PORT}"
+echo ""
+if [ -n "$ADMIN_USER" ]; then
+  echo "  管理员账号：${ADMIN_USER}"
+  echo "  密码：见 .env 里的 HAIGUITANG_ADMIN_PASSWORD（不在这里打印）"
+else
+  echo "  ⚠ 没有配置管理员。请在 .env 里设 HAIGUITANG_ADMIN_USER / HAIGUITANG_ADMIN_PASSWORD"
+  echo "    否则没有任何账号能登录。"
+fi
 echo ""
 
-exec python3 -m uvicorn server.app:app --host 0.0.0.0 --port "$PORT" --reload
+exec python3 -m uvicorn server.app:app --host "${HOST:-0.0.0.0}" --port "$PORT" --reload

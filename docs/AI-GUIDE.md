@@ -1,15 +1,16 @@
-# AI-GUIDE — 接手的模型先读这个
+# 接手的模型先读这个
 
 > 你可能是 Claude、Codex、Cursor、Copilot 或别的模型。这份文件是本项目的**主线定义**。
-> 动手前先读完，再看一遍 `docs/DEVLOG.md` 的最后一条。**偏离这里写下的约束，等于把这个项目做废。**
+> 动手前先读完，再看一遍 `docs/DEVLOG.md` 的最新一条。**偏离这里写下的约束，等于把这个项目做废。**
 >
-> 之所以不叫 `AGENTS.md`：那个文件名会被某些工具自动注入上下文，写它需要额外授权。内容完全一样，按需复制成 `AGENTS.md` 即可。
+> 文件名说明：`AGENTS.md` 会被某些工具自动注入上下文，写入需要额外授权，所以正式版本放在这里。
+> 如果你需要自动加载，把本文件复制成 `AGENTS.md` 即可——**复制前确认内容一致，以本文件为准**。
 
 ---
 
 ## 1. 这个项目是什么
 
-一个**多人实时联机的海龟汤（情境猜谜）Web 游戏**。真人在浏览器里开房间、轮流提问，大模型当主持人。
+一个**多人实时联机的海龟汤（情境猜谜）Web 游戏**。真人注册登录、进房间、轮流提问，大模型当主持人。
 
 主持人的职责不是"讲故事"，是**裁判 + 教练**：
 
@@ -20,17 +21,20 @@
 
 ## 2. 安全红线（优先级高于一切功能）
 
-`.env` 里有用户的 API 密钥。
+`.env` 里有用户的 API 密钥和管理员密码。
 
 - **不要读取 `.env`**。不要 `cat`、不要打开它、不要写脚本解析它、不要"看一下格式对不对"。
 - **不要把密钥写进任何地方**：代码、注释、测试、示例、文档、日志、commit message、回复里。
 - **不要把密钥放进 LLM 的 prompt 或上下文**。
-- 不要为了调试把 `get_api_key()` 的返回值打印出来。要看配置状态用 `config.status()`，它只返回 `llm_ready / model / base_url / key_source`。
+- 不要为了调试把 `get_api_key()` 的返回值打印出来。要看配置状态用 `config.status()`，
+  它只返回 `llm_ready / model / base_url / key_source / register_open / admin_configured`。
+- **`HAIGUITANG_ADMIN_PASSWORD` 同样是密钥**：不读、不打印、不复述。
+  要验证管理员能登录，用 `tools/auth_test.py` 的临时账号，或让脚本自己从 `.env` 读。
 - 需要真实调用就跑 `python3 smoke.py --llm`，让它自己从环境读取。
 - 密钥没配，**告诉用户自己去 `.env` 填**，不要代填、不要猜。
 - `.env` 在 `.gitignore` 里，`.env.example` 只放占位符。
 
-配置只允许从两处读：环境变量 `HAIGUITANG_API_KEY`，或项目根的 `.env`。**不允许读项目之外的任何文件**。
+配置只允许从两处读：环境变量，或**项目根**的 `.env`。**不允许读项目之外的任何文件**。
 
 ## 3. 设计主线（不要擅自改）
 
@@ -61,7 +65,7 @@
 
 六种类型：物理机制 / 身份错位 / 语义陷阱 / 数字诡计 / 红汤现场 / 人心长期行为。
 
-**「人心长期行为」是限额类，每人每套最多 1 碗。** 这一型最好写，也最容易把题库写成同一碗汤换皮——用户明确抱怨过。
+**「人心长期行为」是限额类，每套最多 1 碗。** 这一型最好写，也最容易把题库写成同一碗汤换皮——用户明确抱怨过。
 
 ### 3.5 房间常驻，退出的只是这一局
 
@@ -69,51 +73,69 @@
 
 - 房主在局内点「回房间」= 结束本局回大厅，**人留在房间**
 - 其他玩家点「退出本局」= 旁观，座位保留
-- 只有在大厅点「离开房间」才回登录页
+- 只有在大厅点「离开房间」才回房间列表
 
 **不要**改回"点退出就踢回登录页"，这是用户明确纠正过的。
-
 房主掉线必须交棒（`transfer_host`），否则全房卡死。
 
 ### 3.6 轮转制
 
 服务端按 `order` 轮转，`watching` 和 `offline` 自动跳过。不要改成自由抢问，除非用户明确要求；抢答只走「我要说答案」。
 
+### 3.7 账号与权限（v0.3 起）
+
+- 角色：`admin` / `player`；用户状态：`pending / active / banned / rejected`。
+- **注册一律 pending**，必须管理员批准才能登录。不要"方便测试"改成自动通过。
+- **建房一律 pending**（管理员建的直接 `active`）。未批准的房，除 admin 外**任何人不许进**，
+  **包括房主自己**——需求原话是"需要管理员同意才可以创建成功"。
+- 封禁 = 状态置 `banned` + 删除该用户所有会话 + 断开在线 WebSocket。
+- **管理员只能由 `.env` 初始化**。绝对不要实现"第一个注册的人自动成为管理员"——
+  服务一旦暴露公网，那个人可能是陌生人。
+- 管理员同时是玩家，同一账号两套能力，不做互斥。
+- 密码用 PBKDF2（200k 轮加盐），**不要改成明文或弱哈希**；会话过期 7 天。
+
 ## 4. 代码约定
 
 - Python 3.11+，`from __future__ import annotations`，类型注解。
 - 前端：单页 + 原生 JS + 一个 CSS，**不引入构建工具、不引入框架**。刻意的：用户要能直接打开改。
 - 用户输入渲染一律 `textContent` / `createElement`，**不用 `innerHTML` 拼用户内容**。
-- 房间状态全量广播（`snapshot()`），前端靠 `seq` 做增量渲染。别为"优化"改成增量推送，会带来一堆状态不同步的 bug。
+- 房间状态全量广播（`snapshot()`），前端靠 `seq` 做增量渲染。别为"优化"改成增量推送。
+- CSS 选择器注意作用域：`main{...}` 这种全局规则会污染多个视图（踩过），优先用 `#app main`。
 - 注释和面向用户的文案用中文。
 
 ## 5. 文件地图
 
 ```
-server/app.py      FastAPI + WebSocket；消息路由、广播、连接池
+server/app.py      FastAPI + WebSocket；路由、鉴权、广播、连接池
+server/auth.py     登录、会话校验、失败限流
+server/store.py    SQLite：用户 / 房间 / 会话 / 审计
 server/game.py     房间状态机：轮转、预算、评分、旁观、揭底、回大厅
 server/host.py     主持人：prompt、JSON 约束、后处理、猜底判定
 server/puzzles.py  题库（加汤只改这里）
 server/config.py   配置：环境变量 + 项目内 .env
 web/               前端（index.html / app.js / style.css）
 smoke.py           离线自检；--llm 时真调一次
-tools/             多人联机测试、headless 浏览器驱动
-docs/              想法、日志、路线图、prompt 说明
+tools/             认证测试、多人联机测试、headless 浏览器驱动、密钥扫描
+docs/              想法、日志、路线图
 ```
 
-协议（客户端 → 服务端）：`join / start / ask / guess / hint / pass / reveal / end / watch / unwatch / leave / resync`
-服务端 → 客户端：`hello / state / thinking / error / left`
+协议（客户端 → 服务端）：`enter / start / ask / guess / hint / pass / reveal / end / watch / unwatch / leave / resync`
+服务端 → 客户端：`hello / entered / state / thinking / error / left / kicked`
+
+WebSocket 连接需要 `?token=<会话 token>`；`enter` 要带 `room` 和 `password`。
 
 ## 6. 改完必须验证
 
 ```bash
-python3 smoke.py                    # 不花 token
+python3 smoke.py                    # 不花 token：题库/后处理/房间流程/退出旁观/故障
 python3 smoke.py --llm              # 真调一次，验四值不漂
+python3 tools/auth_test.py          # 注册/审核/建房审批/踢人/封禁/口令（自动起临时服务+临时库）
 python3 tools/multiplayer_test.py   # 需服务已启动 ./run.sh
 python3 tools/check_secrets.py      # 提交前扫密钥和本机路径
 ```
 
-前端改动另外跑浏览器路径（`tools/cdp_drive.py` / `cdp_back.py` / `cdp_leaving.py`，需 `--remote-debugging-port=9222` 的 headless Chrome），或手动点一遍。
+前端改动另外跑浏览器路径（`tools/cdp_auth.py` / `cdp_drive.py` / `cdp_back.py` / `cdp_leaving.py`，
+需 `--remote-debugging-port=9222` 的 headless Chrome），或手动点一遍。
 
 **只改 prompt 也算改逻辑**，必须跑 `--llm` 那档。
 
@@ -122,10 +144,13 @@ python3 tools/check_secrets.py      # 提交前扫密钥和本机路径
 | 坑 | 现象 | 修法 |
 |---|---|---|
 | `display:grid` 覆盖 `hidden` | 登录页永远盖在游戏上 | 全局 `[hidden]{display:none!important}` |
+| 全局 `main{display:grid}` | 房间列表/管理面板被套成两列 | 用 `#app main` 限定作用域 |
 | `prompt()` / `confirm()` | 移动端、内嵌浏览器不可靠 | 页内二次确认 / 内联输入 |
 | `offline_since = 0` | `if p.offline_since` 把 0 当 False | 用 `is not None` |
 | monkeypatch 泄漏 | 后面的"真实调用"跑的是假数据 | `finally` 恢复原函数 |
 | 房主掉线 | 没人能选汤/揭底 | `transfer_host()` |
+| `entered` 与 `state` 顺序 | 前端还没切视图就收到状态，或测试等不到 | 先发 `entered` 再 broadcast |
+| 房主能进未批准的房 | 与"需管理员同意"的需求冲突 | 只有 admin 能进 `pending` 房间 |
 | 汤面含 `forbidden` 词 | 提前泄底 | `smoke.py` 有断言，别绕过 |
 | 缓存 `.env` 但文件后创建 | 进程内永远读不到 | 按 mtime 失效 |
 
@@ -137,15 +162,17 @@ python3 tools/check_secrets.py      # 提交前扫密钥和本机路径
 - 玩家卡住时不要递答案，指出"卡在哪个层面"。
 - 不要给每句话加鼓励。"很棒！""接近了！"会破坏裁判的中立。
 - 不要为了过测试改断言。先判断：是断言过时，还是行为真的坏了？
+- 不要为了"操作方便"放宽权限（自动批准注册、自动通过建房、管理员免审）。
+  用户把服务放公网就是为了挡住陌生人。
 
 ## 9. 改动流程
 
 1. 读 `docs/DEVLOG.md` 最新一条，了解上一轮为什么那么改。
 2. 小步改，一次一件事。
 3. 跑第 6 节的验证。
-4. 在 `docs/DEVLOG.md` 末尾追加一条：日期 / 动机 / 改了什么 / 验证结果 / 遗留。
+4. 在 `docs/DEVLOG.md` **最上方**追加一条：日期 / 动机 / 改了什么 / 验证结果 / 遗留。
 5. 要改第 3 节的主线约束，**先跟用户确认**，并同步更新本文档。
 
 ---
 
-**最后一句**：这个项目已经能跑通、能玩。你的任务通常是"让它更好"，不是"让它更大"。加东西前先确认现有行为是对的。
+**最后一句**：这个项目已经能跑通、能玩、能放公网。你的任务通常是"让它更好"，不是"让它更大"。加东西前先确认现有行为是对的。

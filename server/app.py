@@ -1,42 +1,285 @@
-"""FastAPI 应用：静态前端 + WebSocket 房间。"""
+"""FastAPI 应用：账号 + 房间 + WebSocket。
+
+权限模型：
+- admin   ：玩家能做的一切 + 审核账号 / 审核房间 / 踢人 / 封禁
+- player  ：进 active 房间（有口令要输）、申请建房（pending 等批准）、游玩
+- pending ：注册后未审核，登录被拒
+- banned  ：登录被拒，会话全部失效，在线连接被断开
+"""
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
+from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
-from . import config, host, puzzles
+from . import auth, config, host, puzzles, store
 from .game import Room, registry
+
+log = logging.getLogger("haiguitang")
 
 BASE = Path(__file__).resolve().parent.parent
 WEB = BASE / "web"
 
-app = FastAPI(title="海龟汤 · 联机版", version="0.1.0")
+CONN: dict[str, dict[str, WebSocket]] = defaultdict(dict)  # room_code -> {pid: ws}
+USER_WS: dict[int, WebSocket] = {}
+USER_ROOM: dict[int, str] = {}
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    store.conn()
+    if config.ADMIN_USER and config.ADMIN_PASSWORD:
+        if store.ensure_admin(config.ADMIN_USER, config.ADMIN_PASSWORD):
+            log.warning("已创建初始管理员：%s", config.ADMIN_USER)
+    elif store.user_count() == 0:
+        log.warning(
+            "还没有管理员。请在 .env 里配置 HAIGUITANG_ADMIN_USER / HAIGUITANG_ADMIN_PASSWORD 后重启。"
+        )
+    yield
+
+
+app = FastAPI(title="海龟汤 · 联机版", version="0.3.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(WEB)), name="static")
 
-CONN: dict[str, dict[str, WebSocket]] = defaultdict(dict)
 
+# ---------------- 鉴权辅助 ----------------
+
+def bearer(req: Request) -> str | None:
+    raw = req.headers.get("authorization") or ""
+    return raw[7:].strip() if raw.lower().startswith("bearer ") else None
+
+
+def cur_user(req: Request) -> dict:
+    user = auth.current(bearer(req))
+    if not user:
+        raise HTTPException(401, "请先登录")
+    return user
+
+
+def admin_user(req: Request) -> dict:
+    user = cur_user(req)
+    if user["role"] != "admin":
+        raise HTTPException(403, "需要管理员权限")
+    return user
+
+
+class Credentials(BaseModel):
+    username: str
+    password: str
+
+
+class NewRoom(BaseModel):
+    name: str
+    password: str | None = None
+
+
+# ---------------- 页面 ----------------
 
 @app.get("/")
 async def index():
     return FileResponse(str(WEB / "index.html"))
 
 
-@app.get("/api/puzzles")
-async def api_puzzles():
-    return {"puzzles": [puzzles.public_card(p) for p in puzzles.PUZZLES]}
+@app.get("/healthz")
+async def healthz():
+    return JSONResponse({"ok": True, "rooms": len(registry.rooms)})
 
 
 @app.get("/api/status")
-async def api_status(check: bool = False):
-    info = config.status()
-    if check and info["llm_ready"]:
-        info["health"] = await host.healthcheck()
-    return info
+async def api_status():
+    return config.status()
 
+
+# ---------------- 账号 ----------------
+
+@app.post("/api/register")
+async def api_register(body: Credentials, req: Request):
+    if not config.ALLOW_REGISTER:
+        raise HTTPException(403, "注册已关闭，请联系管理员开号")
+    ip = req.client.host if req.client else "-"
+    try:
+        user = auth.register(body.username, body.password, ip)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    return {"ok": True, "user": user, "message": "注册成功。等管理员审核通过后就能登录。"}
+
+
+@app.post("/api/login")
+async def api_login(body: Credentials, req: Request):
+    ip = req.client.host if req.client else "-"
+    try:
+        token, user = auth.login(body.username, body.password, ip)
+    except ValueError as e:
+        raise HTTPException(401, str(e)) from None
+    return {"token": token, "user": user}
+
+
+@app.post("/api/logout")
+async def api_logout(req: Request):
+    user = cur_user(req)
+    auth.logout(bearer(req), user["id"])
+    return {"ok": True}
+
+
+@app.get("/api/me")
+async def api_me(req: Request):
+    return cur_user(req)
+
+
+# ---------------- 房间 ----------------
+
+def _room_public(row, viewer: dict) -> dict:
+    live = registry.get(row["code"])
+    return {
+        "code": row["code"],
+        "name": row["name"],
+        "host": row["host_name"],
+        "status": row["status"],
+        "has_password": bool(row["pass_hash"]),
+        "mine": row["host_id"] == viewer["id"],
+        "online": len(live.players) if live else 0,
+    }
+
+
+@app.get("/api/rooms")
+async def api_rooms(req: Request):
+    user = cur_user(req)
+    out = []
+    for row in store.list_rooms():
+        visible = (
+            row["status"] == "active"
+            or user["role"] == "admin"
+            or row["host_id"] == user["id"]
+        )
+        if visible and row["status"] != "closed":
+            out.append(_room_public(row, user))
+    out.sort(key=lambda r: (r["status"] != "active", -int(r["online"])))
+    return {"rooms": out}
+
+
+@app.post("/api/rooms")
+async def api_create_room(body: NewRoom, req: Request):
+    user = cur_user(req)
+    # 管理员建的房直接可用；普通玩家要等审核
+    status = "active" if user["role"] == "admin" else "pending"
+    try:
+        room = store.create_room(body.name, user["id"], body.password, status)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    msg = "房间已创建" if status == "active" else "建房申请已提交，等管理员批准后就能进"
+    return {"room": room, "message": msg}
+
+
+# ---------------- 管理面 ------------
+
+def _user_row(row) -> dict:
+    return {
+        "id": row["id"],
+        "username": row["username"],
+        "role": row["role"],
+        "status": row["status"],
+        "created_at": row["created_at"],
+        "last_login": row["last_login"],
+        "online": row["id"] in USER_WS,
+        "room": USER_ROOM.get(row["id"]),
+    }
+
+
+@app.get("/api/admin/overview")
+async def admin_overview(req: Request):
+    admin_user(req)
+    rows = store.list_users()
+    rooms = store.list_rooms()
+    return {
+        "users": [_user_row(r) for r in rows],
+        "rooms": [
+            {
+                "code": r["code"],
+                "name": r["name"],
+                "host": r["host_name"],
+                "status": r["status"],
+                "has_password": bool(r["pass_hash"]),
+                "online": len(registry.get(r["code"]).players) if registry.get(r["code"]) else 0,
+            }
+            for r in rooms
+        ],
+        "audit": [
+            {"at": a["at"], "who": a["username"] or "-", "action": a["action"], "detail": a["detail"]}
+            for a in store.recent_audit(30)
+        ],
+    }
+
+
+async def kick_user(uid: int, reason: str) -> None:
+    rid = USER_ROOM.get(uid)
+    if rid:
+        live = registry.get(rid)
+        if live:
+            live.leave(f"u{uid}", hard=True)
+            await broadcast(live)
+    ws = USER_WS.get(uid)
+    if ws:
+        try:
+            await ws.send_json({"type": "kicked", "message": reason})
+            await ws.close(code=4003, reason=reason[:100])
+        except Exception:  # noqa: BLE001
+            pass
+    USER_WS.pop(uid, None)
+    USER_ROOM.pop(uid, None)
+
+
+@app.post("/api/admin/user/{uid}/{action}")
+async def admin_user_action(uid: int, action: str, req: Request):
+    adm = admin_user(req)
+    if uid == adm["id"] and action in ("reject", "ban"):
+        raise HTTPException(400, "不能对自己操作")
+
+    if action == "approve":
+        store.set_user_status(uid, "active", adm["id"])
+    elif action == "reject":
+        store.set_user_status(uid, "rejected", adm["id"])
+        store.drop_sessions_for_user(uid)
+        await kick_user(uid, "账号审核未通过")
+    elif action == "ban":
+        store.set_user_status(uid, "banned", adm["id"])
+        store.drop_sessions_for_user(uid)
+        await kick_user(uid, "账号已被封禁")
+    elif action == "unban":
+        store.set_user_status(uid, "active", adm["id"])
+    else:
+        raise HTTPException(400, "未知操作")
+    return {"ok": True}
+
+
+@app.post("/api/admin/room/{code}/{action}")
+async def admin_room_action(code: str, action: str, req: Request):
+    adm = admin_user(req)
+    if action == "approve":
+        store.set_room_status(code, "active", adm["id"])
+    elif action == "close":
+        store.set_room_status(code, "closed", adm["id"])
+    else:
+        raise HTTPException(400, "未知操作")
+    return {"ok": True}
+
+
+@app.post("/api/admin/kick/{uid}")
+async def admin_kick(uid: int, req: Request):
+    adm = admin_user(req)
+    if uid == adm["id"]:
+        raise HTTPException(400, "踢自己干什么")
+    await kick_user(uid, f"被管理员 {adm['username']} 移出房间")
+    store.audit(adm["id"], "kick", str(uid))
+    return {"ok": True}
+
+
+# ---------------- WebSocket ----------------
 
 async def broadcast(room: Room, extra: dict | None = None) -> None:
     payload = {"type": "state", "state": room.snapshot()}
@@ -50,14 +293,33 @@ async def broadcast(room: Room, extra: dict | None = None) -> None:
             dead.append(pid)
     for pid in dead:
         CONN[room.id].pop(pid, None)
-        room.leave(pid)
+        room.leave(pid, hard=False)
 
 
 @app.websocket("/ws")
-async def ws_endpoint(ws: WebSocket):
+async def ws_endpoint(ws: WebSocket, token: str = ""):
+    user = auth.current(token)
+    if not user:
+        await ws.close(code=4401)
+        return
+
     await ws.accept()
+    uid = int(user["id"])
+    pid = f"u{uid}"
     room: Room | None = None
-    pid: str | None = None
+
+    # 同一账号重复连接：踢掉旧的，避免一个人占两个座位
+    old = USER_WS.get(uid)
+    if old is not None:
+        try:
+            await old.close(code=4002, reason="账号在别处打开了")
+        except Exception:  # noqa: BLE001
+            pass
+
+    USER_WS[uid] = ws
+    await ws.send_json(
+        {"type": "hello", "player_id": pid, "name": user["username"], "role": user["role"]}
+    )
 
     async def err(msg: str):
         await ws.send_json({"type": "error", "message": msg})
@@ -67,25 +329,41 @@ async def ws_endpoint(ws: WebSocket):
             msg = await ws.receive_json()
             kind = msg.get("type")
 
-            if kind == "join":
-                name = str(msg.get("name") or "").strip()[:12]
-                if not name:
-                    await err("先起个名字")
+            if kind == "enter":
+                if room is not None:
+                    await err("你已经在房间里了")
                     continue
-                room = registry.get_or_create(str(msg.get("room") or "lobby"))
+                code = str(msg.get("room") or "").strip()
+                pwd = str(msg.get("password") or "")
+                row = store.get_room(code)
+                if not row:
+                    await err("没有这个房间")
+                    continue
+                if row["status"] == "closed":
+                    await err("这个房间已经关闭")
+                    continue
+                if row["status"] != "active" and user["role"] != "admin":
+                    await err("房间还没被批准，等等管理员")
+                    continue
+                if not store.check_room_password(row, pwd):
+                    await err("房间口令不对")
+                    continue
+
+                room = registry.get_or_create(code)
                 try:
-                    p = room.join(name, (str(msg.get("client_id") or "")[:16] or None))
+                    room.join(uid, user["username"], as_host=(row["host_id"] == uid))
                 except ValueError as e:
-                    await err(str(e))
                     room = None
+                    await err(str(e))
                     continue
-                pid = p.id
-                CONN[room.id][pid] = ws
-                await ws.send_json({"type": "hello", "player_id": pid, "name": p.name})
+                CONN[code][pid] = ws
+                USER_ROOM[uid] = code
+                # 先告诉进入者"你进来了"，再广播状态，前端才知道该切到游戏视图
+                await ws.send_json({"type": "entered", "room": code, "name": row["name"]})
                 await broadcast(room)
                 continue
 
-            if room is None or pid is None:
+            if room is None:
                 await err("还没进房间")
                 continue
 
@@ -93,80 +371,65 @@ async def ws_endpoint(ws: WebSocket):
                 if kind == "start":
                     room.start(pid, str(msg.get("puzzle_id") or ""))
                     await broadcast(room)
-
                 elif kind == "ask":
                     text = str(msg.get("text") or "")
-                    await ws.send_json({"type": "thinking", "who": room._name_of(pid), "text": text})
                     await broadcast(room, {"type": "thinking", "who": room._name_of(pid), "text": text})
                     await room.ask(pid, text)
                     await broadcast(room)
-
                 elif kind == "guess":
                     text = str(msg.get("text") or "")
                     await broadcast(room, {"type": "thinking", "who": room._name_of(pid), "text": "（正在提交答案）"})
-                    room_snap = await room.guess(pid, text)
+                    await room.guess(pid, text)
                     await broadcast(room)
-
                 elif kind == "hint":
                     room.hint(pid)
                     await broadcast(room)
-
                 elif kind == "pass":
                     room.pass_turn(pid)
                     await broadcast(room)
-
                 elif kind == "reveal":
                     room.reveal(pid)
                     await broadcast(room)
-
                 elif kind == "end":
                     room.end_round(pid)
                     await broadcast(room)
-
                 elif kind == "watch":
                     room.watch(pid)
                     await broadcast(room)
-
                 elif kind == "unwatch":
                     room.unwatch(pid)
                     await broadcast(room)
-
-                elif kind == "leave":
-                    room_id = room.id
-                    room.leave(pid, hard=True)
-                    CONN[room_id].pop(pid, None)
-                    await ws.send_json({"type": "left"})
-                    await broadcast(room)
-                    registry.drop_if_empty(room_id)
-                    room = None
-                    pid = None
-
-                elif kind == "ping":
-                    await ws.send_json({"type": "pong"})
-
                 elif kind == "resync":
                     await ws.send_json({"type": "state", "state": room.snapshot()})
-
+                elif kind == "leave":
+                    code = room.id
+                    room.leave(pid, hard=True)
+                    CONN[code].pop(pid, None)
+                    USER_ROOM.pop(uid, None)
+                    await ws.send_json({"type": "left"})
+                    await broadcast(room)
+                    registry.drop_if_empty(code)
+                    room = None
+                elif kind == "ping":
+                    await ws.send_json({"type": "pong"})
                 else:
                     await err(f"不认识的消息类型：{kind}")
-
             except ValueError as e:
                 await err(str(e))
             except Exception as e:  # noqa: BLE001
+                log.exception("ws handler failed")
                 await err(f"出错了：{e}")
 
     except WebSocketDisconnect:
         pass
     except Exception:  # noqa: BLE001
-        pass
+        log.exception("ws loop crashed")
     finally:
-        if room and pid:
+        if USER_WS.get(uid) is ws:
+            USER_WS.pop(uid, None)
+        if room is not None:
             CONN[room.id].pop(pid, None)
+            USER_ROOM.pop(uid, None)
             room.leave(pid, hard=False)
             await broadcast(room)
             registry.drop_if_empty(room.id)
-
-
-@app.get("/healthz")
-async def healthz():
-    return JSONResponse({"ok": True, "rooms": len(registry.rooms)})

@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-import uuid
 from dataclasses import dataclass, field
 
 from . import host, puzzles
@@ -19,7 +18,8 @@ MAX_PLAYERS = 10
 
 @dataclass
 class Player:
-    id: str
+    id: str            # "u<user_id>"
+    user_id: int
     name: str
     score: int = 0
     asks: int = 0
@@ -37,6 +37,7 @@ class Player:
         avg = round(self.score / self.asks, 2) if self.asks else 0.0
         return {
             "id": self.id,
+            "user_id": self.user_id,
             "name": self.name,
             "score": self.score,
             "asks": self.asks,
@@ -70,32 +71,26 @@ class Room:
 
     # ---------- 房间管理 ----------
 
-    def join(self, name: str, client_id: str | None = None) -> Player:
+    def join(self, user_id: int, username: str, as_host: bool = False) -> Player:
         self.touched = time.time()
-        # 同一个浏览器重连时复用原玩家，分数不丢
-        if client_id and client_id in self.players:
-            p = self.players[client_id]
+        pid = f"u{user_id}"
+        # 同一个账号重连：复用座位，分数不丢
+        if pid in self.players:
+            p = self.players[pid]
             p.online = True
             p.offline_since = None
-            if name:
-                p.name = name[:12] or p.name
-            if self.host_id is None:
+            if self.host_id is None or as_host:
                 self._make_host(p)
             return p
-        pid = client_id or uuid.uuid4().hex[:8]
+
         if len(self.players) >= MAX_PLAYERS:
             raise ValueError(f"房间满了（最多 {MAX_PLAYERS} 人）")
-        base = (name or "无名").strip()[:12] or "无名"
-        # 重名加尾号
-        if any(p.name == base for p in self.players.values()):
-            n = 2
-            while any(p.name == f"{base}{n}" for p in self.players.values()):
-                n += 1
-            base = f"{base}{n}"
-        p = Player(id=pid, name=base)
+
+        p = Player(id=pid, user_id=user_id, name=(username or "无名").strip()[:12] or "无名")
         self.players[pid] = p
         self.order.append(pid)
-        if self.host_id is None:
+        # 房主 = 在数据库里创建这个房间的人；管理员建的房也走这里
+        if self.host_id is None or as_host:
             self._make_host(p)
         elif self.phase == "playing":
             self.budget += self.puzzle["per_player"]

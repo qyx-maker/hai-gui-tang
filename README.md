@@ -24,8 +24,15 @@
 cd haiguitang
 pip install -r requirements.txt
 
-cp .env.example .env        # 然后编辑 .env，填自己的 key
+cp .env.example .env        # 填 API key，并设管理员账号密码
 ./run.sh                    # 默认 8000 端口
+```
+
+**第一次启动会自动创建管理员账号**（`.env` 里的 `HAIGUITANG_ADMIN_USER` / `HAIGUITANG_ADMIN_PASSWORD`）。
+密码不会打印到任何地方，自己去看：
+
+```bash
+grep HAIGUITANG_ADMIN_PASSWORD .env
 ```
 
 启动后终端会打印两个地址：
@@ -46,9 +53,33 @@ cp .env.example .env        # 然后编辑 .env，填自己的 key
 | `HAIGUITANG_MODEL` | 默认 `deepseek-chat` |
 | `HAIGUITANG_TEMPERATURE` | 默认 `0.35` |
 | `HAIGUITANG_TIMEOUT` | 默认 `60` |
+| `HAIGUITANG_ADMIN_USER` | 初始管理员用户名，首次启动创建 |
+| `HAIGUITANG_ADMIN_PASSWORD` | 初始管理员密码，至少 8 位 |
+| `HAIGUITANG_ALLOW_REGISTER` | 设 `0` 关闭自助注册（账号只能管理员开） |
+| `HAIGUITANG_DB` | 可选，SQLite 路径，默认 `data/app.db` |
 
 优先级：环境变量 > 项目根的 `.env`。
 **不读项目之外的任何文件**，包括其他工具的配置目录。
+
+---
+
+## 账号与权限
+
+进站要先登录。两套通道，同一个账号可以既是管理员又是玩家。
+
+| 角色 | 能做什么 |
+|---|---|
+| **管理员** | 玩、建房（直接生效）、审核注册申请、审核建房申请、踢人、封禁/解封 |
+| **玩家** | 进已批准的房（有口令要输）、申请建房（等管理员批准）、玩 |
+
+注册流程：填用户名密码 → 状态 `pending` → 管理员在管理面板点「批准」→ 才能登录。
+管理员也可以在「管理面板」里直接封禁账号，被封的人当场掉线、会话立刻失效。
+
+房间也有状态：`pending`（等批准）→ `active`（能进）→ `closed`（关闭）。
+玩家建房必须等管理员同意；管理员建的房直接可用。
+
+房间可以设**口令**，朋友进房要输；房间码由系统生成（6 位，去掉了容易看错的字符），
+用来分享和区分房间。
 
 ---
 
@@ -143,9 +174,12 @@ haiguitang/
 │   ├── game.py            房间状态机：轮转、预算、评分、旁观、揭底、回大厅
 │   ├── host.py            主持人：prompt、JSON 约束、后处理、猜底判定
 │   ├── puzzles.py         题库
+│   ├── store.py           SQLite：用户 / 房间 / 会话 / 审计
+│   ├── auth.py            登录、会话校验、失败限流
 │   └── config.py          配置：环境变量 + 项目内 .env
 ├── web/                   单页前端（原生 JS，无构建）
 ├── tools/
+│   ├── auth_test.py          认证/审核/踢人/封禁 端到端（临时库）
 │   ├── multiplayer_test.py   两个 WS 客户端验证广播一致性
 │   ├── check_secrets.py      提交前扫描：密钥 / 本机路径有没有混进项目
 │   ├── cdp_drive.py          headless Chrome 走完整对局并截图
@@ -155,19 +189,31 @@ haiguitang/
 └── docs/
     ├── IDEA.md            想法与设计哲学
     ├── DEVLOG.md          开发过程记录（为什么现在是这样）
-    └── ROADMAP.md         进度、下一步、想法池
+    ├── ROADMAP.md         进度、下一步、想法池
+    └── AI-GUIDE.md        AI 约束的正式版本（需要自动加载就复制成根目录 AGENTS.md）
 ```
 
-协议：客户端发 `join / start / ask / guess / hint / pass / reveal / end / watch / unwatch / leave / resync`；服务端回 `hello / state / thinking / error / left`。状态全量广播，前端靠 `seq` 增量渲染。
+协议：客户端发 `enter / start / ask / guess / hint / pass / reveal / end / watch / unwatch / leave / resync`；服务端回 `hello / entered / state / thinking / error / left / kicked`。WebSocket 连接要带 `?token=`。状态全量广播，前端靠 `seq` 增量渲染。
 
 ---
 
-## 安全与密钥
+## 安全
 
-- 密钥只存在本地 `.env`（权限 600），已在 `.gitignore` 里。**不要提交，不要贴进对话。**
+- **密钥**只存在本地 `.env`（权限 600），已在 `.gitignore` 里。不要提交，不要贴进对话。
 - 代码不读项目之外的任何文件；`config.status()` 只返回 `llm_ready / model / base_url / key_source`，不返回值也不返回路径。
 - 密钥不进日志、不进接口返回、不进任何文档、不进 LLM 的上下文。
-- 局域网默认开放，**要放到公网请自己加鉴权和限流**——当前没有任何认证。
+- 密码用 PBKDF2（200k 轮加盐）存哈希，不存明文；会话 token 用 `secrets.token_urlsafe`，7 天过期。
+- 登录失败限流：同一「用户名 + IP」5 分钟内 5 次即锁定。
+- 所有页面和 WebSocket 都需要登录；管理员操作走独立 API 并在服务端校验角色。
+
+### 放到公网前
+
+`./run.sh` 默认监听 `0.0.0.0`（方便局域网）。上了云服务器建议：
+
+1. **不要**把应用端口直接对 `0.0.0.0/0` 开，用 Nginx 反代，只放 80/443；
+2. Nginx 必须转发 `Upgrade` / `Connection` 头，否则 WebSocket 握手失败（页面能开、一进房就断）；
+3. **uvicorn 不要加 `--workers`** —— 房间状态在进程内存里，多进程会分裂成互不相通的房间；
+4. 建议套 HTTPS，前端会自动切 `wss://`。
 
 ---
 
@@ -176,6 +222,7 @@ haiguitang/
 ```bash
 python3 smoke.py                    # 不花 token
 python3 smoke.py --llm              # 额外真调一次主持人
+python3 tools/auth_test.py          # 认证/审核/踢人/封禁（自动起临时服务+临时库）
 python3 tools/multiplayer_test.py   # 需服务已启动
 python3 tools/check_secrets.py      # 提交前：确认没把密钥/本机路径带进项目
 ```
@@ -186,12 +233,13 @@ python3 tools/check_secrets.py      # 提交前：确认没把密钥/本机路�
 
 ## 已知限制
 
-1. 状态在内存，进程重启即清空；没有账号体系。
+1. 游戏运行时状态在内存，进程重启即清空（账号、房间、审计记录在 SQLite 里，不会丢）。
 2. 轮转制，不支持自由抢问（抢答只走「说答案」）。
 3. 主持人偶尔把开放问句判成「无关」——语义上没错（确实不是是非题），但不优雅，靠 `comment`/`coach` 补解释。
 4. 汤只有 6 碗，玩几局就重了。
-5. 没做持久化、没有历史战绩、没有房间列表。
+5. 没有改密码 / 忘记密码重置，也没有二级管理员。
 6. 前端在手机上是可用的，但侧栏信息被折叠了。
+7. 注册是开放申请制，任何能访问到页面的人都能提交申请（但进不来，要等管理员批准）。
 
 ---
 
@@ -201,5 +249,5 @@ v0.1 已完成的能力清单、v0.2 的候选（AI 同桌、难度档、prompt 
 
 ## 接手开发
 
-**如果你（或你的 AI 助手）要改这个项目，先读 `AGENTS.md`**（根目录那份；`docs/AGENTS.md` 是同内容的备份）——那里写了不可动的设计主线和安全红线，以及踩过的坑。
+**如果你（或你的 AI 助手）要改这个项目，先读 [`docs/AI-GUIDE.md`](docs/AI-GUIDE.md)**——那里写了不可动的设计主线和安全红线，以及踩过的坑。
 然后看 [`docs/DEVLOG.md`](docs/DEVLOG.md) 最新一条，了解上一轮为什么那么改。

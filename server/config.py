@@ -87,6 +87,12 @@ MODEL = _get("HAIGUITANG_MODEL", "deepseek-chat")
 TEMPERATURE = float(_get("HAIGUITANG_TEMPERATURE", "0.35"))
 TIMEOUT = float(_get("HAIGUITANG_TIMEOUT", "60"))
 
+# 初始管理员：只在启动时创建一次，不覆盖已有账号
+ADMIN_USER = _get("HAIGUITANG_ADMIN_USER", "").strip()
+ADMIN_PASSWORD = _get("HAIGUITANG_ADMIN_PASSWORD", "")
+# 关掉自助注册（账号只能由管理员开）时设成 0
+ALLOW_REGISTER = _get("HAIGUITANG_ALLOW_REGISTER", "1").lower() not in ("0", "false", "no", "off")
+
 # 主持人返回格式错误时的最大重试次数
 MAX_RETRY = 2
 
@@ -97,4 +103,6 @@ def status() -> dict:
         "model": MODEL,
         "base_url": BASE_URL,
         "key_source": key_source(),
+        "register_open": ALLOW_REGISTER,
+        "admin_configured": bool(ADMIN_USER and ADMIN_PASSWORD),
     }

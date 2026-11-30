@@ -1,104 +1,68 @@
-/* 海龟汤 · 联机版前端（无构建，原生 JS） */
+/* 海龟汤 · 联机版前端（无构建，原生 JS）
+   视图：auth 登录 / home 房间列表 / game 游戏 / admin 管理 */
 (() => {
   const $ = (s) => document.querySelector(s);
-  const qs = new URLSearchParams(location.search);
-
-  let ws = null;
-  let me = null;
-  let state = null;
-  let lastKey = "";
-  let lastSeq = 0;
-  let reconnectTimer = null;
-  let revealArmed = false;
-  let composeMode = "ask"; // ask | guess
-  let leaveArmed = false;
-  let leaving = false;
-
-  /* ---------------- 会话 ---------------- */
-
-  function clientId() {
-    let id = localStorage.getItem("hgt.cid");
-    if (!id) {
-      id = Math.random().toString(36).slice(2, 10);
-      localStorage.setItem("hgt.cid", id);
-    }
-    return id;
-  }
-
-  $("#nameInput").value = qs.get("name") || localStorage.getItem("hgt.name") || "";
-  $("#roomInput").value = qs.get("room") || localStorage.getItem("hgt.room") || "lobby";
-
-  function gateTip(msg) {
-    $("#gateTip").textContent = msg || "";
-  }
-
-  function connect() {
-    const name = $("#nameInput").value.trim();
-    if (!name) return gateTip("先起个名字");
-    gateTip("");
-    localStorage.setItem("hgt.name", name);
-    const room = ($("#roomInput").value.trim() || "lobby").slice(0, 24);
-    localStorage.setItem("hgt.room", room);
-
-    const proto = location.protocol === "https:" ? "wss" : "ws";
-    ws = new WebSocket(`${proto}://${location.host}/ws`);
-
-    ws.onopen = () => {
-      send({ type: "join", name, room, client_id: clientId() });
-    };
-    ws.onmessage = (ev) => {
-      let msg;
-      try {
-        msg = JSON.parse(ev.data);
-      } catch {
-        return;
-      }
-      onMsg(msg);
-    };
-    ws.onclose = () => {
-      if (!$("#app").hidden) {
-        toast("连接断开，正在重连…");
-        clearTimeout(reconnectTimer);
-        reconnectTimer = setTimeout(connect, 2000);
-      }
-    };
-  }
-
-  function send(obj) {
-    if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
-  }
-
-  function onMsg(msg) {
-    switch (msg.type) {
-      case "hello":
-        me = { id: msg.player_id, name: msg.name };
-        $("#gate").hidden = true;
-        $("#app").hidden = false;
-        break;
-      case "state":
-        render(msg.state);
-        break;
-      case "thinking":
-        showThinking(msg.who, msg.text);
-        break;
-      case "error":
-        toast(msg.message);
-        break;
-      case "left":
-        finishLeave();
-        break;
-      default:
-        break;
-    }
-  }
-
-  /* ---------------- 小工具 ---------------- */
-
-  function el(tag, cls, text) {
+  const el = (tag, cls, text) => {
     const n = document.createElement(tag);
     if (cls) n.className = cls;
     if (text !== undefined) n.textContent = text;
     return n;
+  };
+
+  const S = {
+    token: localStorage.getItem("hgt.token") || "",
+    me: null,
+    ws: null,
+    state: null,
+    room: null,
+    view: "auth",
+    authMode: "login",
+    lastKey: "",
+    lastSeq: 0,
+    composeMode: "ask",
+    revealArmed: false,
+    leaveArmed: false,
+    leaving: false,
+    pendingRoom: null,
+    adminTimer: null,
+  };
+
+  /* ---------------- 网络 ---------------- */
+
+  async function api(path, { method = "GET", body } = {}) {
+    const res = await fetch(path, {
+      method,
+      headers: {
+        "content-type": "application/json",
+        ...(S.token ? { authorization: "Bearer " + S.token } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    let data = {};
+    try {
+      data = await res.json();
+    } catch {
+      /* 非 JSON */
+    }
+    if (!res.ok) {
+      const msg = data.detail || data.message || `请求失败（${res.status}）`;
+      throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+    }
+    return data;
+  }
+
+  function send(obj) {
+    if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify(obj));
+  }
+
+  /* ---------------- 视图 ---------------- */
+
+  function show(view) {
+    S.view = view;
+    $("#auth").hidden = view !== "auth";
+    $("#home").hidden = view !== "home";
+    $("#app").hidden = view !== "game";
+    $("#admin").hidden = view !== "admin";
   }
 
   let toastTimer = null;
@@ -110,34 +74,276 @@
     toastTimer = setTimeout(() => t.classList.remove("show"), 2600);
   }
 
+  /* ---------------- 认证 ---------------- */
+
+  function setAuthMode(mode) {
+    S.authMode = mode;
+    $("#tabLogin").classList.toggle("on", mode === "login");
+    $("#tabRegister").classList.toggle("on", mode === "register");
+    $("#pass2Wrap").hidden = mode !== "register";
+    $("#authGo").textContent = mode === "login" ? "登录" : "注册";
+    $("#authPass").autocomplete = mode === "login" ? "current-password" : "new-password";
+    $("#authMsg").textContent = "";
+  }
+
+  async function doAuth() {
+    const username = $("#authUser").value.trim();
+    const password = $("#authPass").value;
+    const msg = $("#authMsg");
+    msg.className = "msg";
+
+    if (!username || !password) return (msg.textContent = "用户名和密码都要填");
+    if (S.authMode === "register") {
+      if (password.length < 8) return (msg.textContent = "密码至少 8 位");
+      if (password !== $("#authPass2").value) return (msg.textContent = "两次密码不一样");
+      try {
+        const r = await api("/api/register", { method: "POST", body: { username, password } });
+        msg.className = "msg ok";
+        msg.textContent = r.message || "注册成功，等管理员审核";
+        $("#authPass").value = "";
+        $("#authPass2").value = "";
+        setAuthMode("login");
+        msg.className = "msg ok";
+        msg.textContent = "注册成功。管理员批准后就能登录。";
+      } catch (e) {
+        msg.className = "msg bad";
+        msg.textContent = e.message;
+      }
+      return;
+    }
+
+    try {
+      const r = await api("/api/login", { method: "POST", body: { username, password } });
+      S.token = r.token;
+      S.me = r.user;
+      localStorage.setItem("hgt.token", r.token);
+      $("#authPass").value = "";
+      await enterHome();
+    } catch (e) {
+      msg.className = "msg bad";
+      msg.textContent = e.message;
+    }
+  }
+
+  async function logout() {
+    try {
+      await api("/api/logout", { method: "POST" });
+    } catch {
+      /* ignore */
+    }
+    S.token = "";
+    S.me = null;
+    localStorage.removeItem("hgt.token");
+    closeWs();
+    show("auth");
+  }
+
+  async function boot() {
+    if (!S.token) return show("auth");
+    try {
+      S.me = await api("/api/me");
+      await enterHome();
+    } catch {
+      S.token = "";
+      localStorage.removeItem("hgt.token");
+      show("auth");
+    }
+  }
+
+  /* ---------------- 房间列表 ---------------- */
+
+  async function enterHome() {
+    closeWs();
+    S.state = null;
+    S.room = null;
+    S.lastKey = "";
+    S.lastSeq = 0;
+    $("#feed").innerHTML = "";
+    $("#whoTag").textContent = S.me.username + (S.me.role === "admin" ? " · 管理员" : "");
+    $("#adminBtn").hidden = S.me.role !== "admin";
+    show("home");
+    await loadRooms();
+  }
+
+  async function loadRooms() {
+    try {
+      const { rooms } = await api("/api/rooms");
+      renderRooms(rooms);
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  function renderRooms(rooms) {
+    const box = $("#roomList");
+    box.innerHTML = "";
+    if (!rooms.length) {
+      box.appendChild(el("p", "empty", "还没有房间。管理员建一个，或者你申请一个。"));
+      return;
+    }
+    rooms.forEach((r) => {
+      const card = el("button", "roomcard" + (r.status !== "active" ? " pending" : ""));
+      const top = el("div", "rc-top");
+      top.appendChild(el("span", "rc-name", r.name));
+      if (r.mine) top.appendChild(el("span", "chip amber", "我的"));
+      if (r.has_password) top.appendChild(el("span", "chip", "🔒 口令"));
+      card.appendChild(top);
+
+      const meta = el("div", "rc-meta");
+      meta.appendChild(el("span", "", "房主 " + r.host));
+      meta.appendChild(el("span", "", r.online ? `${r.online} 人在玩` : "还没人进"));
+      meta.appendChild(el("span", "rc-code", r.code));
+      card.appendChild(meta);
+
+      if (r.status === "pending") {
+        card.appendChild(el("div", "rc-status", "等待管理员批准"));
+      }
+      card.onclick = () => pickRoom(r);
+      box.appendChild(card);
+    });
+  }
+
+  function pickRoom(r) {
+    if (r.status === "pending") {
+      toast("这个房间还在等管理员批准");
+      return;
+    }
+    if (r.has_password) {
+      openPwd(r);
+    } else {
+      enterRoom(r.code, "", r.name);
+    }
+  }
+
+  function openPwd(r) {
+    S.pendingRoom = r;
+    $("#pwdTitle").textContent = r.name;
+    $("#pwdDesc").textContent = "这个房间设置了口令，问房主要。";
+    $("#pwdInput").value = "";
+    $("#pwdMsg").textContent = "";
+    $("#pwdModal").hidden = false;
+    setTimeout(() => $("#pwdInput").focus(), 50);
+  }
+
+  function submitPwd() {
+    const r = S.pendingRoom;
+    if (!r) return;
+    const pwd = $("#pwdInput").value;
+    $("#pwdModal").hidden = true;
+    enterRoom(r.code, pwd, r.name);
+  }
+
+  /* ---------------- WebSocket ---------------- */
+
+  function closeWs() {
+    if (S.ws) {
+      S.ws.onclose = null;
+      S.ws.onmessage = null;
+      try {
+        S.ws.close();
+      } catch {
+        /* ignore */
+      }
+      S.ws = null;
+    }
+  }
+
+  function enterRoom(code, password, name) {
+    closeWs();
+    S.room = { code, password, name };
+    S.leaving = false;
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    const ws = new WebSocket(
+      `${proto}://${location.host}/ws?token=${encodeURIComponent(S.token)}`
+    );
+    S.ws = ws;
+    ws.onopen = () => send({ type: "enter", room: code, password });
+    ws.onmessage = (ev) => {
+      let msg;
+      try {
+        msg = JSON.parse(ev.data);
+      } catch {
+        return;
+      }
+      onWs(msg);
+    };
+    ws.onclose = () => {
+      if (S.ws !== ws) return;
+      S.ws = null;
+      if (S.view === "game" && S.room && !S.leaving) {
+        toast("连接断开，2 秒后重连…");
+        setTimeout(() => {
+          if (S.view === "game" && S.room && !S.ws) {
+            enterRoom(S.room.code, S.room.password, S.room.name);
+          }
+        }, 2000);
+      }
+    };
+  }
+
+  function onWs(msg) {
+    switch (msg.type) {
+      case "hello":
+        S.me = { ...S.me, id: msg.player_id, name: msg.name, role: msg.role };
+        break;
+      case "entered":
+        S.room = { ...S.room, code: msg.room, name: msg.name };
+        $("#roomTag").textContent = " " + msg.name;
+        $("#pwdModal").hidden = true;
+        show("game");
+        break;
+      case "state":
+        render(msg.state);
+        break;
+      case "thinking":
+        showThinking(msg.who, msg.text);
+        break;
+      case "error":
+        toast(msg.message);
+        break;
+      case "kicked":
+        toast(msg.message || "你被移出了房间");
+        S.leaving = true;
+        closeWs();
+        S.leaving = false;
+        enterHome();
+        break;
+      case "left":
+        S.leaving = true;
+        closeWs();
+        S.leaving = false;
+        enterHome();
+        break;
+      default:
+        break;
+    }
+  }
+
+  /* ---------------- 游戏渲染 ---------------- */
+
+  function nearBottom(node, threshold = 140) {
+    return node.scrollHeight - node.scrollTop - node.clientHeight < threshold;
+  }
+
   function scrollDown() {
     const c = $("#center");
     c.scrollTop = c.scrollHeight;
   }
 
-  // 只在用户本来就贴着底部时才自动滚，否则会把他正在回看的历史顶走
-  function nearBottom(el, threshold = 140) {
-    return el.scrollHeight - el.scrollTop - el.clientHeight < threshold;
-  }
-
-  /* ---------------- 渲染 ---------------- */
-
   function render(s) {
-    state = s;
+    S.state = s;
     const tb = $("#thinkingBox");
     if (tb) tb.remove();
     const stick = nearBottom($("#center"));
     const key = `${s.room}|${s.phase}|${s.card ? s.card.id : ""}`;
-    if (key !== lastKey) {
-      lastKey = key;
-      lastSeq = 0;
+    if (key !== S.lastKey) {
+      S.lastKey = key;
+      S.lastSeq = 0;
       $("#feed").innerHTML = "";
       $("#revealBox").hidden = true;
-      const tb = $("#thinkingBox");
-      if (tb) tb.remove();
     }
 
-    $("#roomTag").textContent = "房间 " + s.room;
+    $("#roomTag").textContent = " " + (S.room ? S.room.name : s.room);
     $("#budgetTag").hidden = !s.budget;
     $("#budgetTag").textContent = s.budget ? `${s.asks_used} / ${s.budget} 问` : "";
     renderHeaderBtn();
@@ -160,16 +366,14 @@
   }
 
   async function renderLobby(s) {
-    const isHost = !!(me && s.host === me.id);
+    const isHost = !!(S.me && s.host === S.me.id);
     const box = $("#puzzleList");
 
     if (!box.dataset.ready) {
-      const res = await fetch("/api/puzzles");
-      const data = await res.json();
+      const data = await api("/api/puzzles");
       box.innerHTML = "";
       data.puzzles.forEach((p) => {
         const card = el("button", "pcard");
-        card.dataset.id = p.id;
         card.appendChild(el("div", "t", p.title));
         const meta = el("div", "meta");
         meta.appendChild(el("span", "chip amber", p.difficulty + "汤"));
@@ -179,7 +383,7 @@
         card.appendChild(meta);
         card.appendChild(el("div", "line", p.surface[0]));
         card.onclick = () => {
-          if (!(me && state && state.host === me.id)) return toast("只有房主能选汤");
+          if (!(S.me && S.state && S.state.host === S.me.id)) return toast("只有房主能选汤");
           send({ type: "start", puzzle_id: p.id });
         };
         box.appendChild(card);
@@ -206,11 +410,16 @@
     const feed = $("#feed");
     const tb = $("#thinkingBox");
     history.forEach((item) => {
-      if (item.seq <= lastSeq) return;
-      lastSeq = item.seq;
+      if (item.seq <= S.lastSeq) return;
+      S.lastSeq = item.seq;
       const node = buildItem(item);
       if (node) feed.insertBefore(node, tb || null);
     });
+  }
+
+  function badge(a) {
+    const map = { 是: "yes", 否: "no", 无关: "na", 一半对: "half" };
+    return el("span", "badge " + (map[a] || "na"), a);
   }
 
   function buildItem(item) {
@@ -225,9 +434,7 @@
 
       const row = el("div", "ansrow");
       row.appendChild(badge(item.a));
-      const d = el("span", "delta" + (item.delta ? "" : " zero"),
-        item.delta ? `+${item.delta}` : "0");
-      row.appendChild(d);
+      row.appendChild(el("span", "delta" + (item.delta ? "" : " zero"), item.delta ? `+${item.delta}` : "0"));
       if (item.new_facts && item.new_facts.length) {
         row.appendChild(el("span", "dim small", `钉住 ${item.new_facts.length} 条`));
       }
@@ -258,8 +465,7 @@
       box.appendChild(el("div", "q", "「" + item.guess + "」"));
       const row = el("div", "ansrow");
       row.appendChild(badge(item.correct ? "是" : "否"));
-      row.appendChild(el("span", "delta" + (item.correct ? "" : " zero"),
-        item.correct ? "+10" : "-2"));
+      row.appendChild(el("span", "delta" + (item.correct ? "" : " zero"), item.correct ? "+10" : "-2"));
       box.appendChild(row);
       if (item.hit) box.appendChild(el("div", "split", "答对的部分：" + item.hit));
       if (item.missing) {
@@ -278,11 +484,6 @@
     return null;
   }
 
-  function badge(a) {
-    const map = { "是": "yes", "否": "no", "无关": "na", "一半对": "half" };
-    return el("span", "badge " + (map[a] || "na"), a);
-  }
-
   function renderReveal(s) {
     const box = $("#revealBox");
     if (!s.reveal) {
@@ -292,10 +493,14 @@
     box.hidden = false;
     box.innerHTML = "";
     box.appendChild(el("h3", "", "汤 底"));
-    s.card.surface.forEach(() => {});
-    const lines = s.reveal.truth.split("\n");
-    lines.forEach((l) => box.appendChild(el("p", "", l)));
+    s.reveal.truth.split("\n").forEach((l) => box.appendChild(el("p", "", l)));
     box.appendChild(el("div", "core", "一句话：" + s.reveal.core));
+  }
+
+  function amWatching() {
+    if (!S.state || !S.me) return false;
+    const p = (S.state.players || []).find((x) => x.id === S.me.id);
+    return !!(p && p.watching);
   }
 
   function renderSide(s) {
@@ -305,16 +510,19 @@
       const li = el("li", r.online ? "" : "off");
       const nm = el("span", "nm");
       nm.appendChild(document.createTextNode(r.name));
-      if (me && r.id === me.id) nm.appendChild(el("span", "me", "我"));
+      if (S.me && r.id === S.me.id) nm.appendChild(el("span", "me", "我"));
       li.appendChild(nm);
-      li.appendChild(el("span", "st", !r.online ? "离线" : r.watching ? "旁观" : `${r.hits}中/${r.asks}问`));
+      li.appendChild(
+        el("span", "st", !r.online ? "离线" : r.watching ? "旁观" : `${r.hits}中/${r.asks}问`)
+      );
       li.appendChild(el("span", "sc", String(r.score)));
       rank.appendChild(li);
     });
 
     const board = s.board;
     $("#progNum").textContent = board ? `${board.confirmed.length} / ${board.total}` : "";
-    $("#progBar").style.width = board && board.total ? (board.confirmed.length / board.total) * 100 + "%" : "0";
+    $("#progBar").style.width =
+      board && board.total ? (board.confirmed.length / board.total) * 100 + "%" : "0";
     $("#progHint").textContent = board
       ? `已确认 ${board.confirmed.length} 条关键事实，还差 ${board.total - board.confirmed.length} 条`
       : "";
@@ -324,8 +532,7 @@
     if (board && board.openers.length) {
       board.openers.forEach((text, i) => {
         const shown = (board.openers_shown || []).includes(i);
-        const li = el("li", shown ? "on" : "", shown ? text : `方向 ${i + 1}（未解锁）`);
-        op.appendChild(li);
+        op.appendChild(el("li", shown ? "on" : "", shown ? text : `方向 ${i + 1}（未解锁）`));
       });
     } else {
       op.appendChild(el("li", "", "开局后可用"));
@@ -333,7 +540,7 @@
 
     const act = $("#actions");
     act.innerHTML = "";
-    const isHost = !!(me && s.host === me.id);
+    const isHost = !!(S.me && s.host === S.me.id);
 
     if (s.phase === "playing") {
       if (amWatching()) {
@@ -346,26 +553,26 @@
       act.appendChild(hint);
 
       const skip = el("button", "", "我这轮跳过");
-      skip.disabled = !(me && s.turn === me.id);
+      skip.disabled = !(S.me && s.turn === S.me.id);
       skip.onclick = () => send({ type: "pass" });
       act.appendChild(skip);
 
       if (isHost) {
-        const revealBtn = el("button", "danger", revealArmed ? "再点一次确认揭底" : "揭底并结束");
-        revealBtn.onclick = () => {
-          if (!revealArmed) {
-            revealArmed = true;
-            renderSide(state);
+        const rev = el("button", "danger", S.revealArmed ? "再点一次确认揭底" : "揭底并结束");
+        rev.onclick = () => {
+          if (!S.revealArmed) {
+            S.revealArmed = true;
+            renderSide(S.state);
             setTimeout(() => {
-              revealArmed = false;
-              if (state) renderSide(state);
+              S.revealArmed = false;
+              if (S.state) renderSide(S.state);
             }, 4000);
             return;
           }
-          revealArmed = false;
+          S.revealArmed = false;
           send({ type: "reveal" });
         };
-        act.appendChild(revealBtn);
+        act.appendChild(rev);
 
         const endBtn = el("button", "", "结束本局 · 回大厅");
         endBtn.onclick = () => send({ type: "end" });
@@ -388,13 +595,34 @@
     }
   }
 
+  function headerMode() {
+    const phase = S.state && S.state.phase;
+    if (!phase || phase === "lobby") return "leave";
+    if (amWatching()) return "leave";
+    const isHost = !!(S.me && S.state.host === S.me.id);
+    if (isHost) return "back";
+    return phase === "playing" ? "watch" : "leave";
+  }
+
+  function renderHeaderBtn() {
+    const btn = $("#leaveBtn");
+    if (!btn) return;
+    const mode = headerMode();
+    if (S.leaveArmed) {
+      btn.textContent =
+        mode === "back" ? "确认结束本局?" : mode === "watch" ? "确认退出本局?" : "确认离开?";
+      return;
+    }
+    btn.textContent = mode === "back" ? "回房间" : mode === "watch" ? "退出本局" : "离开房间";
+  }
+
   function renderComposer(s) {
     const composer = $("#composer");
     const playing = s.phase === "playing";
     composer.hidden = !playing;
     if (!playing) return;
 
-    const myTurn = me && s.turn === me.id;
+    const myTurn = S.me && s.turn === S.me.id;
     const line = $("#turnLine");
     line.innerHTML = "";
 
@@ -403,7 +631,6 @@
       $("#askInput").disabled = true;
       $("#askBtn").disabled = true;
       $("#askInput").placeholder = "旁观中";
-      $("#guessBtn").textContent = "我要说答案";
       return;
     }
 
@@ -418,20 +645,17 @@
       line.appendChild(document.createTextNode("等一等…"));
     }
 
-    const canSend = composeMode === "guess" ? true : !!myTurn;
+    const canSend = S.composeMode === "guess" ? true : !!myTurn;
     $("#askInput").disabled = !canSend;
     $("#askBtn").disabled = !canSend;
     $("#askInput").placeholder =
-      composeMode === "guess"
+      S.composeMode === "guess"
         ? "说出你认为的完整真相（判对直接通关，判错 -2）"
         : myTurn
           ? "问一个能用是／否回答的问题"
           : "还没轮到你，可以先说答案";
-    $("#askBtn").textContent = composeMode === "guess" ? "提交答案" : "提问";
-    $("#guessBtn").textContent = composeMode === "guess" ? "← 回去提问" : "我要说答案";
-    if (document.activeElement !== $("#askInput") && composeMode === "guess") {
-      $("#askInput").focus();
-    }
+    $("#askBtn").textContent = S.composeMode === "guess" ? "提交答案" : "提问";
+    $("#guessBtn").textContent = S.composeMode === "guess" ? "← 回去提问" : "我要说答案";
   }
 
   function showThinking(who, text) {
@@ -445,120 +669,204 @@
     if (nearBottom($("#center"))) scrollDown();
   }
 
-  /* ---------------- 交互 ---------------- */
+  /* ---------------- 管理面板 ---------------- */
 
-  /* ---------------- 退出房间 ---------------- */
-
-  function finishLeave() {
-    leaving = false;
-    leaveArmed = false;
-    const btn = $("#leaveBtn");
-    if (btn) btn.textContent = "退出";
-    if (ws) {
-      try {
-        ws.onclose = null;
-        ws.close();
-      } catch (e) {
-        /* ignore */
-      }
-      ws = null;
-    }
-    state = null;
-    me = null;
-    lastKey = "";
-    lastSeq = 0;
-    $("#feed").innerHTML = "";
-    $("#play").hidden = true;
-    $("#lobby").hidden = true;
-    $("#composer").hidden = true;
-    $("#app").hidden = true;
-    $("#gate").hidden = false;
-    $("#gateTip").textContent = "";
+  async function openAdmin() {
+    show("admin");
+    await loadAdmin();
   }
 
-  function leaveRoom() {
-    if (leaving) return;
-    leaving = true;
+  async function loadAdmin() {
     try {
-      send({ type: "leave" });
+      const d = await api("/api/admin/overview");
+      renderUsers(d.users);
+      renderRoomTable(d.rooms);
+      renderAudit(d.audit);
     } catch (e) {
-      /* ignore */
+      toast(e.message);
     }
-    // 服务端没回（断网、进程卡住）也照样退回登录页
-    setTimeout(() => {
-      if (leaving) finishLeave();
-    }, 800);
   }
 
-  // 房主在局内点这里 = 结束本局、回到房间大厅（人留在房间）
-  // 其他人点一次 = 退出本局但留在房间旁观
-  // 大厅里点 = 真正离开房间
-  function amWatching() {
-    if (!state || !me) return false;
-    const p = (state.players || []).find((x) => x.id === me.id);
-    return !!(p && p.watching);
+  function userAction(uid, action) {
+    api(`/api/admin/user/${uid}/${action}`, { method: "POST" })
+      .then(loadAdmin)
+      .catch((e) => toast(e.message));
   }
 
-  function headerMode() {
-    const phase = state && state.phase;
-    if (!phase || phase === "lobby") return "leave";
-    if (amWatching()) return "leave";
-    const isHost = !!(me && state.host === me.id);
-    if (isHost) return "back";
-    return phase === "playing" ? "watch" : "leave";
+  function renderUsers(users) {
+    const box = $("#userTable");
+    box.innerHTML = "";
+    $("#userCount").textContent = `${users.length} 个`;
+    users.forEach((u) => {
+      const row = el("div", "trow");
+      const name = el("div", "tcell grow");
+      name.appendChild(el("b", "", u.username));
+      if (u.role === "admin") name.appendChild(el("span", "chip amber", "管理员"));
+      if (u.id === (S.me && S.me.id)) name.appendChild(el("span", "chip", "我"));
+      row.appendChild(name);
+
+      const st = { pending: "待审核", active: "正常", banned: "已封禁", rejected: "已拒绝" }[u.status] || u.status;
+      row.appendChild(el("span", "tcell st-" + u.status, st));
+      row.appendChild(el("span", "tcell dim", u.online ? "在线" : "离线"));
+
+      const acts = el("div", "tcell acts");
+      if (u.status === "pending") {
+        acts.appendChild(btn("批准", "ok", () => userAction(u.id, "approve")));
+        acts.appendChild(btn("拒绝", "danger", () => userAction(u.id, "reject")));
+      }
+      if (u.status === "active" && u.role !== "admin") {
+        acts.appendChild(btn("封禁", "danger", () => userAction(u.id, "ban")));
+      }
+      if (u.status === "banned") {
+        acts.appendChild(btn("解封", "ok", () => userAction(u.id, "unban")));
+      }
+      if (u.online) {
+        acts.appendChild(
+          btn("踢出房间", "", () =>
+            api(`/api/admin/kick/${u.id}`, { method: "POST" }).then(loadAdmin).catch((e) => toast(e.message))
+          )
+        );
+      }
+      if (acts.childNodes.length) row.appendChild(acts);
+      box.appendChild(row);
+    });
   }
 
-  function renderHeaderBtn() {
-    const btn = $("#leaveBtn");
-    if (!btn) return;
-    const mode = headerMode();
-    if (leaving) {
-      btn.textContent = "离开中…";
-      return;
-    }
-    if (leaveArmed) {
-      btn.textContent =
-        mode === "back" ? "确认结束本局?" : mode === "watch" ? "确认退出本局?" : "确认离开?";
-      return;
-    }
-    btn.textContent =
-      mode === "back" ? "回房间" : mode === "watch" ? "退出本局" : "离开房间";
+  function btn(text, cls, onClick) {
+    const b = el("button", "mini " + (cls || ""), text);
+    b.onclick = onClick;
+    return b;
   }
+
+  function renderRoomTable(rooms) {
+    const box = $("#roomTable");
+    box.innerHTML = "";
+    rooms.forEach((r) => {
+      const row = el("div", "trow");
+      const name = el("div", "tcell grow");
+      name.appendChild(el("b", "", r.name));
+      name.appendChild(el("span", "rc-code", r.code));
+      if (r.has_password) name.appendChild(el("span", "chip", "🔒"));
+      row.appendChild(name);
+      row.appendChild(el("span", "tcell dim", "房主 " + r.host));
+      row.appendChild(
+        el("span", "tcell st-" + r.status, { pending: "待批准", active: "开放", closed: "已关闭" }[r.status] || r.status)
+      );
+      row.appendChild(el("span", "tcell dim", r.online ? `${r.online} 人` : "-"));
+
+      const acts = el("div", "tcell acts");
+      if (r.status === "pending") {
+        acts.appendChild(
+          btn("批准", "ok", () =>
+            api(`/api/admin/room/${r.code}/approve`, { method: "POST" }).then(loadAdmin).catch((e) => toast(e.message))
+          )
+        );
+      }
+      if (r.status === "active") {
+        acts.appendChild(
+          btn("关闭", "danger", () =>
+            api(`/api/admin/room/${r.code}/close`, { method: "POST" }).then(loadAdmin).catch((e) => toast(e.message))
+          )
+        );
+      }
+      if (acts.childNodes.length) row.appendChild(acts);
+      box.appendChild(row);
+    });
+  }
+
+  function renderAudit(list) {
+    const box = $("#auditList");
+    box.innerHTML = "";
+    list.forEach((a) => {
+      const when = new Date(a.at * 1000).toLocaleString("zh-CN", { hour12: false });
+      box.appendChild(el("div", "auditrow", `${when}  ${a.who}  ${a.action}  ${a.detail || ""}`));
+    });
+  }
+
+  /* ---------------- 交互绑定 ---------------- */
+
+  $("#tabLogin").onclick = () => setAuthMode("login");
+  $("#tabRegister").onclick = () => setAuthMode("register");
+  $("#authGo").onclick = doAuth;
+  $("#authPass").addEventListener("keydown", (e) => e.key === "Enter" && doAuth());
+  $("#authPass2").addEventListener("keydown", (e) => e.key === "Enter" && doAuth());
+
+  $("#logoutBtn").onclick = logout;
+  $("#adminBtn").onclick = openAdmin;
+  $("#adminClose").onclick = () => {
+    show("home");
+    loadRooms();
+  };
+  $("#adminRefresh").onclick = loadAdmin;
+  $("#refreshBtn").onclick = loadRooms;
+
+  $("#newRoomBtn").onclick = () => {
+    $("#newRoomForm").hidden = false;
+    $("#roomHint").textContent = S.me && S.me.role === "admin" ? "" : "普通玩家建房需要管理员批准。";
+    $("#roomName").focus();
+  };
+  $("#cancelRoomBtn").onclick = () => {
+    $("#newRoomForm").hidden = true;
+  };
+  $("#createRoomBtn").onclick = async () => {
+    const name = $("#roomName").value.trim();
+    const password = $("#roomPass").value;
+    if (!name) return toast("先给房间起个名字");
+    try {
+      const r = await api("/api/rooms", { method: "POST", body: { name, password } });
+      toast(r.message);
+      $("#newRoomForm").hidden = true;
+      $("#roomName").value = "";
+      $("#roomPass").value = "";
+      await loadRooms();
+    } catch (e) {
+      toast(e.message);
+    }
+  };
+
+  $("#pwdGo").onclick = submitPwd;
+  $("#pwdInput").addEventListener("keydown", (e) => e.key === "Enter" && submitPwd());
+  $("#pwdCancel").onclick = () => {
+    $("#pwdModal").hidden = true;
+    S.pendingRoom = null;
+  };
 
   $("#leaveBtn").onclick = () => {
-    if (leaving) return;
     const mode = headerMode();
-    // 退出本局是可逆的（能回来玩），不用二次确认
     if (mode === "watch") {
       send({ type: "watch" });
       return;
     }
-    if (!leaveArmed) {
-      leaveArmed = true;
+    if (!S.leaveArmed) {
+      S.leaveArmed = true;
       renderHeaderBtn();
       setTimeout(() => {
-        leaveArmed = false;
+        S.leaveArmed = false;
         renderHeaderBtn();
       }, 3000);
       return;
     }
-    leaveArmed = false;
+    S.leaveArmed = false;
     if (mode === "back") {
       send({ type: "end" });
       renderHeaderBtn();
       return;
     }
-    leaveRoom();
+    // 离开房间：断开连接回房间列表
+    S.leaving = true;
+    send({ type: "leave" });
+    setTimeout(() => {
+      if (S.leaving) {
+        closeWs();
+        S.leaving = false;
+        enterHome();
+      }
+    }, 800);
   };
 
-  $("#enterBtn").onclick = connect;
-  $("#nameInput").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") connect();
-  });
-
   function setMode(m) {
-    composeMode = m;
-    if (state) renderComposer(state);
+    S.composeMode = m;
+    if (S.state) renderComposer(S.state);
     $("#askInput").focus();
   }
 
@@ -566,10 +874,10 @@
     const input = $("#askInput");
     const text = input.value.trim();
     if (!text) return;
-    send({ type: composeMode === "guess" ? "guess" : "ask", text });
+    send({ type: S.composeMode === "guess" ? "guess" : "ask", text });
     input.value = "";
     input.style.height = "auto";
-    if (composeMode === "guess") setMode("ask");
+    if (S.composeMode === "guess") setMode("ask");
   }
 
   $("#askBtn").onclick = submitAsk;
@@ -583,8 +891,7 @@
     e.target.style.height = "auto";
     e.target.style.height = Math.min(e.target.scrollHeight, 120) + "px";
   });
-
-  $("#guessBtn").onclick = () => setMode(composeMode === "guess" ? "ask" : "guess");
+  $("#guessBtn").onclick = () => setMode(S.composeMode === "guess" ? "ask" : "guess");
 
   /* ---------------- 启动 ---------------- */
 
@@ -592,11 +899,11 @@
     .then((r) => r.json())
     .then((s) => {
       const tag = $("#llmTag");
+      if (!tag) return;
       tag.textContent = s.llm_ready ? `主持人 ${s.model}` : "主持人未配置";
       tag.classList.add(s.llm_ready ? "live" : "dead");
     })
     .catch(() => {});
 
-  const autoName = qs.get("name");
-  if (autoName) connect();
+  boot();
 })();
