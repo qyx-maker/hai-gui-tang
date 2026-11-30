@@ -27,6 +27,8 @@
     leaveArmed: false,
     leaving: false,
     pendingRoom: null,
+    managedRoom: null,
+    creatorRoom: null,
     adminTimer: null,
   };
 
@@ -161,11 +163,14 @@
     closeWs();
     S.state = null;
     S.room = null;
+    S.creatorRoom = null;
+    S.puzzles = null;
     S.lastKey = "";
     S.lastSeq = 0;
     $("#feed").innerHTML = "";
     $("#whoTag").textContent = S.me.username + (S.me.role === "admin" ? " · 管理员" : "");
     $("#adminBtn").hidden = S.me.role !== "admin";
+    $("#refreshBtn").hidden = S.me.role !== "admin";
     show("home");
     await loadRooms();
   }
@@ -182,8 +187,9 @@
   function renderRooms(rooms) {
     const box = $("#roomList");
     box.innerHTML = "";
+    $("#newRoomBtn").disabled = S.me.role !== "admin" && rooms.some((r) => r.mine);
     if (!rooms.length) {
-      box.appendChild(el("p", "empty", "还没有房间。管理员建一个，或者你申请一个。"));
+      box.appendChild(el("p", "empty", "你还没有自建房间。也可以用朋友给的房间码加入。"));
       return;
     }
     rooms.forEach((r) => {
@@ -204,7 +210,14 @@
         card.appendChild(el("div", "rc-status", "等待管理员批准"));
       }
       card.onclick = () => pickRoom(r);
-      box.appendChild(card);
+      const room = el("div", "room-entry");
+      room.appendChild(card);
+      if (r.can_manage) {
+        const manage = el("button", "ghost", "管理房间");
+        manage.onclick = () => openRoomManagement(r);
+        room.appendChild(manage);
+      }
+      box.appendChild(room);
     });
   }
 
@@ -220,22 +233,31 @@
     }
   }
 
-  function openPwd(r) {
+  function openPwd(r = null) {
     S.pendingRoom = r;
-    $("#pwdTitle").textContent = r.name;
-    $("#pwdDesc").textContent = "这个房间设置了口令，问房主要。";
+    $("#pwdTitle").textContent = r ? r.name : "加入房间";
+    $("#pwdDesc").textContent = r ? "这个房间设有口令。" : "";
+    $("#joinCode").hidden = !!r;
+    $("#joinCode").value = "";
     $("#pwdInput").value = "";
     $("#pwdMsg").textContent = "";
+    $("#pwdGo").disabled = false;
     $("#pwdModal").hidden = false;
-    setTimeout(() => $("#pwdInput").focus(), 50);
+    (r ? $("#pwdInput") : $("#joinCode")).focus();
   }
 
   function submitPwd() {
     const r = S.pendingRoom;
-    if (!r) return;
+    if ($("#pwdGo").disabled) return;
+    const code = r?.code || $("#joinCode").value.trim().toLowerCase();
+    if (!/^[a-z0-9]{6}$/.test(code)) {
+      $("#pwdMsg").textContent = "请输入 6 位房间码";
+      return;
+    }
     const pwd = $("#pwdInput").value;
-    $("#pwdModal").hidden = true;
-    enterRoom(r.code, pwd, r.name);
+    $("#pwdGo").disabled = true;
+    $("#pwdMsg").textContent = "正在加入…";
+    enterRoom(code, pwd, r?.name || "");
   }
 
   /* ---------------- WebSocket ---------------- */
@@ -275,10 +297,15 @@
     ws.onclose = () => {
       if (S.ws !== ws) return;
       S.ws = null;
-      if (S.view === "game" && S.room && !S.leaving) {
+      if (!$("#pwdModal").hidden) {
+        $("#pwdGo").disabled = false;
+        $("#pwdMsg").textContent = "连接中断，请重试";
+      }
+      const inRoom = () => S.view === "game" || (S.view === "creator" && S.creatorRoom?.back === "game");
+      if (inRoom() && S.room && !S.leaving) {
         toast("连接断开，2 秒后重连…");
         setTimeout(() => {
-          if (S.view === "game" && S.room && !S.ws) {
+          if (inRoom() && S.room && !S.ws) {
             enterRoom(S.room.code, S.room.password, S.room.name);
           }
         }, 2000);
@@ -293,11 +320,14 @@
         break;
       case "entered":
         S.room = { ...S.room, code: msg.room, name: msg.name };
+        S.puzzles = null;
+        $("#puzzleList").replaceChildren();
         $("#roomTag").textContent = " " + msg.name;
         $("#pwdModal").hidden = true;
-        show("game");
+        if (S.view !== "creator") show("game");
         break;
       case "state":
+        if (msg.puzzles_changed) S.puzzles = null;
         S.privateRound = msg.private || {};
         render(msg.state);
         break;
@@ -305,7 +335,12 @@
         showThinking(msg.who, msg.text);
         break;
       case "error":
-        toast(msg.message);
+        if (!$("#pwdModal").hidden) {
+          $("#pwdGo").disabled = false;
+          $("#pwdMsg").textContent = msg.message;
+        } else {
+          toast(msg.message);
+        }
         break;
       case "kicked":
         toast(msg.message || "你被移出了房间");
@@ -375,11 +410,10 @@
   }
 
   async function loadPuzzles() {
-    if (!S.puzzles) {
-      const data = await api("/api/puzzles");
-      S.puzzles = data.puzzles || [];
-    }
-    return S.puzzles;
+    const code = S.room?.code;
+    if (!code || S.puzzles) return;
+    const data = await api(`/api/rooms/${code}/puzzles`);
+    if (S.room?.code === code) S.puzzles = data.puzzles || [];
   }
 
   function renderPuzzles(filter) {
@@ -392,7 +426,7 @@
     for (const [label, match] of [
       ["我加的", (p) => p.mine],
       ["内置", (p) => !p.mine && p.source === "builtin"],
-      ["大家加的", (p) => !p.mine && p.source === "custom"],
+      ["房间投稿", (p) => !p.mine && p.source === "custom"],
     ]) {
       const items = (S.puzzles || []).filter(match).filter((p) => {
         if (!q) return true;
@@ -431,9 +465,10 @@
     try {
       await loadPuzzles();
     } catch (e) {
-      toast("汤列表加载失败：" + e.message);
+      if (S.room?.code === s.room) toast("汤列表加载失败：" + e.message);
       return;
     }
+    if (S.room?.code !== s.room || S.state?.phase !== "lobby") return;
     const box = $("#puzzleList");
     if (!box.dataset.bound) {
       box.dataset.bound = "1";
@@ -973,12 +1008,8 @@
           )
         );
       }
-      if (r.status === "active") {
-        acts.appendChild(
-          mini("关闭", "danger", () =>
-            api(`/api/admin/room/${r.code}/close`, { method: "POST" }).then(loadAdmin).catch((e) => toast(e.message))
-          )
-        );
+      if (r.status !== "closed") {
+        acts.appendChild(mini("管理", "", () => openRoomManagement(r)));
       }
       if (acts.childNodes.length) row.appendChild(acts);
       box.appendChild(row);
@@ -1048,6 +1079,7 @@
   };
   $("#adminRefresh").onclick = loadAdmin;
   $("#refreshBtn").onclick = loadRooms;
+  $("#joinRoomBtn").onclick = () => openPwd();
 
   $("#createUserBtn").onclick = async () => {
     const username = $("#newUserName").value.trim();
@@ -1068,7 +1100,7 @@
 
   $("#newRoomBtn").onclick = () => {
     $("#newRoomForm").hidden = false;
-    $("#roomHint").textContent = S.me && S.me.role === "admin" ? "" : "普通玩家建房需要管理员批准。";
+    $("#roomHint").textContent = S.me.role === "admin" ? "" : "每位玩家可创建一个房间，管理员批准后即可邀请朋友。";
     $("#roomName").focus();
   };
   $("#cancelRoomBtn").onclick = () => {
@@ -1092,9 +1124,81 @@
 
   $("#pwdGo").onclick = submitPwd;
   $("#pwdInput").addEventListener("keydown", (e) => e.key === "Enter" && submitPwd());
+  $("#joinCode").addEventListener("keydown", (e) => e.key === "Enter" && submitPwd());
   $("#pwdCancel").onclick = () => {
+    if (!$("#pwdGo").disabled || S.view === "home") closeWs();
     $("#pwdModal").hidden = true;
     S.pendingRoom = null;
+  };
+
+  function openRoomManagement(room) {
+    S.managedRoom = room;
+    $("#managedRoomCode").textContent = `房间码 ${room.code}`;
+    $("#managedRoomName").value = room.name;
+    $("#managedRoomPassword").value = "";
+    $("#clearRoomPassword").checked = false;
+    $("#clearRoomPassword").disabled = !room.has_password;
+    $("#roomManageMsg").textContent = "";
+    $("#roomManageClose").textContent = "关闭房间";
+    $("#roomManageModal").hidden = false;
+  }
+
+  function refreshManagedRooms() {
+    if (S.view === "admin") loadAdmin();
+    else loadRooms();
+  }
+
+  $("#roomManageCancel").onclick = () => {
+    $("#roomManageModal").hidden = true;
+    S.managedRoom = null;
+  };
+
+  $("#roomManageSave").onclick = async () => {
+    const room = S.managedRoom;
+    if (!room) return;
+    const name = $("#managedRoomName").value.trim();
+    const password = $("#managedRoomPassword").value;
+    const body = { name };
+    if ($("#clearRoomPassword").checked) body.password = "";
+    else if (password) body.password = password;
+    try {
+      const r = await api(`/api/rooms/${room.code}`, { method: "PATCH", body });
+      if (S.managedRoom === room) {
+        openRoomManagement(r.room);
+        $("#roomManageMsg").textContent = r.message;
+      }
+      refreshManagedRooms();
+    } catch (e) {
+      if (S.managedRoom === room) $("#roomManageMsg").textContent = e.message;
+    }
+  };
+
+  $("#roomManageClose").onclick = async () => {
+    const room = S.managedRoom;
+    if (!room) return;
+    const button = $("#roomManageClose");
+    if (button.textContent === "关闭房间") {
+      button.textContent = "确认关闭";
+      $("#roomManageMsg").textContent = "关闭后，房间码失效，已在房里的玩家会退出。";
+      return;
+    }
+    button.disabled = true;
+    try {
+      await api(`/api/rooms/${room.code}/close`, { method: "POST" });
+      if (S.managedRoom === room) $("#roomManageCancel").click();
+      refreshManagedRooms();
+    } catch (e) {
+      if (S.managedRoom === room) $("#roomManageMsg").textContent = e.message;
+    } finally {
+      button.disabled = false;
+    }
+  };
+
+  $("#roomManageCreator").onclick = () => {
+    const room = S.managedRoom;
+    if (!room) return;
+    $("#roomManageCancel").click();
+    openCreator(room, S.view);
   };
 
   $("#leaveBtn").onclick = () => {
@@ -1222,14 +1326,30 @@
     $("#ppVal").textContent = C.pp;
   };
 
-  $("#creatorBtn").onclick = () => {
+  function openCreator(room, back) {
+    if (S.creatorRoom?.code !== room.code) resetEditor();
+    S.creatorRoom = { code: room.code, back };
+    $("#creatorRoomName").textContent = room.name;
     show("creator");
     loadMyPuzzles();
+  }
+
+  $("#roomCreatorBtn").onclick = () => {
+    if (S.room && S.state?.room === S.room.code) openCreator(S.room, "game");
   };
 
   $("#creatorBack").onclick = () => {
-    show("home");
-    loadRooms();
+    const back = S.creatorRoom?.back;
+    if (back === "game" && S.room?.code === S.creatorRoom.code) {
+      show("game");
+      if (S.state?.phase === "lobby") renderLobby(S.state);
+    } else if (back === "admin") {
+      show("admin");
+      loadAdmin();
+    } else {
+      show("home");
+      loadRooms();
+    }
   };
 
   function applyDraft(d) {
@@ -1282,6 +1402,7 @@
   $("#pzAnalyze").onclick = async () => {
     const body = puzzleDraftInput();
     const editing = C.editingId;
+    const code = S.creatorRoom?.code;
     const msg = $("#pzMsg");
     if (Math.max(body.inspiration.length, body.truth.length) < 5) {
       msg.className = "msg bad";
@@ -1299,7 +1420,7 @@
         body,
       });
 
-      if (editing !== C.editingId || JSON.stringify(body) !== JSON.stringify(puzzleDraftInput())) {
+      if (code !== S.creatorRoom?.code || editing !== C.editingId || JSON.stringify(body) !== JSON.stringify(puzzleDraftInput())) {
         toast("草稿已有新改动，请重新整理");
         return;
       }
@@ -1353,8 +1474,10 @@
   }
 
   async function startEdit(p) {
+    const code = S.creatorRoom?.code;
     try {
       const r = await api(`/api/puzzles/${p.id}`);
+      if (S.creatorRoom?.code !== code) return;
       const full = r.puzzle;
       resetEditor();
       C.editingId = p.id;
@@ -1371,6 +1494,8 @@
 
   $("#pzSave").onclick = async () => {
     if ($("#pzAnalyze").disabled) return;
+    const code = S.creatorRoom?.code;
+    if (!code) return;
     const msg = $("#pzSaveMsg");
     const { title, surface, truth, direction, twist, hidden_info } = puzzleDraftInput();
     const body = {
@@ -1396,10 +1521,11 @@
     const btn = $("#pzSave");
     btn.disabled = true;
     try {
-      const r = await api(editing ? `/api/puzzles/${editing}` : "/api/puzzles", {
+      const r = await api(editing ? `/api/puzzles/${editing}` : `/api/rooms/${code}/puzzles`, {
         method: editing ? "PUT" : "POST",
         body,
       });
+      if (S.creatorRoom?.code !== code) return;
       msg.className = "msg ok";
       msg.textContent = r.message || "已保存";
       resetEditor();
@@ -1416,11 +1542,13 @@
 
   async function loadMyPuzzles() {
     const box = $("#myPuzzles");
+    const code = S.creatorRoom?.code;
+    if (!code) return;
     box.innerHTML = "";
     try {
-      const r = await api("/api/puzzles");
-      S.puzzles = r.puzzles || [];
-      const mine = S.puzzles.filter((p) => p.mine);
+      const r = await api(`/api/rooms/${code}/puzzles`);
+      if (S.creatorRoom?.code !== code) return;
+      const mine = (r.puzzles || []).filter((p) => p.mine);
       if (!mine.length) {
         box.innerHTML = '<p class="hint">还没有。上面写一碗试试。</p>';
         return;
@@ -1429,16 +1557,16 @@
         const card = el("div", "mycard");
         const left = el("div");
         left.appendChild(el("div", "t", p.title));
-        const isPub = p.status === "active";
+        const isPub = p.room_scoped && p.status === "active";
         const meta = (pub) =>
-          `${p.type} · ${p.flavor} · ${p.difficulty} · 每人 ${p.per_player} 问 · ${pub ? "公开" : "私有"}`;
+          `${p.type} · ${p.flavor} · ${p.difficulty} · 每人 ${p.per_player} 问 · ${p.room_scoped ? (pub ? "房内可见" : "仅作者") : "旧汤 · 仅作者"}`;
         left.appendChild(el("div", "m", meta(isPub)));
 
         const right = el("div", "myacts");
 
-        const vis = el("button", "vis", isPub ? "公开" : "私有");
+        const vis = el("button", "vis", isPub ? "房内可见" : "仅作者");
         vis.classList.toggle("on", isPub);
-        vis.title = isPub ? "点一下收回，只有你自己能选" : "点一下公开，所有人都能选";
+        vis.title = isPub ? "收回为仅作者可见" : "让本房间可以选这碗汤";
         vis.onclick = async () => {
           const next = p.status !== "active";
           try {
@@ -1447,7 +1575,7 @@
               body: { public: next },
             });
             p.status = r2.status;
-            vis.textContent = next ? "公开" : "私有";
+            vis.textContent = next ? "房内可见" : "仅作者";
             vis.classList.toggle("on", next);
             left.querySelector(".m").textContent = meta(next);
             S.puzzles = null;
@@ -1485,7 +1613,7 @@
           }
         };
 
-        right.appendChild(vis);
+        if (p.room_scoped) right.appendChild(vis);
         right.appendChild(edit);
         right.appendChild(del);
         card.appendChild(left);

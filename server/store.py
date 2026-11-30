@@ -38,6 +38,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -145,6 +146,7 @@ puzzles = Table(
     Column("hidden_info", Text),
     Column("status", String(16), nullable=False, default="active"),
     Column("owner_id", Integer),  # NULL = 内置汤；有值 = 谁加的自定义汤
+    Column("room_code", String(16), index=True),
     Column("source", String(16), nullable=False, default="builtin"),  # builtin | custom
     Column("created_at", Float, nullable=False),
 )
@@ -207,6 +209,7 @@ def _migrate(eng) -> None:
         "puzzles",
         [
             ("owner_id", "INTEGER"),
+            ("room_code", "VARCHAR(16)"),
             ("source", "VARCHAR(16) DEFAULT 'builtin'"),
             ("keystones", "JSON"),
             ("accepted", "JSON"),
@@ -456,10 +459,16 @@ def _gen_code() -> str:
     return "".join(secrets.choice(alphabet) for _ in range(6))
 
 
-def create_room(name: str, host_id: int, password: str | None = None, status: str = "pending") -> dict:
+class RoomLimitError(ValueError):
+    pass
+
+
+def create_room(
+    name: str, host_id: int, password: str | None = None, status: str = "pending", *, limited: bool = False,
+) -> dict:
     name = (name or "").strip()[:20] or "未命名房间"
-    if password and len(password) < 4:
-        raise ValueError("房间口令至少 4 位")
+    if password and not 4 <= len(password) <= 128:
+        raise ValueError("房间口令需为 4–128 位")
     ph = ps = None
     if password:
         ph, ps = _hash(password)
@@ -468,9 +477,11 @@ def create_room(name: str, host_id: int, password: str | None = None, status: st
         code = _gen_code()
         try:
             with eng.begin() as c:
-                dup = c.scalar(select(func.count()).select_from(rooms).where(rooms.c.code == code))
-                if dup:
-                    continue
+                if limited:
+                    # 先锁这位创建者再查额度，防止两个建房请求同时通过。
+                    c.execute(update(users).where(users.c.id == host_id).values(id=users.c.id))
+                    if c.scalar(select(rooms.c.id).where(rooms.c.host_id == host_id, rooms.c.status != "closed").limit(1)):
+                        raise RoomLimitError("你已有一个房间，关闭后才能创建新房间")
                 c.execute(
                     insert(rooms).values(
                         code=code, name=name, host_id=host_id, pass_hash=ph, pass_salt=ps,
@@ -483,7 +494,7 @@ def create_room(name: str, host_id: int, password: str | None = None, status: st
                     )
                 )
             return {"code": code, "name": name, "status": status}
-        except Exception:  # noqa: BLE001  唯一键冲突时重试
+        except IntegrityError:  # 房间码唯一键冲突时重试
             continue
     raise RuntimeError("生成房间码失败，请重试")
 
@@ -506,20 +517,40 @@ def get_room(code: str) -> dict | None:
         return _row(c.execute(_ROOM_SELECT.where(rooms.c.code == code)).first())
 
 
-def list_rooms(status: str | None = None) -> list[dict]:
+def list_rooms(status: str | None = None, *, host_id: int | None = None) -> list[dict]:
     stmt = _ROOM_SELECT.order_by(rooms.c.created_at.desc())
     if status:
         stmt = stmt.where(rooms.c.status == status)
+    if host_id is not None:
+        stmt = stmt.where(rooms.c.host_id == host_id)
     with engine().connect() as c:
         return _rows(c.execute(stmt).all())
 
 
-def set_room_status(code: str, status: str, actor_id: int | None = None) -> None:
+def set_room_status(code: str, status: str, actor_id: int | None = None) -> bool:
     with engine().begin() as c:
-        c.execute(update(rooms).where(rooms.c.code == code).values(status=status))
+        allowed = rooms.c.status == "pending" if status == "active" else rooms.c.status != "closed"
+        if not c.execute(update(rooms).where(rooms.c.code == code, allowed).values(status=status)).rowcount:
+            return False
         c.execute(
             insert(audit_log).values(at=time.time(), actor_id=actor_id, action=f"room_{status}", detail=code)
         )
+    return True
+
+
+def update_room(code: str, actor_id: int, *, name: str, password: str | None = None) -> None:
+    name = name.strip()
+    if not name or len(name) > 20:
+        raise ValueError("房间名需为 1–20 字")
+    if password and not 4 <= len(password) <= 128:
+        raise ValueError("房间口令需为 4–128 位")
+    values = {"name": name}
+    if password is not None:
+        values["pass_hash"], values["pass_salt"] = _hash(password) if password else (None, None)
+    with engine().begin() as c:
+        if not c.execute(update(rooms).where(rooms.c.code == code, rooms.c.status != "closed").values(**values)).rowcount:
+            raise ValueError("房间已关闭")
+        c.execute(insert(audit_log).values(at=time.time(), actor_id=actor_id, action="room_update", detail=code))
 
 
 def check_room_password(row: dict, password: str) -> bool:
@@ -585,6 +616,7 @@ def recent_usage(user_id: int, limit: int = 10) -> list[dict]:
 def delete_user(user_id: int) -> None:
     """删账号：先清他名下的房间，再删会话和账号。用量记录保留（审计用）。"""
     with engine().begin() as c:
+        c.execute(delete(puzzles).where(puzzles.c.room_code.in_(select(rooms.c.code).where(rooms.c.host_id == user_id))))
         c.execute(delete(rooms).where(rooms.c.host_id == user_id))
         c.execute(delete(sessions).where(sessions.c.user_id == user_id))
         c.execute(delete(users).where(users.c.id == user_id))
@@ -649,32 +681,29 @@ def list_puzzles(include_hidden: bool = False) -> list[dict]:
         return _rows(c.execute(stmt.order_by(puzzles.c.created_at)).all())
 
 
-def list_puzzles_for(user: dict | None = None) -> list[dict]:
-    """谁该看到哪些汤：内置 active + 自己的私有汤；管理员看全部（hidden 除外）。"""
-    stmt = select(puzzles)
-    if user and user.get("role") == "admin":
-        stmt = stmt.where(puzzles.c.status != "hidden")
-    elif user:
-        stmt = stmt.where(
-            or_(
-                puzzles.c.status == "active",
-                and_(puzzles.c.owner_id == user["id"], puzzles.c.status == "private"),
-            )
-        )
-    else:
-        stmt = stmt.where(puzzles.c.status == "active")
+def list_puzzles_for(user: dict, room: dict | None = None) -> list[dict]:
+    """查询内置题与当前房间的题。没有房间时，仅额外读取自己的旧汤。"""
+    scopes = [and_(puzzles.c.source == "builtin", puzzles.c.room_code.is_(None))]
+    if room:
+        scopes.append(puzzles.c.room_code == room["code"])
+    if room is None or room["host_id"] == user["id"]:
+        scopes.append(and_(puzzles.c.room_code.is_(None), puzzles.c.owner_id == user["id"]))
+    stmt = select(puzzles).where(or_(*scopes))
     with engine().connect() as c:
-        return _rows(c.execute(stmt.order_by(puzzles.c.created_at)).all())
+        rows = _rows(c.execute(stmt.order_by(puzzles.c.created_at)).all())
+    return [p for p in rows if can_use_puzzle(p, user, room)]
 
 
-def can_use_puzzle(p: dict | None, user: dict | None) -> bool:
-    if not p:
+def can_use_puzzle(p: dict | None, user: dict, room: dict | None = None) -> bool:
+    if not p or p["status"] == "hidden":
         return False
-    if p.get("status") == "active":
-        return True
-    if user and user.get("role") == "admin":
-        return True
-    return bool(user and p.get("owner_id") == user.get("id"))
+    if p["source"] == "builtin":
+        return p["status"] == "active"
+    if not p["room_code"]:
+        return p["owner_id"] == user["id"] and (room is None or room["host_id"] == user["id"])
+    return bool(room and p["room_code"] == room["code"] and (
+        p["status"] == "active" or p["owner_id"] == user["id"] or user["role"] == "admin"
+    ))
 
 
 def create_custom_puzzle(owner_id: int, data: dict) -> dict:
@@ -703,6 +732,7 @@ def create_custom_puzzle(owner_id: int, data: dict) -> dict:
                 hidden_info=data.get("hidden_info") or "",
                 status=data.get("status") or "private",
                 owner_id=owner_id,
+                room_code=data.get("room_code"),
                 source="custom",
                 created_at=time.time(),
             )

@@ -95,7 +95,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="海龟汤 · 联机版", version="0.11.0", lifespan=lifespan)
+app = FastAPI(title="海龟汤 · 联机版", version="0.12.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(WEB)), name="static")
 
 
@@ -195,14 +195,25 @@ async def api_status():
 @app.get("/api/puzzles")
 async def api_puzzles(req: Request):
     user = cur_user(req)
+    return _puzzle_cards(user)
+
+
+def _puzzle_cards(user: dict, room: dict | None = None) -> dict:
     out = []
-    for p in store.list_puzzles_for(user):
+    for p in store.list_puzzles_for(user, room):
         card = puzzles.public_card(p)
         card["mine"] = p.get("owner_id") == user["id"]
         card["source"] = p.get("source") or "builtin"
         card["status"] = p.get("status")
+        card["room_scoped"] = bool(p.get("room_code"))
         out.append(card)
     return {"puzzles": out}
+
+
+@app.get("/api/rooms/{code}/puzzles")
+async def api_room_puzzles(code: str, req: Request):
+    user = cur_user(req)
+    return _puzzle_cards(user, _room_access(code, user))
 
 
 @app.post("/api/puzzles/analyze")
@@ -261,8 +272,23 @@ def _puzzle_author_notes(body: CustomPuzzle) -> dict:
 
 @app.post("/api/puzzles")
 async def api_create_puzzle(body: CustomPuzzle, req: Request):
-    """保存自定义汤：只进数据库，不改代码里的内置题库。默认私有（只有作者和管理员能选）。"""
     user = cur_user(req)
+    code = USER_ROOM.get(user["id"])
+    if not code:
+        own = [row for row in store.list_rooms(host_id=user["id"]) if row["status"] != "closed"]
+        if len(own) != 1:
+            raise HTTPException(400, "请先选择要提交新汤的房间")
+        code = own[0]["code"]
+    return await _create_room_puzzle(body, user, _room_access(code, user))
+
+
+@app.post("/api/rooms/{code}/puzzles")
+async def api_create_room_puzzle(code: str, body: CustomPuzzle, req: Request):
+    user = cur_user(req)
+    return await _create_room_puzzle(body, user, _room_access(code, user))
+
+
+async def _create_room_puzzle(body: CustomPuzzle, user: dict, room: dict) -> dict:
     surface = (body.surface or "").strip()
     truth = (body.truth or "").strip()
     if len(surface) < 10 or len(truth) < 10:
@@ -288,27 +314,25 @@ async def api_create_puzzle(body: CustomPuzzle, req: Request):
             "accepted": body.accepted or [],
             "reject": body.reject or [],
             **_puzzle_author_notes(body),
-            "status": "private",
+            "room_code": room["code"],
+            "status": "active",
         },
     )
     card = puzzles.public_card(p)
     card["mine"] = True
     card["source"] = "custom"
-    return {"ok": True, "puzzle": card, "message": "已保存，房间选汤时能看到它"}
+    await _room_puzzles_changed(room["code"])
+    return {"ok": True, "puzzle": card, "message": "已提交，只有本房间可以选这碗汤"}
 
 
 @app.delete("/api/puzzles/{pid}")
 async def api_delete_puzzle(pid: str, req: Request):
     user = cur_user(req)
     p = store.get_puzzle(pid)
-    if not p:
-        raise HTTPException(404, "没有这碗汤")
-    if (p.get("source") or "builtin") == "builtin":
-        raise HTTPException(403, "内置汤不能删")
-    if p.get("owner_id") != user["id"] and user["role"] != "admin":
-        raise HTTPException(403, "只能删自己加的汤")
+    _assert_can_edit(p, user)
     store.delete_puzzle(pid)
     store.audit(user["id"], "puzzle_delete", pid)
+    await _room_puzzles_changed(p["room_code"])
     return {"ok": True, "message": "已删除"}
 
 
@@ -321,6 +345,8 @@ async def api_get_puzzle(pid: str, req: Request):
         raise HTTPException(404, "没有这碗汤")
     if p.get("owner_id") != user["id"] and user["role"] != "admin":
         raise HTTPException(403, "只能看自己加的汤")
+    if p.get("room_code"):
+        _room_access(p["room_code"], user)
     full = puzzles.public_card(p)
     full.update(
         {
@@ -349,6 +375,8 @@ def _assert_can_edit(p: dict | None, user: dict) -> None:
         raise HTTPException(403, "内置汤不能改")
     if p.get("owner_id") != user["id"] and user["role"] != "admin":
         raise HTTPException(403, "只能改自己加的汤")
+    if p.get("room_code"):
+        _room_access(p["room_code"], user)
 
 
 @app.put("/api/puzzles/{pid}")
@@ -390,23 +418,27 @@ async def api_update_puzzle(pid: str, body: CustomPuzzle, req: Request):
     card["mine"] = True
     card["source"] = "custom"
     card["status"] = updated.get("status")
+    await _room_puzzles_changed(p["room_code"])
     return {"ok": True, "puzzle": card, "message": "已保存修改"}
 
 
 @app.post("/api/puzzles/{pid}/visibility")
 async def api_puzzle_visibility(pid: str, body: Visibility, req: Request):
-    """私有 ↔ 公开。公开后所有人能在选汤列表里看到并开局。"""
+    """在仅作者与本房间可选之间切换。"""
     user = cur_user(req)
     p = store.get_puzzle(pid)
     _assert_can_edit(p, user)
+    if not p["room_code"]:
+        raise HTTPException(400, "旧汤只对作者可见，请在房间里提交新汤")
     status = "active" if body.public else "private"
     store.set_puzzle_status(pid, status, user["id"])
+    await _room_puzzles_changed(p["room_code"])
     return {
         "ok": True,
         "status": status,
-        "message": "已公开，所有人都能在选汤列表里看到"
+        "message": "已设为房内可见"
         if body.public
-        else "已收回，只有你自己能选",
+        else "已收回为作者可见",
     }
 
 
@@ -532,6 +564,29 @@ async def api_change_password(body: ChangePassword, req: Request):
 
 # ---------------- 房间 ----------------
 
+def _manages_room(row: dict, viewer: dict) -> bool:
+    return row["host_id"] == viewer["id"] or viewer["role"] == "admin"
+
+
+def _room_access(code: str, user: dict, *, manage: bool = False) -> dict:
+    row = store.get_room(code.strip().lower())
+    if row and row["status"] != "closed":
+        if _manages_room(row, user):
+            return row
+        uid = user["id"]
+        ws = USER_WS.get(uid)
+        if not manage and row["status"] == "active" and ws is not None and (
+            USER_ROOM.get(uid) == row["code"] and CONN.get(row["code"], {}).get(f"u{uid}") is ws
+        ):
+            return row
+    raise HTTPException(404, "找不到可访问的房间")
+
+
+async def _room_puzzles_changed(code: str | None) -> None:
+    if code and (live := registry.get(code)):
+        await broadcast(live, puzzles_changed=True)
+
+
 def _room_public(row, viewer: dict) -> dict:
     live = registry.get(row["code"])
     return {
@@ -541,6 +596,7 @@ def _room_public(row, viewer: dict) -> dict:
         "status": row["status"],
         "has_password": bool(row["pass_hash"]),
         "mine": row["host_id"] == viewer["id"],
+        "can_manage": _manages_room(row, viewer),
         "online": len(live.players) if live else 0,
     }
 
@@ -548,15 +604,8 @@ def _room_public(row, viewer: dict) -> dict:
 @app.get("/api/rooms")
 async def api_rooms(req: Request):
     user = cur_user(req)
-    out = []
-    for row in store.list_rooms():
-        visible = (
-            row["status"] == "active"
-            or user["role"] == "admin"
-            or row["host_id"] == user["id"]
-        )
-        if visible and row["status"] != "closed":
-            out.append(_room_public(row, user))
+    rows = store.list_rooms(host_id=None if user["role"] == "admin" else user["id"])
+    out = [_room_public(row, user) for row in rows if row["status"] != "closed"]
     out.sort(key=lambda r: (r["status"] != "active", -int(r["online"])))
     return {"rooms": out}
 
@@ -567,11 +616,55 @@ async def api_create_room(body: NewRoom, req: Request):
     # 管理员建的房直接可用；普通玩家要等审核
     status = "active" if user["role"] == "admin" else "pending"
     try:
-        room = store.create_room(body.name, user["id"], body.password, status)
+        room = store.create_room(body.name, user["id"], body.password, status, limited=user["role"] != "admin")
+    except store.RoomLimitError as e:
+        raise HTTPException(409, str(e)) from None
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
     msg = "房间已创建" if status == "active" else "建房申请已提交，等管理员批准后就能进"
     return {"room": room, "message": msg}
+
+
+@app.patch("/api/rooms/{code}")
+async def api_update_room(code: str, body: NewRoom, req: Request):
+    user = cur_user(req)
+    room = _room_access(code, user, manage=True)
+    try:
+        store.update_room(room["code"], user["id"], name=body.name, password=body.password)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    return {"room": _room_public(store.get_room(room["code"]), user), "message": "房间设置已保存"}
+
+
+async def _detach_room(code: str) -> None:
+    if live := registry.rooms.pop(code, None):
+        if live.host_id is not None:
+            live.end_round(live.host_id)
+    for pid, ws in CONN.pop(code, {}).items():
+        uid = int(pid[1:])
+        if USER_WS.get(uid) is ws:
+            USER_WS.pop(uid, None)
+        if USER_ROOM.get(uid) == code:
+            USER_ROOM.pop(uid, None)
+        try:
+            await ws.send_json({"type": "kicked", "message": "这个房间已关闭"})
+            await ws.close(code=4003)
+        except Exception:  # 连接可能已由玩家关闭
+            pass
+
+
+async def _close_room(code: str, actor_id: int) -> None:
+    if not store.set_room_status(code, "closed", actor_id):
+        raise HTTPException(404, "房间不存在或已关闭")
+    await _detach_room(code)
+
+
+@app.post("/api/rooms/{code}/close")
+async def api_close_room(code: str, req: Request):
+    user = cur_user(req)
+    room = _room_access(code, user, manage=True)
+    await _close_room(room["code"], user["id"])
+    return {"message": "房间已关闭"}
 
 
 # ---------------- 管理面 ------------
@@ -595,7 +688,7 @@ def _user_row(row, usage: dict | None = None) -> dict:
 
 @app.get("/api/admin/overview")
 async def admin_overview(req: Request):
-    admin_user(req)
+    admin = admin_user(req)
     rows = store.list_users()
     rooms = store.list_rooms()
     usage = store.usage_summary()
@@ -603,17 +696,7 @@ async def admin_overview(req: Request):
         "users": [_user_row(r, usage.get(int(r["id"]))) for r in rows],
         "total_tokens": sum(u["tokens"] for u in usage.values()),
         "total_calls": sum(u["calls"] for u in usage.values()),
-        "rooms": [
-            {
-                "code": r["code"],
-                "name": r["name"],
-                "host": r["host_name"],
-                "status": r["status"],
-                "has_password": bool(r["pass_hash"]),
-                "online": len(registry.get(r["code"]).players) if registry.get(r["code"]) else 0,
-            }
-            for r in rooms
-        ],
+        "rooms": [_room_public(r, admin) for r in rooms],
         "audit": [
             {"at": a["at"], "who": a["username"] or "-", "action": a["action"], "detail": a["detail"]}
             for a in store.recent_audit(30)
@@ -661,8 +744,11 @@ async def admin_delete_user(uid: int, req: Request):
     if not row:
         raise HTTPException(404, "没有这个账号")
     name = row["username"]
+    owned = store.list_rooms(host_id=uid)
     await kick_user(uid, "账号已被管理员删除")
     store.delete_user(uid)
+    for room in owned:
+        await _detach_room(room["code"])
     store.audit(adm["id"], "user_delete", f"{name}#{uid}")
     return {"ok": True, "message": f"已删除 {name}"}
 
@@ -712,9 +798,10 @@ async def admin_user_action(uid: int, action: str, req: Request):
 async def admin_room_action(code: str, action: str, req: Request):
     adm = admin_user(req)
     if action == "approve":
-        store.set_room_status(code, "active", adm["id"])
+        if not store.set_room_status(code, "active", adm["id"]):
+            raise HTTPException(409, "只能批准待审核的房间")
     elif action == "close":
-        store.set_room_status(code, "closed", adm["id"])
+        await _close_room(code, adm["id"])
     else:
         raise HTTPException(400, "未知操作")
     return {"ok": True}
@@ -732,7 +819,7 @@ async def admin_kick(uid: int, req: Request):
 
 # ---------------- WebSocket ----------------
 
-async def broadcast(room: Room) -> None:
+async def broadcast(room: Room, *, puzzles_changed: bool = False) -> None:
     state = room.snapshot()
     recipients = [
         (pid, ws, room.private_state(pid))
@@ -743,12 +830,15 @@ async def broadcast(room: Room) -> None:
         if CONN[room.id].get(pid) is not ws:
             continue
         try:
-            await ws.send_json({"type": "state", "state": state, "private": private})
+            await ws.send_json({"type": "state", "state": state, "private": private, "puzzles_changed": puzzles_changed})
         except Exception:  # noqa: BLE001
             dead.append((pid, ws))
     for pid, ws in dead:
         if CONN[room.id].get(pid) is ws:
             CONN[room.id].pop(pid, None)
+            uid = int(pid[1:])
+            if USER_ROOM.get(uid) == room.id:
+                USER_ROOM.pop(uid, None)
             room.leave(pid, hard=False)
 
 
@@ -766,13 +856,13 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
 
     # 同一账号重复连接：踢掉旧的，避免一个人占两个座位
     old = USER_WS.get(uid)
+    USER_WS[uid] = ws
     if old is not None:
         try:
             await old.close(code=4002, reason="账号在别处打开了")
         except Exception:  # noqa: BLE001
             pass
 
-    USER_WS[uid] = ws
     await ws.send_json(
         {"type": "hello", "player_id": pid, "name": user["username"], "role": user["role"]}
     )
@@ -783,26 +873,25 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
     try:
         while True:
             msg = await ws.receive_json()
+            if USER_WS.get(uid) is not ws:
+                break
             kind = msg.get("type")
 
             if kind == "enter":
                 if room is not None:
                     await err("你已经在房间里了")
                     continue
-                code = str(msg.get("room") or "").strip()
+                code = str(msg.get("room") or "").strip().lower()
                 pwd = str(msg.get("password") or "")
                 row = store.get_room(code)
-                if not row:
-                    await err("没有这个房间")
-                    continue
-                if row["status"] == "closed":
-                    await err("这个房间已经关闭")
+                if not row or row["status"] == "closed":
+                    await err("房间码或口令不正确，或房间暂不可加入")
                     continue
                 if row["status"] != "active" and user["role"] != "admin":
-                    await err("房间还没被批准，等等管理员")
+                    await err("房间还没被批准，等等管理员" if row["host_id"] == uid else "房间码或口令不正确，或房间暂不可加入")
                     continue
                 if not store.check_room_password(row, pwd):
-                    await err("房间口令不对")
+                    await err("房间码或口令不正确，或房间暂不可加入")
                     continue
 
                 room = registry.get_or_create(code)
@@ -828,7 +917,7 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
             try:
                 if kind == "start":
                     pz = store.get_puzzle(str(msg.get("puzzle_id") or ""))
-                    if not store.can_use_puzzle(pz, user):
+                    if not store.can_use_puzzle(pz, user, store.get_room(room.id)):
                         await ws.send_json({"type": "error", "message": "这碗汤你没有权限用"})
                         continue
                     room.start(pid, pz["id"])
@@ -910,7 +999,8 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
             USER_WS.pop(uid, None)
         if room is not None and CONN[room.id].get(pid) is ws:
             CONN[room.id].pop(pid, None)
-            USER_ROOM.pop(uid, None)
+            if USER_ROOM.get(uid) == room.id:
+                USER_ROOM.pop(uid, None)
             room.leave(pid, hard=False)
             await broadcast(room)
             registry.drop_if_empty(room.id)

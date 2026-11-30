@@ -127,6 +127,11 @@ async def main() -> int:
         assert code == 200, (code, r)
         room = r["room"]["code"]
 
+        code, rooms = req("/api/rooms", token=ta)
+        assert code == 200 and rooms == {"rooms": []}, rooms
+        assert req(f"/api/rooms/{room}/puzzles", token=ta)[0] == 404
+        print("✓ 未入房的玩家看不到管理员房间码和题库")
+
         wa, id_a = await connect(ta)
         wb, id_b = await connect(tb)
         wo, _ = await connect(atoken)
@@ -173,45 +178,74 @@ async def main() -> int:
         except TimeoutError:
             print("· 揭底检查跳过")
 
-        # 自定义汤：管理员加一碗私有汤，pa 自己建房后不能拿它开局
-        code, r = req(
-            "/api/puzzles",
-            "POST",
-            {
-                "title": "私有试验汤",
-                "surface": "他每天都把闹钟拨快十分钟，却从来不迟到。",
-                "truth": "他知道自己会赖床，所以用假时间骗自己起床。",
-                "type": "人心长期行为",
-                "flavor": "清汤",
-                "difficulty": "浅",
-                "per_player": 5,
-                "core": "他用提前的闹钟对抗自己的拖延",
-                "facts": [{"id": "f1", "text": "闹钟被他调快了十分钟"}],
-            },
-            atoken,
-        )
+        # 入房的普通玩家可以投稿，其他成员马上可选，作者身份无法绕过隔离。
+        draft = {
+            "title": "房间投稿测试",
+            "surface": "他每天都把闹钟拨快十分钟，却从来不迟到。",
+            "truth": "他知道自己会赖床，所以用假时间骗自己起床。",
+            "type": "人心长期行为",
+            "flavor": "清汤",
+            "difficulty": "浅",
+            "per_player": 5,
+            "core": "他用提前的闹钟对抗自己的拖延",
+            "facts": [{"id": "f1", "text": "闹钟被他调快了十分钟"}],
+        }
+        code, r = req(f"/api/rooms/{room}/puzzles", "POST", draft, ta)
         assert code == 200, (code, r)
         pid = r["puzzle"]["id"]
-        print(f"✓ 管理员加了一碗私有汤 {pid}")
+        for _ in range(6):
+            if (await recv_until(wb, "state")).get("puzzles_changed"):
+                break
+        else:
+            raise AssertionError("同房队友没有收到题库更新")
+        code, r = req(f"/api/rooms/{room}/puzzles", token=tb)
+        card = next(p for p in r["puzzles"] if p["id"] == pid)
+        assert not card["mine"] and "truth" not in card
+        assert req(f"/api/puzzles/{pid}", token=tb)[0] == 403
+        print("✓ 普通玩家房内投稿，同房可选，详情仍按作者鉴权")
 
-        code, r = req("/api/puzzles", token=ta)
-        assert not any(p["id"] == pid for p in r["puzzles"]), "别人的私有汤不该出现在 pa 的列表里"
-        print("✓ 私有汤不出现在别的玩家列表里")
-
-        # pa 建房（pending）→ 管理员批准 → pa 当房主，试图用别人的私有汤
         code, r = req("/api/rooms", "POST", {"name": "pa 的房", "password": ""}, ta)
-        assert code == 200, (code, r)
+        assert code == 200 and r["room"]["status"] == "pending", (code, r)
         pa_room = r["room"]["code"]
-        code, _ = req(f"/api/admin/room/{pa_room}/approve", "POST", token=atoken)
-        assert code == 200, code
+        assert req("/api/rooms", "POST", {"name": "第二个房间"}, ta)[0] == 409
+        assert req(f"/api/rooms/{pa_room}", "PATCH", {"name": "越权改名"}, tb)[0] == 404
+        assert req(f"/api/rooms/{pa_room}/puzzles", "POST", draft, tb)[0] == 404
+        assert req(f"/api/rooms/{pa_room}/close", "POST", token=tb)[0] == 404
+        assert req(f"/api/rooms/{pa_room}", "PATCH", {"name": "房主改名"}, ta)[0] == 200
+        assert req(f"/api/rooms/{pa_room}", "PATCH", {"name": "管理员改名"}, atoken)[0] == 200
+        code, rooms = req("/api/rooms", token=ta)
+        assert [row["code"] for row in rooms["rooms"]] == [pa_room]
+        assert req(f"/api/admin/room/{pa_room}/approve", "POST", token=atoken)[0] == 200
+        assert req("/api/rooms", "POST", {"name": "第二个开放房间"}, ta)[0] == 409
+
+        code, r = req(f"/api/rooms/{pa_room}/puzzles", "POST", draft, ta)
+        assert code == 200
+        own_puzzle = r["puzzle"]["id"]
+        code, r = req(f"/api/rooms/{pa_room}/puzzles", token=ta)
+        own_ids = {p["id"] for p in r["puzzles"]}
+        assert {"seven_minutes", own_puzzle} <= own_ids and pid not in own_ids
+        assert req(f"/api/rooms/{pa_room}/puzzles", token=atoken)[0] == 200
 
         wa2, _ = await connect(ta)
         await wa2.send(json.dumps({"type": "enter", "room": pa_room, "password": ""}))
         await recv_until(wa2, "entered")
+        assert req(f"/api/rooms/{room}/puzzles", token=ta)[0] == 404
+        assert req(f"/api/puzzles/{pid}", token=ta)[0] == 404
         await wa2.send(json.dumps({"type": "start", "puzzle_id": pid}))
-        msg = await recv_until(wa2, "error", timeout=10)
+        msg = await recv_until(wa2, "error")
         assert "权限" in msg["message"], msg
-        print(f"✓ pa 拿别人的私有汤开局被拒：{msg['message']}")
+        await wa2.send(json.dumps({"type": "start", "puzzle_id": own_puzzle}))
+        for _ in range(6):
+            if (await recv_until(wa2, "state"))["state"]["phase"] == "playing":
+                break
+        else:
+            raise AssertionError("自建房不能使用本房间投稿")
+        print("✓ 房间隔离覆盖列表、详情、投稿、管理和 WebSocket 开局")
+
+        assert req(f"/api/rooms/{pa_room}/close", "POST", token=ta)[0] == 200
+        assert "已关闭" in (await recv_until(wa2, "kicked"))["message"]
+        assert req("/api/rooms", "POST", {"name": "替换房间"}, ta)[0] == 200
+        print("✓ 关闭房间断开在房玩家并释放自建房额度")
 
         print("\n多人联机与自定义汤权限全部通过。")
         return 0
