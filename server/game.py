@@ -6,7 +6,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 
-from . import host, puzzles
+from . import host, puzzles, store
 
 log = logging.getLogger("haiguitang")
 
@@ -274,6 +274,18 @@ class Room:
                 self.asks_used -= 1
                 return {"item": None, "snapshot": self.snapshot()}
 
+            usage = result.get("_usage") or {}
+            store.log_usage(
+                p.user_id,
+                p.name,
+                self.id,
+                "ask",
+                text,
+                result["answer"],
+                usage.get("ptok", 0),
+                usage.get("ctok", 0),
+            )
+
             gained = 0
             fresh = [f for f in result["new_facts"] if f not in self.confirmed]
             if fresh:
@@ -337,6 +349,18 @@ class Room:
 
             if self.puzzle is not puzzle or self.phase != "playing":
                 return self.snapshot()
+
+            usage = verdict.get("_usage") or {}
+            store.log_usage(
+                p.user_id,
+                p.name,
+                self.id,
+                "guess",
+                text,
+                "命中" if verdict["correct"] else "没中",
+                usage.get("ptok", 0),
+                usage.get("ctok", 0),
+            )
 
             if verdict["correct"]:
                 p.score += 10

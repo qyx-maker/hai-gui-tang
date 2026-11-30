@@ -370,25 +370,30 @@
     const box = $("#puzzleList");
 
     if (!box.dataset.ready) {
-      const data = await api("/api/puzzles");
-      box.innerHTML = "";
-      data.puzzles.forEach((p) => {
-        const card = el("button", "pcard");
-        card.appendChild(el("div", "t", p.title));
-        const meta = el("div", "meta");
-        meta.appendChild(el("span", "chip amber", p.difficulty + "汤"));
-        meta.appendChild(el("span", "chip", p.type));
-        meta.appendChild(el("span", "chip", p.flavor));
-        meta.appendChild(el("span", "chip", `每人 ${p.per_player} 问`));
-        card.appendChild(meta);
-        card.appendChild(el("div", "line", p.surface[0]));
-        card.onclick = () => {
-          if (!(S.me && S.state && S.state.host === S.me.id)) return toast("只有房主能选汤");
-          send({ type: "start", puzzle_id: p.id });
-        };
-        box.appendChild(card);
-      });
-      box.dataset.ready = "1";
+      try {
+        const data = await api("/api/puzzles");
+        box.innerHTML = "";
+        data.puzzles.forEach((p) => {
+          const card = el("button", "pcard");
+          card.appendChild(el("div", "t", p.title));
+          const meta = el("div", "meta");
+          meta.appendChild(el("span", "chip amber", p.difficulty + "汤"));
+          meta.appendChild(el("span", "chip", p.type));
+          meta.appendChild(el("span", "chip", p.flavor));
+          meta.appendChild(el("span", "chip", `每人 ${p.per_player} 问`));
+          card.appendChild(meta);
+          card.appendChild(el("div", "line", p.surface[0]));
+          card.onclick = () => {
+            if (!(S.me && S.state && S.state.host === S.me.id)) return toast("只有房主能选汤");
+            send({ type: "start", puzzle_id: p.id });
+          };
+          box.appendChild(card);
+        });
+        box.dataset.ready = "1";
+      } catch (e) {
+        toast("汤列表加载失败：" + e.message);
+        return;
+      }
     }
     box.querySelectorAll(".pcard").forEach((c) => {
       c.style.opacity = isHost ? "1" : ".55";
@@ -672,6 +677,7 @@
   /* ---------------- 管理面板 ---------------- */
 
   async function openAdmin() {
+    $("#usageDetail").hidden = true;
     show("admin");
     await loadAdmin();
   }
@@ -696,11 +702,17 @@
   function renderUsers(users) {
     const box = $("#userTable");
     box.innerHTML = "";
-    $("#userCount").textContent = `${users.length} 个`;
+    const totalTokens = users.reduce((s, u) => s + (u.tokens || 0), 0);
+    const totalCalls = users.reduce((s, u) => s + (u.calls || 0), 0);
+    $("#userCount").textContent = `${users.length} 个 · 共 ${totalCalls} 次调用 / ${fmtTok(totalTokens)}`;
+
     users.forEach((u) => {
       const row = el("div", "trow");
+
       const name = el("div", "tcell grow");
-      name.appendChild(el("b", "", u.username));
+      const nameBtn = el("b", "linkname", u.username);
+      nameBtn.onclick = () => showUsage(u.id, u.username);
+      name.appendChild(nameBtn);
       if (u.role === "admin") name.appendChild(el("span", "chip amber", "管理员"));
       if (u.id === (S.me && S.me.id)) name.appendChild(el("span", "chip", "我"));
       row.appendChild(name);
@@ -708,22 +720,36 @@
       const st = { pending: "待审核", active: "正常", banned: "已封禁", rejected: "已拒绝" }[u.status] || u.status;
       row.appendChild(el("span", "tcell st-" + u.status, st));
       row.appendChild(el("span", "tcell dim", u.online ? "在线" : "离线"));
+      row.appendChild(el("span", "tcell dim", `${u.calls || 0} 问`));
+      row.appendChild(el("span", "tcell tok", fmtTok(u.tokens || 0)));
 
       const acts = el("div", "tcell acts");
       if (u.status === "pending") {
-        acts.appendChild(btn("批准", "ok", () => userAction(u.id, "approve")));
-        acts.appendChild(btn("拒绝", "danger", () => userAction(u.id, "reject")));
+        acts.appendChild(mini("批准", "ok", () => userAction(u.id, "approve")));
+        acts.appendChild(mini("拒绝", "danger", () => userAction(u.id, "reject")));
       }
       if (u.status === "active" && u.role !== "admin") {
-        acts.appendChild(btn("封禁", "danger", () => userAction(u.id, "ban")));
+        acts.appendChild(mini("封禁", "danger", () => userAction(u.id, "ban")));
       }
       if (u.status === "banned") {
-        acts.appendChild(btn("解封", "ok", () => userAction(u.id, "unban")));
+        acts.appendChild(mini("解封", "ok", () => userAction(u.id, "unban")));
       }
       if (u.online) {
         acts.appendChild(
-          btn("踢出房间", "", () =>
+          mini("踢出", "", () =>
             api(`/api/admin/kick/${u.id}`, { method: "POST" }).then(loadAdmin).catch((e) => toast(e.message))
+          )
+        );
+      }
+      if (u.id !== (S.me && S.me.id)) {
+        acts.appendChild(
+          arm(mini("删除", "danger", null), "删除", () =>
+            api(`/api/admin/user/${u.id}`, { method: "DELETE" })
+              .then((r) => {
+                toast(r.message);
+                loadAdmin();
+              })
+              .catch((e) => toast(e.message))
           )
         );
       }
@@ -732,10 +758,68 @@
     });
   }
 
-  function btn(text, cls, onClick) {
+  function fmtTok(n) {
+    if (!n) return "0";
+    if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + "M";
+    if (n >= 1000) return (n / 1000).toFixed(1) + "k";
+    return String(n);
+  }
+
+  function mini(text, cls, onClick) {
     const b = el("button", "mini " + (cls || ""), text);
-    b.onclick = onClick;
+    if (onClick) b.onclick = onClick;
     return b;
+  }
+
+  // 危险操作要点两次，避免误删
+  function arm(b, label, onConfirm) {
+    let armed = false;
+    b.onclick = () => {
+      if (!armed) {
+        armed = true;
+        b.textContent = "确认?";
+        setTimeout(() => {
+          armed = false;
+          b.textContent = label;
+        }, 3000);
+        return;
+      }
+      armed = false;
+      onConfirm();
+    };
+    return b;
+  }
+
+  async function showUsage(uid, username) {
+    const box = $("#usageDetail");
+    try {
+      const { rows } = await api(`/api/admin/user/${uid}/usage`);
+      box.hidden = false;
+      box.innerHTML = "";
+      const head = el("div", "uhead");
+      head.appendChild(el("b", "", `${username} 的最近提问`));
+      head.appendChild(el("span", "dim small", `${rows.length} 条`));
+      const close = el("button", "mini", "收起");
+      close.onclick = () => (box.hidden = true);
+      head.appendChild(close);
+      box.appendChild(head);
+
+      if (!rows.length) {
+        box.appendChild(el("div", "auditrow", "还没有提问记录"));
+        return;
+      }
+      rows.forEach((r) => {
+        const line = el("div", "urow");
+        const when = new Date(r.at * 1000).toLocaleString("zh-CN", { hour12: false });
+        line.appendChild(el("span", "utime", when));
+        line.appendChild(el("span", "uq", r.question));
+        line.appendChild(el("span", "ua", r.answer));
+        line.appendChild(el("span", "utok", r.total + " tok"));
+        box.appendChild(line);
+      });
+    } catch (e) {
+      toast(e.message);
+    }
   }
 
   function renderRoomTable(rooms) {
@@ -757,14 +841,14 @@
       const acts = el("div", "tcell acts");
       if (r.status === "pending") {
         acts.appendChild(
-          btn("批准", "ok", () =>
+          mini("批准", "ok", () =>
             api(`/api/admin/room/${r.code}/approve`, { method: "POST" }).then(loadAdmin).catch((e) => toast(e.message))
           )
         );
       }
       if (r.status === "active") {
         acts.appendChild(
-          btn("关闭", "danger", () =>
+          mini("关闭", "danger", () =>
             api(`/api/admin/room/${r.code}/close`, { method: "POST" }).then(loadAdmin).catch((e) => toast(e.message))
           )
         );
@@ -799,6 +883,23 @@
   };
   $("#adminRefresh").onclick = loadAdmin;
   $("#refreshBtn").onclick = loadRooms;
+
+  $("#createUserBtn").onclick = async () => {
+    const username = $("#newUserName").value.trim();
+    const password = $("#newUserPass").value;
+    const role = $("#newUserRole").value;
+    if (!username) return toast("先填用户名");
+    if (password.length < 8) return toast("初始密码至少 8 位");
+    try {
+      const r = await api("/api/admin/user", { method: "POST", body: { username, password, role } });
+      toast(r.message);
+      $("#newUserName").value = "";
+      $("#newUserPass").value = "";
+      await loadAdmin();
+    } catch (e) {
+      toast(e.message);
+    }
+  };
 
   $("#newRoomBtn").onclick = () => {
     $("#newRoomForm").hidden = false;
@@ -899,9 +1000,15 @@
     .then((r) => r.json())
     .then((s) => {
       const tag = $("#llmTag");
-      if (!tag) return;
-      tag.textContent = s.llm_ready ? `主持人 ${s.model}` : "主持人未配置";
-      tag.classList.add(s.llm_ready ? "live" : "dead");
+      if (tag) {
+        tag.textContent = s.llm_ready ? `主持人 ${s.model}` : "主持人未配置";
+        tag.classList.add(s.llm_ready ? "live" : "dead");
+      }
+      // 管理员关掉自助注册后，登录页不再提供"注册"
+      if (!s.register_open) {
+        $("#tabRegister").hidden = true;
+        setAuthMode("login");
+      }
     })
     .catch(() => {});
 

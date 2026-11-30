@@ -124,6 +124,18 @@ def _build_user_prompt(puzzle: dict, ctx: dict, question: str) -> str:
 只输出 JSON。"""
 
 
+def _usage_of(resp) -> dict:
+    """取 token 用量；拿不到就返回 0，不让记账失败影响问答。"""
+    try:
+        u = resp.usage
+        return {
+            "ptok": int(getattr(u, "prompt_tokens", 0) or 0),
+            "ctok": int(getattr(u, "completion_tokens", 0) or 0),
+        }
+    except Exception:  # noqa: BLE001
+        return {"ptok": 0, "ctok": 0}
+
+
 def _extract_json(text: str) -> dict[str, Any]:
     text = text.strip()
     if text.startswith("```"):
@@ -218,7 +230,9 @@ async def judge_answer(puzzle: dict, ctx: dict, question: str) -> dict:
                     max_tokens=600,
                 )
                 raw = resp.choices[0].message.content or ""
-                return _sanitize(puzzle, _extract_json(raw))
+                data = _sanitize(puzzle, _extract_json(raw))
+                data["_usage"] = _usage_of(resp)
+                return data
             except Exception as e:  # noqa: BLE001
                 last_err = e
                 continue
@@ -273,6 +287,7 @@ async def judge_guess(puzzle: dict, guess_text: str) -> dict:
                     "hit": str(data.get("hit") or "")[:120],
                     "missing": str(data.get("missing") or "")[:120],
                     "comment": str(data.get("comment") or "")[:120],
+                    "_usage": _usage_of(resp),
                 }
             except Exception:  # noqa: BLE001
                 continue

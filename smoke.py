@@ -6,10 +6,17 @@ python3 smoke.py --llm  额外真调一次主持人（验证接口与 JSON 约�
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
+import tempfile
+from pathlib import Path
 
-from server import host, puzzles
-from server.game import Room
+# 自检不许往真实数据库写东西
+_TMPDB = Path(tempfile.gettempdir()) / f"hgt_smoke_{os.getpid()}.db"
+os.environ["HAIGUITANG_DB"] = str(_TMPDB)
+
+from server import host, puzzles  # noqa: E402
+from server.game import Room  # noqa: E402
 
 
 def check_puzzles() -> None:
@@ -69,6 +76,7 @@ async def check_game_flow() -> None:
             "new_facts": facts,
             "repeat": False,
             "downgraded": False,
+            "_usage": {"ptok": 120, "ctok": 30},
         }
 
     async def fake_guess(puzzle, text):
@@ -133,6 +141,14 @@ async def _flow_body() -> None:
     assert final["ranking"][0]["rank"] == 1
     print(f"✓ 房间流程：轮转 / 预算 / 评分 / 提示 / 揭底 / 排名 正常（{len(final['history'])} 条记录）")
     print("  最终排名：" + "，".join(f"{r['name']} {r['score']}分" for r in final["ranking"]))
+
+    # 用量入库（主持人 mock 带了 _usage）
+    from server import store as store_mod
+
+    summ = store_mod.usage_summary()
+    assert 1 in summ and summ[1]["calls"] >= 1, summ
+    assert summ[1]["tokens"] > 0
+    print(f"✓ 用量入库：玩家1 {summ[1]['calls']} 次 / {summ[1]['tokens']} tokens")
 
 
 async def check_leaving() -> None:
@@ -302,6 +318,10 @@ async def main() -> None:
     if "--llm" in sys.argv:
         print("--- 真实调用主持人 ---")
         await check_llm()
+    for suffix in ("", "-wal", "-shm"):
+        p = Path(str(_TMPDB) + suffix)
+        if p.exists():
+            p.unlink()
     print("\n全部通过。")
 
 

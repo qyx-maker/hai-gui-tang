@@ -82,6 +82,23 @@ def _init(c: sqlite3.Connection) -> None:
                 action      TEXT NOT NULL,
                 detail      TEXT
             );
+
+            CREATE TABLE IF NOT EXISTS usage_log (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                at          REAL NOT NULL,
+                user_id     INTEGER NOT NULL,
+                username    TEXT,
+                room        TEXT,
+                kind        TEXT,
+                question    TEXT,
+                answer      TEXT,
+                ptok        INTEGER NOT NULL DEFAULT 0,
+                ctok        INTEGER NOT NULL DEFAULT 0,
+                total       INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_usage_user ON usage_log(user_id);
+            CREATE INDEX IF NOT EXISTS idx_usage_at ON usage_log(at);
             """
         )
 
@@ -269,6 +286,72 @@ def check_room_password(row: sqlite3.Row, password: str) -> bool:
     if not row["pass_hash"]:
         return True
     return bool(password) and verify(password, row["pass_hash"], row["pass_salt"])
+
+
+# ---------------- 用量记录 ----------------
+
+def log_usage(
+    user_id: int,
+    username: str,
+    room: str,
+    kind: str,
+    question: str,
+    answer: str,
+    ptok: int,
+    ctok: int,
+) -> None:
+    """每次模型调用记一条：谁、在哪、问了什么、花了多少 token。"""
+    c = conn()
+    with _lock, c:
+        c.execute(
+            "INSERT INTO usage_log (at, user_id, username, room, kind, question, answer, ptok, ctok, total)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (
+                time.time(),
+                user_id,
+                username[:20],
+                room,
+                kind,
+                (question or "")[:300],
+                (answer or "")[:40],
+                int(ptok or 0),
+                int(ctok or 0),
+                int(ptok or 0) + int(ctok or 0),
+            ),
+        )
+
+
+def usage_summary() -> dict[int, dict]:
+    """按用户聚合：调用次数、总 token、最近一次。"""
+    rows = conn().execute(
+        "SELECT user_id, MAX(username) AS username, COUNT(*) AS calls,"
+        " SUM(total) AS tokens, MAX(at) AS last_at"
+        " FROM usage_log GROUP BY user_id"
+    ).fetchall()
+    return {
+        int(r["user_id"]): {
+            "calls": int(r["calls"]),
+            "tokens": int(r["tokens"] or 0),
+            "last_at": r["last_at"],
+        }
+        for r in rows
+    }
+
+
+def recent_usage(user_id: int, limit: int = 10) -> list[sqlite3.Row]:
+    return conn().execute(
+        "SELECT * FROM usage_log WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+        (user_id, limit),
+    ).fetchall()
+
+
+def delete_user(user_id: int) -> None:
+    """删账号：先清掉他名下的房间，再删会话和账号。用量记录保留（审计用）。"""
+    c = conn()
+    with _lock, c:
+        c.execute("DELETE FROM rooms WHERE host_id = ?", (user_id,))
+        c.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+        c.execute("DELETE FROM users WHERE id = ?", (user_id,))
 
 
 # ---------------- 审计 ----------------

@@ -278,3 +278,26 @@ footer{border-top:1px solid var(--line);background:rgba(13,15,19,.85);backdrop-f
 .modal h3{font-size:17px}
 .modal .primary{width:auto;padding:8px 18px;font-size:13px}
 .modal .msg{margin:0;min-height:0}
+
+/* ==================== 管理：新建账号 / 用量 ==================== */
+.newuser{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap}
+.newuser input,.newuser select{width:auto;flex:1;min-width:140px}
+.newuser .primary{width:auto;padding:8px 18px;font-size:13px}
+select{font:inherit;color:var(--text);background:#0b0d11;border:1px solid var(--line);
+  border-radius:10px;padding:10px 12px;outline:none}
+select:focus{border-color:var(--amber)}
+.linkname{cursor:pointer;border-bottom:1px dashed transparent;transition:.15s}
+.linkname:hover{color:var(--amber);border-bottom-color:var(--amber)}
+.tcell.tok{font-variant-numeric:tabular-nums;color:var(--amber);font-size:12px;
+  min-width:56px;text-align:right}
+.usage{margin-top:12px;background:var(--panel);border:1px solid var(--line);
+  border-radius:12px;padding:12px 14px;max-height:300px;overflow-y:auto}
+.uhead{display:flex;align-items:center;gap:10px;margin-bottom:8px;font-size:13px}
+.uhead b{flex:1}
+.urow{display:flex;gap:10px;align-items:baseline;font-size:12px;color:var(--dim);
+  padding:4px 0;border-bottom:1px solid rgba(255,255,255,.03)}
+.urow:last-child{border-bottom:none}
+.utime{flex:0 0 132px;font-family:ui-monospace,SFMono-Regular,monospace;font-size:11px}
+.uq{flex:1;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ua{flex:0 0 48px;color:var(--amber)}
+.utok{flex:0 0 68px;text-align:right;font-variant-numeric:tabular-nums}

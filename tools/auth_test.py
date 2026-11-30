@@ -74,6 +74,9 @@ async def main() -> int:
     env["HAIGUITANG_DB"] = str(tmpdb)
     env["HAIGUITANG_ADMIN_USER"] = ADMIN
     env["HAIGUITANG_ADMIN_PASSWORD"] = ADMIN_PW
+    # 这个测试要跑"注册审核"流程，所以显式打开自助注册；
+    # 生产默认是关的（只允许管理员后台开号）
+    env["HAIGUITANG_ALLOW_REGISTER"] = "1"
 
     proc = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "server.app:app", "--port", str(PORT), "--log-level", "warning"],
@@ -167,7 +170,41 @@ async def main() -> int:
         assert code == 401, "封禁后旧 token 应该失效"
         print(f"✓ 封禁生效：{r['detail']}，旧会话也失效了")
 
-        # 13. 口令房间
+        # 13. 管理员直接开号（自助注册关闭时的正常路径）
+        code, r = req(
+            "/api/admin/user",
+            "POST",
+            {"username": "staff1", "password": "staff1-pass", "role": "player"},
+            admin_token,
+        )
+        assert code == 200, (code, r)
+        code, r = req("/api/login", "POST", {"username": "staff1", "password": "staff1-pass"})
+        assert code == 200, (code, r)
+        staff_token = r["token"]
+        print("✓ 管理员直接开号：建完就能登录，不用再审")
+
+        # 14. 后台能看到每个玩家的用量
+        code, ov = req("/api/admin/overview", token=admin_token)
+        staff = next(x for x in ov["users"] if x["username"] == "staff1")
+        assert "calls" in staff and "tokens" in staff, staff
+        print(f"✓ 后台用量字段就位（calls={staff['calls']}, tokens={staff['tokens']}）")
+
+        # 15. 删除账号：立即登录不上，旧会话失效
+        code, r = req(f"/api/admin/user/{staff['id']}", "DELETE", token=admin_token)
+        assert code == 200, (code, r)
+        code, _ = req("/api/login", "POST", {"username": "staff1", "password": "staff1-pass"})
+        assert code == 401
+        code, _ = req("/api/me", token=staff_token)
+        assert code == 401, "删除后旧会话应该失效"
+        print("✓ 删除账号：登录失败，旧会话也失效")
+
+        # 16. 不能删自己
+        me = next(x for x in ov["users"] if x["username"] == ADMIN)
+        code, r = req(f"/api/admin/user/{me['id']}", "DELETE", token=admin_token)
+        assert code == 400, (code, r)
+        print(f"✓ 不能删除自己：{r.get('detail')}")
+
+        # 17. 口令房间
         code, r = req("/api/rooms", "POST", {"name": "有口令的房", "password": "s3cret"}, admin_token)
         assert code == 200 and r["room"]["status"] == "active"
         code, rooms = req("/api/rooms", token=admin_token)

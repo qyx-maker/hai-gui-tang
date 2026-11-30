@@ -91,7 +91,7 @@ TIMEOUT = float(_get("HAIGUITANG_TIMEOUT", "60"))
 ADMIN_USER = _get("HAIGUITANG_ADMIN_USER", "").strip()
 ADMIN_PASSWORD = _get("HAIGUITANG_ADMIN_PASSWORD", "")
 # 关掉自助注册（账号只能由管理员开）时设成 0
-ALLOW_REGISTER = _get("HAIGUITANG_ALLOW_REGISTER", "1").lower() not in ("0", "false", "no", "off")
+ALLOW_REGISTER = _get("HAIGUITANG_ALLOW_REGISTER", "0").lower() not in ("0", "false", "no", "off")
 
 # 主持人返回格式错误时的最大重试次数
 MAX_RETRY = 2

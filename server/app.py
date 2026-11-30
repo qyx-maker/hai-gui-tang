@@ -79,6 +79,12 @@ class NewRoom(BaseModel):
     password: str | None = None
 
 
+class NewUser(BaseModel):
+    username: str
+    password: str
+    role: str = "player"
+
+
 # ---------------- 页面 ----------------
 
 @app.get("/")
@@ -94,6 +100,12 @@ async def healthz():
 @app.get("/api/status")
 async def api_status():
     return config.status()
+
+
+@app.get("/api/puzzles")
+async def api_puzzles(req: Request):
+    cur_user(req)
+    return {"puzzles": [puzzles.public_card(p) for p in puzzles.PUZZLES]}
 
 
 # ---------------- 账号 ----------------
@@ -178,7 +190,8 @@ async def api_create_room(body: NewRoom, req: Request):
 
 # ---------------- 管理面 ------------
 
-def _user_row(row) -> dict:
+def _user_row(row, usage: dict | None = None) -> dict:
+    u = usage or {}
     return {
         "id": row["id"],
         "username": row["username"],
@@ -188,6 +201,9 @@ def _user_row(row) -> dict:
         "last_login": row["last_login"],
         "online": row["id"] in USER_WS,
         "room": USER_ROOM.get(row["id"]),
+        "calls": u.get("calls", 0),
+        "tokens": u.get("tokens", 0),
+        "last_at": u.get("last_at"),
     }
 
 
@@ -196,8 +212,11 @@ async def admin_overview(req: Request):
     admin_user(req)
     rows = store.list_users()
     rooms = store.list_rooms()
+    usage = store.usage_summary()
     return {
-        "users": [_user_row(r) for r in rows],
+        "users": [_user_row(r, usage.get(int(r["id"]))) for r in rows],
+        "total_tokens": sum(u["tokens"] for u in usage.values()),
+        "total_calls": sum(u["calls"] for u in usage.values()),
         "rooms": [
             {
                 "code": r["code"],
@@ -232,6 +251,52 @@ async def kick_user(uid: int, reason: str) -> None:
             pass
     USER_WS.pop(uid, None)
     USER_ROOM.pop(uid, None)
+
+
+@app.post("/api/admin/user")
+async def admin_create_user(body: NewUser, req: Request):
+    """管理员直接开号，建出来就是 active，不用再审一遍。"""
+    adm = admin_user(req)
+    role = body.role if body.role in ("admin", "player") else "player"
+    try:
+        uid = store.create_user(body.username, body.password, role=role, status="active")
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    store.audit(adm["id"], "user_create", f"{body.username}/{role}")
+    return {"ok": True, "id": uid, "message": f"账号 {body.username} 已创建"}
+
+
+@app.delete("/api/admin/user/{uid}")
+async def admin_delete_user(uid: int, req: Request):
+    adm = admin_user(req)
+    if uid == adm["id"]:
+        raise HTTPException(400, "不能删除自己")
+    row = store.get_user(uid)
+    if not row:
+        raise HTTPException(404, "没有这个账号")
+    name = row["username"]
+    await kick_user(uid, "账号已被管理员删除")
+    store.delete_user(uid)
+    store.audit(adm["id"], "user_delete", f"{name}#{uid}")
+    return {"ok": True, "message": f"已删除 {name}"}
+
+
+@app.get("/api/admin/user/{uid}/usage")
+async def admin_user_usage(uid: int, req: Request):
+    admin_user(req)
+    return {
+        "rows": [
+            {
+                "at": r["at"],
+                "room": r["room"],
+                "kind": r["kind"],
+                "question": r["question"],
+                "answer": r["answer"],
+                "total": r["total"],
+            }
+            for r in store.recent_usage(uid, 30)
+        ]
+    }
 
 
 @app.post("/api/admin/user/{uid}/{action}")

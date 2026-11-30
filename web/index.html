@@ -141,7 +141,17 @@
   <main class="admin-main">
     <section>
       <h3>账号 <span id="userCount" class="num"></span></h3>
+      <div class="newuser">
+        <input id="newUserName" maxlength="20" placeholder="新账号用户名" autocomplete="off">
+        <input id="newUserPass" type="password" placeholder="初始密码（≥8 位）" autocomplete="new-password">
+        <select id="newUserRole">
+          <option value="player">玩家</option>
+          <option value="admin">管理员</option>
+        </select>
+        <button id="createUserBtn" class="primary">创建</button>
+      </div>
       <div id="userTable" class="table"></div>
+      <div id="usageDetail" class="usage" hidden></div>
     </section>
     <section>
       <h3>房间</h3>
