@@ -2,11 +2,19 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 import uuid
 from dataclasses import dataclass, field
 
 from . import host, puzzles
+
+log = logging.getLogger("haiguitang")
+
+# 同一个人的两次提问/猜底之间的最小间隔（秒），防连点把模型打爆
+RATE_LIMIT_ASK = 1.0
+RATE_LIMIT_GUESS = 2.0
+MAX_PLAYERS = 10
 
 
 @dataclass
@@ -22,6 +30,8 @@ class Player:
     offline_since: float | None = None
     role: str = "player"  # player | host
     watching: bool = False  # 在房间但不在本局里
+    last_ask_at: float = 0.0
+    last_guess_at: float = 0.0
 
     def public(self) -> dict:
         avg = round(self.score / self.asks, 2) if self.asks else 0.0
@@ -73,6 +83,8 @@ class Room:
                 self._make_host(p)
             return p
         pid = client_id or uuid.uuid4().hex[:8]
+        if len(self.players) >= MAX_PLAYERS:
+            raise ValueError(f"房间满了（最多 {MAX_PLAYERS} 人）")
         base = (name or "无名").strip()[:12] or "无名"
         # 重名加尾号
         if any(p.name == base for p in self.players.values()):
@@ -229,6 +241,13 @@ class Room:
             if self.asks_used >= self.budget:
                 raise ValueError("问数已经用完了，可以直接说答案或者看汤底")
 
+            now = time.time()
+            if now - p.last_ask_at < RATE_LIMIT_ASK:
+                raise ValueError("慢一点，一问一答")
+
+            # 快照：等模型返回期间，房主可能结束本局或换了汤
+            puzzle = self.puzzle
+            p.last_ask_at = now
             p.asks += 1
             self.asks_used += 1
 
@@ -245,18 +264,20 @@ class Room:
             }
 
             try:
-                result = await host.judge_answer(self.puzzle, ctx, text)
-            except Exception as e:  # noqa: BLE001
-                result = {
-                    "answer": "无关",
-                    "split": "",
-                    "score": 0,
-                    "comment": "",
-                    "coach": f"（主持人暂时掉线：{str(e)[:40]}）",
-                    "new_facts": [],
-                    "repeat": False,
-                    "downgraded": False,
-                }
+                result = await host.judge_answer(puzzle, ctx, text)
+            except Exception:  # noqa: BLE001
+                # 主持人故障：不计次，也不伪装成「无关」——那会让人以为是自己问错了
+                p.asks -= 1
+                self.asks_used -= 1
+                log.warning("judge_answer failed (room=%s, asker=%s)", self.id, p.name)
+                self._push("system", "主持人没有响应，这一问不计次。稍等再问。")
+                return {"item": None, "snapshot": self.snapshot()}
+
+            if self.puzzle is not puzzle or self.phase != "playing":
+                # 等待期间局面已经变了，这一问作废
+                p.asks -= 1
+                self.asks_used -= 1
+                return {"item": None, "snapshot": self.snapshot()}
 
             gained = 0
             fresh = [f for f in result["new_facts"] if f not in self.confirmed]
@@ -303,11 +324,24 @@ class Room:
             raise ValueError("现在不能提交答案")
 
         async with self._lock:
-            p = self.players[pid]
+            p = self.players.get(pid)
+            if p is None:
+                raise ValueError("你不在这个房间")
+            now = time.time()
+            if now - p.last_guess_at < RATE_LIMIT_GUESS:
+                raise ValueError("慢一点，刚提交过")
+            puzzle = self.puzzle
+            p.last_guess_at = now
             try:
-                verdict = await host.judge_guess(self.puzzle, text)
-            except Exception as e:  # noqa: BLE001
-                verdict = {"correct": False, "hit": "", "missing": "", "comment": f"主持人掉线：{str(e)[:40]}"}
+                verdict = await host.judge_guess(puzzle, text)
+            except Exception:  # noqa: BLE001
+                # 判不了就不判，不能因为主持人故障让人白扣 2 分
+                log.warning("judge_guess failed (room=%s, player=%s)", self.id, p.name)
+                self._push("system", "主持人没有响应，这次猜测没有计入。")
+                return self.snapshot()
+
+            if self.puzzle is not puzzle or self.phase != "playing":
+                return self.snapshot()
 
             if verdict["correct"]:
                 p.score += 10
@@ -469,7 +503,6 @@ class Room:
             "board": board,
             "history": self.history[-40:],
             "notice": self.notice,
-            "openers": [],
             "reveal": (
                 {"truth": pz["truth"], "core": pz["core"]} if (pz and self.phase == "revealed") else None
             ),

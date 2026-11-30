@@ -97,16 +97,20 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:20px;
 
 /* ---------- surface ---------- */
 .surface{
+  position:sticky;top:0;z-index:6;
   background:linear-gradient(180deg,#171b25,#141820);
   border:1px solid var(--line);border-left:3px solid var(--amber);
-  border-radius:var(--radius);padding:22px 24px;margin-bottom:18px;
+  border-radius:var(--radius);
+  /* 用 padding 而不是 margin 留白：margin 会让滚动内容从缝隙里透出来 */
+  padding:22px 24px 26px;margin-bottom:0;
+  box-shadow:0 14px 26px -20px #000;
 }
 .surface .stitle{font-family:"Songti SC",serif;font-size:20px;letter-spacing:.1em;margin-bottom:14px;color:var(--amber)}
 .surface p{margin:0 0 7px;font-size:15.5px;line-height:1.85;color:#ddd8ce}
 .surface p:last-child{margin-bottom:0}
 
 /* ---------- feed ---------- */
-.feed{display:flex;flex-direction:column;gap:12px;padding-bottom:8px}
+.feed{display:flex;flex-direction:column;gap:12px;padding:14px 0 8px}
 .item{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px;
   animation:rise .22s ease-out}
 @keyframes rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}

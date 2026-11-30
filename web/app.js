@@ -111,10 +111,13 @@
   }
 
   function scrollDown() {
-    const feed = $("#feed");
-    feed.scrollTop = feed.scrollHeight;
     const c = $("#center");
     c.scrollTop = c.scrollHeight;
+  }
+
+  // 只在用户本来就贴着底部时才自动滚，否则会把他正在回看的历史顶走
+  function nearBottom(el, threshold = 140) {
+    return el.scrollHeight - el.scrollTop - el.clientHeight < threshold;
   }
 
   /* ---------------- 渲染 ---------------- */
@@ -123,6 +126,7 @@
     state = s;
     const tb = $("#thinkingBox");
     if (tb) tb.remove();
+    const stick = nearBottom($("#center"));
     const key = `${s.room}|${s.phase}|${s.card ? s.card.id : ""}`;
     if (key !== lastKey) {
       lastKey = key;
@@ -152,7 +156,7 @@
 
     renderSide(s);
     renderComposer(s);
-    scrollDown();
+    if (stick) scrollDown();
   }
 
   async function renderLobby(s) {
@@ -438,7 +442,7 @@
       $("#feed").appendChild(box);
     }
     box.textContent = `${who || "有人"} 正在想：${text || ""}`;
-    scrollDown();
+    if (nearBottom($("#center"))) scrollDown();
   }
 
   /* ---------------- 交互 ---------------- */

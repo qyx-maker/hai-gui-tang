@@ -162,8 +162,10 @@ def _sanitize(puzzle: dict, data: dict) -> dict:
                 return ""
         return s
 
-    comment = scrub(data.get("comment"))
-    coach = scrub(data.get("coach"))
+    raw_comment = str(data.get("comment") or "").strip()
+    raw_coach = str(data.get("coach") or "").strip()
+    comment = scrub(raw_comment)
+    coach = scrub(raw_coach)
     split = scrub(data.get("split"))
 
     try:
@@ -179,12 +181,18 @@ def _sanitize(puzzle: dict, data: dict) -> dict:
     if answer == "一半对" and not split:
         split = "这条问题里有一部分成立、一部分不成立，但我不能展开。"
 
+    # 模型写了点评但被禁词过滤掉了：给一句安全替代，别让玩家看到空白
+    if raw_comment and not comment and score < 3:
+        comment = _SAFE_COMMENT
+    if raw_coach and not coach and score < 2:
+        coach = _SAFE_COACH
+
     return {
         "answer": answer,
         "split": split,
         "score": score,
-        "comment": comment or ("" if score == 3 else ("" if data.get("comment") == "" else _SAFE_COMMENT)),
-        "coach": coach or ("" if score >= 2 else _SAFE_COACH),
+        "comment": comment,
+        "coach": coach,
         "new_facts": new_facts,
         "repeat": bool(data.get("repeat", False)),
         "downgraded": bool(data.get("_answer_downgraded")),

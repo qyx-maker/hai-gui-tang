@@ -73,7 +73,12 @@ async def ws_endpoint(ws: WebSocket):
                     await err("先起个名字")
                     continue
                 room = registry.get_or_create(str(msg.get("room") or "lobby"))
-                p = room.join(name, (str(msg.get("client_id") or "")[:16] or None))
+                try:
+                    p = room.join(name, (str(msg.get("client_id") or "")[:16] or None))
+                except ValueError as e:
+                    await err(str(e))
+                    room = None
+                    continue
                 pid = p.id
                 CONN[room.id][pid] = ws
                 await ws.send_json({"type": "hello", "player_id": pid, "name": p.name})

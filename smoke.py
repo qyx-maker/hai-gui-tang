@@ -210,6 +210,64 @@ async def check_leaving() -> None:
     print("✓ 非房主不能结束本局；最后一人退出后房间为空（可回收）")
 
 
+async def check_failure_paths() -> None:
+    """主持人故障 / 限流：不能把系统问题伪装成玩家的错。"""
+    from server import host as host_mod
+
+    async def boom(puzzle, ctx, question):
+        raise RuntimeError("simulated network failure")
+
+    r = Room("fail-1")
+    p = r.join("甲")
+    r.start(p.id, "seven_minutes")
+    used = r.asks_used
+
+    saved = host_mod.judge_answer
+    host_mod.judge_answer = boom
+    try:
+        res = await r.ask(p.id, "对面那间有人住吗")
+    finally:
+        host_mod.judge_answer = saved
+
+    assert res["item"] is None, res
+    assert r.asks_used == used, f"故障不该计次：{r.asks_used} vs {used}"
+    assert r.players[p.id].score == 0
+    assert any("不计次" in h.get("text", "") for h in r.history)
+    print("✓ 主持人故障：不计次、不扣分、明确提示（不再伪装成「无关」）")
+
+    async def boom2(puzzle, text):
+        raise RuntimeError("simulated")
+
+    saved2 = host_mod.judge_guess
+    host_mod.judge_guess = boom2
+    try:
+        p.last_guess_at = 0
+        await r.guess(p.id, "有人住在里面")
+    finally:
+        host_mod.judge_guess = saved2
+    assert r.players[p.id].score == 0, "猜底失败不该扣分"
+    print("✓ 猜底失败：不白扣 2 分")
+
+    async def ok(puzzle, ctx, question):
+        return {
+            "answer": "否", "split": "", "score": 1, "comment": "",
+            "coach": "", "new_facts": [], "repeat": False, "downgraded": False,
+        }
+
+    host_mod.judge_answer = ok
+    try:
+        p.last_ask_at = 0
+        await r.ask(p.id, "第一问")
+        try:
+            await r.ask(p.id, "马上第二问")
+            raise AssertionError("连点应该被限流")
+        except ValueError as e:
+            assert "慢一点" in str(e), e
+    finally:
+        host_mod.judge_answer = saved
+    print("✓ 连点被限流（同一人 1 秒内不重复提交）")
+
+
 async def check_llm() -> None:
     from server import config
 
@@ -240,6 +298,7 @@ async def main() -> None:
     check_sanitize()
     await check_game_flow()
     await check_leaving()
+    await check_failure_paths()
     if "--llm" in sys.argv:
         print("--- 真实调用主持人 ---")
         await check_llm()
