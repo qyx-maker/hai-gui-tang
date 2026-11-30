@@ -63,6 +63,7 @@
     $("#home").hidden = view !== "home";
     $("#app").hidden = view !== "game";
     $("#admin").hidden = view !== "admin";
+    $("#creator").hidden = view !== "creator";
   }
 
   let toastTimer = null;
@@ -1031,6 +1032,218 @@
     e.target.style.height = Math.min(e.target.scrollHeight, 120) + "px";
   });
   $("#guessBtn").onclick = () => setMode(S.composeMode === "guess" ? "ask" : "guess");
+
+  /* ---------------- 自定义汤 ---------------- */
+
+  const TYPE_HINT = {
+    物理机制: "靠空间、温度、光、声、气味，玩家自己问得出来",
+    身份错位: "叙述者的「我」不是玩家以为的那个存在",
+    语义陷阱: "汤面里有个词有两种都成立的读法",
+    数字诡计: "数量、时刻、次数有第二种算法",
+    红汤现场: "有现场证据，可以按刑侦逻辑推",
+    人心长期行为: "真相是一个人长期、有条理地把一件假事过下去",
+  };
+
+  const C = { type: "", flavor: "", diff: "", pp: 6, facts: [], core: "", forbidden: [], openers: [] };
+
+  function segSet(id, value) {
+    document.querySelectorAll(`#${id} button`).forEach((b) => {
+      b.classList.toggle("on", b.dataset.v === value);
+    });
+  }
+
+  function segBind(id, key, onChange) {
+    document.querySelectorAll(`#${id} button`).forEach((b) => {
+      b.onclick = () => {
+        C[key] = b.dataset.v;
+        segSet(id, b.dataset.v);
+        if (onChange) onChange(b.dataset.v);
+      };
+    });
+  }
+
+  segBind("segType", "type", (v) => {
+    $("#typeHint").textContent = TYPE_HINT[v] || "";
+  });
+  segBind("segFlavor", "flavor");
+  segBind("segDiff", "diff", (v) => {
+    const d = { 浅: 5, 中: 8, 深: 10 }[v];
+    if (d) {
+      C.pp = d;
+      $("#ppRange").value = d;
+      $("#ppVal").textContent = d;
+    }
+  });
+
+  $("#ppRange").oninput = (e) => {
+    C.pp = Number(e.target.value);
+    $("#ppVal").textContent = C.pp;
+  };
+
+  $("#creatorBtn").onclick = () => {
+    show("creator");
+    loadMyPuzzles();
+  };
+
+  $("#creatorBack").onclick = () => {
+    show("home");
+    loadRooms();
+  };
+
+  function applyDraft(d) {
+    if (d.title && !$("#pzTitle").value.trim()) $("#pzTitle").value = d.title;
+    C.type = d.type;
+    segSet("segType", d.type);
+    $("#typeHint").textContent = TYPE_HINT[d.type] || "";
+    C.flavor = d.flavor;
+    segSet("segFlavor", d.flavor);
+    C.diff = d.difficulty;
+    segSet("segDiff", d.difficulty);
+    C.pp = d.per_player;
+    $("#ppRange").value = d.per_player;
+    $("#ppVal").textContent = d.per_player;
+    C.facts = d.facts || [];
+    C.core = d.core || "";
+    C.forbidden = d.forbidden || [];
+    C.openers = d.openers || [];
+
+    $("#factsList").innerHTML = "";
+    C.facts.forEach((f) => {
+      const li = document.createElement("li");
+      li.textContent = f.text;
+      $("#factsList").appendChild(li);
+    });
+    $("#factsCount").textContent = `· ${C.facts.length} 条`;
+    $("#pzParams").hidden = false;
+    $("#pzParams").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  $("#pzAnalyze").onclick = async () => {
+    const surface = $("#pzSurface").value.trim();
+    const truth = $("#pzTruth").value.trim();
+    const msg = $("#pzMsg");
+    if (surface.length < 10 || truth.length < 10) {
+      msg.className = "msg bad";
+      msg.textContent = "汤面和汤底各自至少写 10 个字";
+      return;
+    }
+    const btn = $("#pzAnalyze");
+    btn.disabled = true;
+    btn.textContent = "主持人正在读…";
+    msg.className = "msg";
+    msg.textContent = "";
+    try {
+      const r = await api("/api/puzzles/analyze", {
+        method: "POST",
+        body: { surface, truth, title: $("#pzTitle").value.trim() },
+      });
+      applyDraft(r.draft);
+      msg.className = "msg ok";
+      msg.textContent = "主持人读完了。下面是它的判断，都能改。";
+    } catch (e) {
+      msg.className = "msg bad";
+      msg.textContent = e.message;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "让主持人判断这碗汤";
+    }
+  };
+
+  $("#pzSave").onclick = async () => {
+    const msg = $("#pzSaveMsg");
+    const body = {
+      title: $("#pzTitle").value.trim(),
+      surface: $("#pzSurface").value.trim(),
+      truth: $("#pzTruth").value.trim(),
+      type: C.type || "人心长期行为",
+      flavor: C.flavor || "清汤",
+      difficulty: C.diff || "中",
+      per_player: C.pp || 6,
+      core: C.core || "",
+      facts: C.facts || [],
+      forbidden: C.forbidden || [],
+      openers: C.openers || [],
+    };
+    if (body.surface.length < 10 || body.truth.length < 10) {
+      msg.className = "msg bad";
+      msg.textContent = "汤面和汤底各自至少写 10 个字";
+      return;
+    }
+    const btn = $("#pzSave");
+    btn.disabled = true;
+    try {
+      const r = await api("/api/puzzles", { method: "POST", body });
+      msg.className = "msg ok";
+      msg.textContent = r.message || "已保存";
+      $("#pzTitle").value = "";
+      $("#pzSurface").value = "";
+      $("#pzTruth").value = "";
+      $("#pzMsg").textContent = "";
+      $("#pzParams").hidden = true;
+      C.facts = [];
+      loadMyPuzzles();
+      toast("加了一碗汤");
+    } catch (e) {
+      msg.className = "msg bad";
+      msg.textContent = e.message;
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  async function loadMyPuzzles() {
+    const box = $("#myPuzzles");
+    box.innerHTML = "";
+    try {
+      const r = await api("/api/puzzles");
+      const mine = (r.puzzles || []).filter((p) => p.mine);
+      if (!mine.length) {
+        box.innerHTML = '<p class="hint">还没有。上面写一碗试试。</p>';
+        return;
+      }
+      mine.forEach((p) => {
+        const card = document.createElement("div");
+        card.className = "mycard";
+        const left = document.createElement("div");
+        const t = document.createElement("div");
+        t.className = "t";
+        t.textContent = p.title;
+        const m = document.createElement("div");
+        m.className = "m";
+        m.textContent = `${p.type} · ${p.flavor} · ${p.difficulty} · 每人 ${p.per_player} 问`;
+        left.appendChild(t);
+        left.appendChild(m);
+
+        const del = document.createElement("button");
+        del.className = "del";
+        del.textContent = "删除";
+        del.onclick = async () => {
+          if (del.dataset.armed !== "1") {
+            del.dataset.armed = "1";
+            del.textContent = "确认？";
+            setTimeout(() => {
+              del.dataset.armed = "0";
+              del.textContent = "删除";
+            }, 3000);
+            return;
+          }
+          try {
+            await api(`/api/puzzles/${p.id}`, { method: "DELETE" });
+            card.remove();
+            toast("已删除");
+          } catch (e) {
+            toast(e.message);
+          }
+        };
+
+        card.appendChild(left);
+        card.appendChild(del);
+        box.appendChild(card);
+      });
+    } catch (e) {
+      box.innerHTML = `<p class="hint">${e.message}</p>`;
+    }
+  }
 
   /* ---------------- 启动 ---------------- */
 

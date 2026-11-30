@@ -140,6 +140,26 @@ class ChangePassword(BaseModel):
     new_password: str
 
 
+class DraftPuzzle(BaseModel):
+    surface: str
+    truth: str
+    title: str = ""
+
+
+class CustomPuzzle(BaseModel):
+    title: str = ""
+    surface: str
+    truth: str
+    type: str = "人心长期行为"
+    flavor: str = "清汤"
+    difficulty: str = "中"
+    per_player: int = 6
+    core: str = ""
+    facts: list[dict] | None = None
+    forbidden: list[str] | None = None
+    openers: list[str] | None = None
+
+
 # ---------------- 页面 ----------------
 
 @app.get("/")
@@ -159,8 +179,86 @@ async def api_status():
 
 @app.get("/api/puzzles")
 async def api_puzzles(req: Request):
-    cur_user(req)
-    return {"puzzles": [puzzles.public_card(p) for p in store.list_puzzles()]}
+    user = cur_user(req)
+    out = []
+    for p in store.list_puzzles_for(user):
+        card = puzzles.public_card(p)
+        card["mine"] = p.get("owner_id") == user["id"]
+        card["source"] = p.get("source") or "builtin"
+        out.append(card)
+    return {"puzzles": out}
+
+
+@app.post("/api/puzzles/analyze")
+async def api_analyze_puzzle(body: DraftPuzzle, req: Request):
+    """用户只给汤面和汤底，让模型先判断性质、难度、问数。结果可改。"""
+    user = cur_user(req)
+    surface = (body.surface or "").strip()
+    truth = (body.truth or "").strip()
+    if len(surface) < 10 or len(truth) < 10:
+        raise HTTPException(400, "汤面和汤底各自至少写 10 个字")
+    try:
+        result = await host.analyze_puzzle(surface, truth, body.title)
+    except Exception:  # noqa: BLE001
+        log.exception("analyze puzzle failed")
+        raise HTTPException(502, "主持人暂时分析不了，稍后再试") from None
+
+    usage = result.pop("_usage", {})
+    store.log_usage(
+        user["id"], user["username"], "-", "analyze",
+        body.title or surface[:40], "分析",
+        usage.get("ptok", 0), usage.get("ctok", 0),
+    )
+    return {"draft": result}
+
+
+@app.post("/api/puzzles")
+async def api_create_puzzle(body: CustomPuzzle, req: Request):
+    """保存自定义汤：只进数据库，不改代码里的内置题库。默认私有（只有作者和管理员能选）。"""
+    user = cur_user(req)
+    surface = (body.surface or "").strip()
+    truth = (body.truth or "").strip()
+    if len(surface) < 10 or len(truth) < 10:
+        raise HTTPException(400, "汤面和汤底各自至少写 10 个字")
+    if len(truth) > 4000:
+        raise HTTPException(400, "汤底太长了")
+
+    p = store.create_custom_puzzle(
+        user["id"],
+        {
+            "title": body.title,
+            "surface": surface,
+            "truth": truth,
+            "type": body.type,
+            "flavor": body.flavor,
+            "difficulty": body.difficulty,
+            "per_player": body.per_player,
+            "core": body.core,
+            "facts": body.facts or [],
+            "forbidden": body.forbidden or [],
+            "openers": body.openers or [],
+            "status": "private",
+        },
+    )
+    card = puzzles.public_card(p)
+    card["mine"] = True
+    card["source"] = "custom"
+    return {"ok": True, "puzzle": card, "message": "已保存，房间选汤时能看到它"}
+
+
+@app.delete("/api/puzzles/{pid}")
+async def api_delete_puzzle(pid: str, req: Request):
+    user = cur_user(req)
+    p = store.get_puzzle(pid)
+    if not p:
+        raise HTTPException(404, "没有这碗汤")
+    if (p.get("source") or "builtin") == "builtin":
+        raise HTTPException(403, "内置汤不能删")
+    if p.get("owner_id") != user["id"] and user["role"] != "admin":
+        raise HTTPException(403, "只能删自己加的汤")
+    store.delete_puzzle(pid)
+    store.audit(user["id"], "puzzle_delete", pid)
+    return {"ok": True, "message": "已删除"}
 
 
 # ---------------- 账号 ----------------
@@ -506,7 +604,11 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
 
             try:
                 if kind == "start":
-                    room.start(pid, str(msg.get("puzzle_id") or ""))
+                    pz = store.get_puzzle(str(msg.get("puzzle_id") or ""))
+                    if not store.can_use_puzzle(pz, user):
+                        await ws.send_json({"type": "error", "message": "这碗汤你没有权限用"})
+                        continue
+                    room.start(pid, pz["id"])
                     await broadcast(room)
                 elif kind == "ask":
                     text = str(msg.get("text") or "")

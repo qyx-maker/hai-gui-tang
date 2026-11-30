@@ -28,10 +28,12 @@ from sqlalchemy import (
     String,
     Table,
     Text,
+    and_,
     create_engine,
     delete,
     func,
     insert,
+    or_,
     select,
     update,
 )
@@ -126,6 +128,8 @@ puzzles = Table(
     Column("forbidden", JSON),
     Column("openers", JSON),
     Column("status", String(16), nullable=False, default="active"),
+    Column("owner_id", Integer),  # NULL = 内置汤；有值 = 谁加的自定义汤
+    Column("source", String(16), nullable=False, default="builtin"),  # builtin | custom
     Column("created_at", Float, nullable=False),
 )
 
@@ -151,8 +155,9 @@ def engine() -> Engine:
 
 
 def initialize() -> str:
-    """建表，返回使用的连接串摘要（不含密码）。"""
-    engine()
+    """建表 + 补列，返回使用的连接串摘要（不含密码）。"""
+    eng = engine()
+    _migrate(eng)
     if DATABASE_URL.startswith("sqlite"):
         return DATABASE_URL
     # mysql+pymysql://user:***@host:3306/db
@@ -160,6 +165,25 @@ def initialize() -> str:
     cred, _, host = tail.partition("@")
     user, _, _ = cred.partition(":")
     return f"{head}://{user}:***@{host}"
+
+
+def _migrate(eng) -> None:
+    """老库补列。没有迁移框架，就手写几条幂等的 ALTER。"""
+    from sqlalchemy import inspect
+
+    try:
+        cols = {c["name"] for c in inspect(eng).get_columns("puzzles")}
+    except Exception:  # noqa: BLE001  表还不存在
+        return
+    stmts = []
+    if "owner_id" not in cols:
+        stmts.append("ALTER TABLE puzzles ADD COLUMN owner_id INTEGER")
+    if "source" not in cols:
+        stmts.append("ALTER TABLE puzzles ADD COLUMN source VARCHAR(16) DEFAULT 'builtin'")
+    if stmts:
+        with eng.begin() as c:
+            for s in stmts:
+                c.exec_driver_sql(s)
 
 
 def _row(r) -> dict | None:
@@ -483,6 +507,8 @@ def seed_puzzles(items: list[dict]) -> int:
                     forbidden=p.get("forbidden") or [],
                     openers=p.get("openers") or [],
                     status="active",
+                    owner_id=None,
+                    source="builtin",
                     created_at=time.time(),
                 )
             )
@@ -495,6 +521,82 @@ def list_puzzles(include_hidden: bool = False) -> list[dict]:
         stmt = stmt.where(puzzles.c.status == "active")
     with engine().connect() as c:
         return _rows(c.execute(stmt.order_by(puzzles.c.created_at)).all())
+
+
+def list_puzzles_for(user: dict | None = None) -> list[dict]:
+    """谁该看到哪些汤：内置 active + 自己的私有汤；管理员看全部（hidden 除外）。"""
+    stmt = select(puzzles)
+    if user and user.get("role") == "admin":
+        stmt = stmt.where(puzzles.c.status != "hidden")
+    elif user:
+        stmt = stmt.where(
+            or_(
+                puzzles.c.status == "active",
+                and_(puzzles.c.owner_id == user["id"], puzzles.c.status == "private"),
+            )
+        )
+    else:
+        stmt = stmt.where(puzzles.c.status == "active")
+    with engine().connect() as c:
+        return _rows(c.execute(stmt.order_by(puzzles.c.created_at)).all())
+
+
+def can_use_puzzle(p: dict | None, user: dict | None) -> bool:
+    if not p:
+        return False
+    if p.get("status") == "active":
+        return True
+    if user and user.get("role") == "admin":
+        return True
+    return bool(user and p.get("owner_id") == user.get("id"))
+
+
+def create_custom_puzzle(owner_id: int, data: dict) -> dict:
+    """自定义汤只进数据库，不动代码里的内置题库。默认私有，只有作者和管理员能选。"""
+    pid = "c" + secrets.token_hex(6)
+    with engine().begin() as c:
+        c.execute(
+            insert(puzzles).values(
+                id=pid,
+                title=(data.get("title") or "无题")[:60],
+                type=data.get("type"),
+                flavor=data.get("flavor"),
+                difficulty=data.get("difficulty"),
+                per_player=int(data.get("per_player") or 6),
+                surface=data["surface"],
+                truth=data["truth"],
+                core=data.get("core") or "",
+                facts=data.get("facts") or [],
+                forbidden=data.get("forbidden") or [],
+                openers=data.get("openers") or [],
+                status=data.get("status") or "private",
+                owner_id=owner_id,
+                source="custom",
+                created_at=time.time(),
+            )
+        )
+        c.execute(
+            insert(audit_log).values(
+                at=time.time(), actor_id=owner_id, action="puzzle_create", detail=f"{pid}/{data.get('title')}"
+            )
+        )
+    return get_puzzle(pid) or {}
+
+
+def delete_puzzle(puzzle_id: str) -> bool:
+    with engine().begin() as c:
+        res = c.execute(delete(puzzles).where(puzzles.c.id == puzzle_id))
+        return bool(res.rowcount)
+
+
+def set_puzzle_status(puzzle_id: str, status: str, actor_id: int | None = None) -> None:
+    with engine().begin() as c:
+        c.execute(update(puzzles).where(puzzles.c.id == puzzle_id).values(status=status))
+        c.execute(
+            insert(audit_log).values(
+                at=time.time(), actor_id=actor_id, action=f"puzzle_{status}", detail=puzzle_id
+            )
+        )
 
 
 def get_puzzle(puzzle_id: str) -> dict | None:

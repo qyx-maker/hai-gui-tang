@@ -296,6 +296,154 @@ async def judge_guess(puzzle: dict, guess_text: str) -> dict:
     return await asyncio.to_thread(_call)
 
 
+ANALYZE_PROMPT = """你是海龟汤（情境猜谜）的策划编辑。用户给了汤面和汤底，你要把一碗"raw 的故事"整理成能上桌出题的格式，并给出可调整的建议参数。
+
+## 判断规则
+
+**type（按谜题机制选一个，不是按题材）**
+- 物理机制：靠空间、温度、光、声、气味、常识就能推出来
+- 身份错位：叙述者的「我」不是玩家以为的那个存在（动物 / 死者 / 房子 / 监控 / 未出生的孩子）
+- 语义陷阱：汤面里某个词有两次字面都成立的读法，真相取另一种
+- 数字诡计：数量、时刻、次数有第二种算法
+- 红汤现场：有现场证据（血迹、尸温、监控时间、物品状态），可按刑侦逻辑推
+- 人心长期行为：真相是一个人长期、有条理地把一件假事过下去（等、记、递饭、装作没看见）
+
+**flavor**
+- 有死亡、血腥、犯罪、囚禁 → 红汤
+- 否则 → 清汤
+
+**difficulty / per_player（难度决定每人问数）**
+- 浅：单一反转。per_player 5
+- 中：两层反转，或需要先问出机制才能问动机。per_player 8
+- 深：三层以上，或信息藏在回答的形状里。per_player 10
+- 可以按汤面信息量微调，范围 4–12。
+
+**facts（最重要的字段）**
+从汤底里提炼 4–7 条关键事实。主持人靠它们判分、算进度，格式错了他就判错。
+
+- **每条都是陈述句，不是问句。**
+  对：「她在葬礼上第一次见到这个男人」
+  错：「她是在葬礼上第一次见到他的吗？」← 问句，主持人会以为玩家已经问过了
+- 内容要能被一个是非问句验证（"是不是/有没有"能回答），但写成事实陈述
+  错：「她当时很难过」← 形容词，没法判定
+- 按玩家自然发现的顺序排：先表层现象，再机制，最后动机
+- 不要写常识（"人死了"不算一条）
+- **凡是以「吗」「？」结尾的，都算写错了，重写**
+
+**core**
+一句话说清核心机制：谁、发生了什么、为什么。这是判定"玩家猜对了"的标准。
+
+**forbidden**
+汤底里那些"说出来就等于给答案"的关键词，3–8 个。
+**硬约束：这些词不得出现在汤面里**——汤面已经写出来的词不算泄底，选它没有意义。只挑真正能一击致命的。
+
+**openers**
+3–5 条"玩家一上来最可能问的方向"，每条是一句方向描述（"屋里是不是还有别人"），不是答案。
+
+**title**
+一两个名词或极短偏正短语（《多盛的一碗饭》《声控灯》）。不要剧透。
+
+## 输出
+严格 JSON，不要 markdown 代码块：
+{"title":"...","type":"物理机制|身份错位|语义陷阱|数字诡计|红汤现场|人心长期行为","flavor":"清汤|红汤","difficulty":"浅|中|深","per_player":5,"core":"...","facts":[{"id":"f1","text":"..."}],"forbidden":["..."],"openers":["..."]}
+"""
+
+_TYPES = {"物理机制", "身份错位", "语义陷阱", "数字诡计", "红汤现场", "人心长期行为"}
+
+
+async def analyze_puzzle(surface: str, truth: str, title_hint: str = "") -> dict:
+    """让模型把「汤面 + 汤底」整理成出题参数。返回的字段都可以被用户改。"""
+
+    def _call() -> dict:
+        client = _get_client()
+        user = f"## 汤面\n{surface.strip()}\n\n## 汤底\n{truth.strip()}\n"
+        if title_hint.strip():
+            user += f"\n## 用户暂定的标题\n{title_hint.strip()}\n（合适就用它，不合适自己起一个）\n"
+        user += "\n只输出 JSON。"
+
+        last_err: Exception | None = None
+        for _ in range(config.MAX_RETRY + 1):
+            try:
+                resp = client.chat.completions.create(
+                    model=config.MODEL,
+                    messages=[
+                        {"role": "system", "content": ANALYZE_PROMPT},
+                        {"role": "user", "content": user},
+                    ],
+                    temperature=0.3,
+                    response_format={"type": "json_object"},
+                    max_tokens=1400,
+                )
+                data = _extract_json(resp.choices[0].message.content or "")
+                return _normalize_analysis(data, surface, title_hint, resp)
+            except Exception as e:  # noqa: BLE001
+                last_err = e
+                continue
+        raise RuntimeError(f"分析失败：{last_err}")
+
+    return await asyncio.to_thread(_call)
+
+
+def _normalize_analysis(data: dict, surface: str, title_hint: str, resp) -> dict:
+    """模型输出不一定规矩，这里把它压成能直接用的形状。"""
+    ptype = str(data.get("type") or "").strip()
+    if ptype not in _TYPES:
+        ptype = "人心长期行为"
+
+    flavor = str(data.get("flavor") or "").strip()
+    if flavor not in ("清汤", "红汤"):
+        flavor = "红汤" if "红" in flavor else "清汤"
+
+    difficulty = str(data.get("difficulty") or "").strip()
+    if difficulty not in ("浅", "中", "深"):
+        difficulty = {"浅": "浅", "中": "中", "深": "深"}.get(difficulty[:1], "中")
+
+    try:
+        per_player = int(data.get("per_player") or 6)
+    except (TypeError, ValueError):
+        per_player = 6
+    per_player = max(4, min(12, per_player))
+
+    facts_raw = data.get("facts") or []
+    facts: list[dict] = []
+    for i, f in enumerate(facts_raw[:8], 1):
+        text = (f.get("text") if isinstance(f, dict) else str(f)) or ""
+        text = text.strip().rstrip("？?。").strip()
+        if text:
+            facts.append({"id": f"f{i}", "text": text[:120]})
+    if not facts:
+        facts = [{"id": "f1", "text": (data.get("core") or "核心机制").strip()[:120]}]
+
+    # 禁词不能出现在汤面里，否则这条禁词是废的（汤面已经说出来了）
+    surface_text = surface.replace("\n", "")
+    forbidden = []
+    for w in (data.get("forbidden") or [])[:10]:
+        w = str(w).strip()
+        if w and w not in surface_text and w not in forbidden:
+            forbidden.append(w[:20])
+
+    openers = []
+    for o in (data.get("openers") or [])[:5]:
+        o = str(o).strip()
+        if o:
+            openers.append(o[:60])
+
+    title = (title_hint or str(data.get("title") or "")).strip()[:20] or "无题"
+
+    return {
+        "title": title,
+        "type": ptype,
+        "flavor": flavor,
+        "difficulty": difficulty,
+        "per_player": per_player,
+        "core": str(data.get("core") or "").strip()[:300],
+        "facts": facts,
+        "forbidden": forbidden,
+        "openers": openers,
+        "_usage": _usage_of(resp),
+    }
+
+
 async def healthcheck() -> dict:
     """给启动自检用：一次极小的真实调用。"""
 

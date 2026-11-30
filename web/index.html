@@ -52,6 +52,7 @@
       <h2>房间</h2>
       <div class="row">
         <button id="refreshBtn" class="ghost">刷新</button>
+        <button id="creatorBtn" class="ghost">+ 加一碗汤</button>
         <button id="newRoomBtn" class="primary">+ 新建房间</button>
       </div>
     </div>
@@ -71,6 +72,87 @@
 </div>
 
 <!-- ============ 游戏 ============ -->
+<div id="creator" hidden>
+  <header class="top">
+    <div class="brand">加一碗汤</div>
+    <div class="hdr-right">
+      <button id="creatorBack" class="pill pillbtn">返回</button>
+    </div>
+  </header>
+  <main class="creator-main">
+    <section class="panel">
+      <h3>第一步 · 写汤</h3>
+      <p class="hint">只写「发生了一件事」，不写原因。汤底随便写，只有房主和你自己看得到。</p>
+      <label for="pzTitle">标题 · 可留空让主持人起</label>
+      <input id="pzTitle" maxlength="20" placeholder="比如「多盛的一碗饭」">
+      <label for="pzSurface">汤面</label>
+      <textarea id="pzSurface" rows="4" maxlength="600"
+        placeholder="她每天盛两碗饭，自己吃一碗，另一碗放凉了再倒掉。"></textarea>
+      <label for="pzTruth">汤底</label>
+      <textarea id="pzTruth" rows="6" maxlength="4000"
+        placeholder="她的儿子三年前走了，她一直没改这个习惯……"></textarea>
+      <button id="pzAnalyze" class="primary">让主持人判断这碗汤</button>
+      <p class="msg" id="pzMsg"></p>
+    </section>
+
+    <section class="panel" id="pzParams" hidden>
+      <h3>第二步 · 调参数</h3>
+      <p class="hint">下面都是主持人给的判断，你可以随便改——它只是个建议，不是判决。</p>
+
+      <div class="field">
+        <label>谜题机制</label>
+        <div class="seg" id="segType">
+          <button data-v="物理机制">物理</button>
+          <button data-v="身份错位">错位</button>
+          <button data-v="语义陷阱">语义</button>
+          <button data-v="数字诡计">数字</button>
+          <button data-v="红汤现场">现场</button>
+          <button data-v="人心长期行为">人心</button>
+        </div>
+        <p class="hint" id="typeHint"></p>
+      </div>
+
+      <div class="field">
+        <label>清汤 / 红汤</label>
+        <div class="seg" id="segFlavor">
+          <button data-v="清汤">清汤</button>
+          <button data-v="红汤">红汤</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label>难度</label>
+        <div class="seg" id="segDiff">
+          <button data-v="浅">浅</button>
+          <button data-v="中">中</button>
+          <button data-v="深">深</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label>每人提问次数 · <b id="ppVal">6</b> 问</label>
+        <input id="ppRange" type="range" min="4" max="15" step="1" value="6">
+        <p class="hint">调高更容易通关，调低更烧脑。别人看不出你调过。</p>
+      </div>
+
+      <details class="facts" id="factsBox">
+        <summary>关键事实 <span id="factsCount" class="dim"></span></summary>
+        <p class="hint">主持人靠这几条判分和算进度。写错了可以不管，保存后也能重来。</p>
+        <ol id="factsList"></ol>
+      </details>
+
+      <button id="pzSave" class="primary">保存这碗汤</button>
+      <p class="msg" id="pzSaveMsg"></p>
+    </section>
+
+    <section class="panel">
+      <h3>我加的汤</h3>
+      <p class="hint">只有你和管理员能用它们开局；不进别人的代码，别人也不用。</p>
+      <div id="myPuzzles" class="rooms"></div>
+    </section>
+  </main>
+</div>
+
 <div id="app" hidden>
   <header>
     <div class="brand">海龟汤<span id="roomTag" class="roomtag"></span></div>
