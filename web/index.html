@@ -41,6 +41,7 @@
     <div class="brand">海龟汤</div>
     <div class="hdr-right">
       <span id="whoTag" class="pill"></span>
+      <button id="pwdBtn" class="pill pillbtn">改密码</button>
       <button id="adminBtn" class="pill pillbtn" hidden>管理</button>
       <button id="logoutBtn" class="pill pillbtn">退出登录</button>
     </div>
@@ -175,6 +176,21 @@
       <button id="pwdCancel" class="ghost">取消</button>
     </div>
     <p class="msg" id="pwdMsg"></p>
+  </div>
+</div>
+
+<div id="chpwdModal" class="modal" hidden>
+  <div class="card">
+    <h3>修改密码</h3>
+    <p class="hint">初始管理员密码是自动生成的，建议登录后立刻改掉。</p>
+    <input id="oldPwd" type="password" placeholder="当前密码" autocomplete="current-password">
+    <input id="newPwd" type="password" placeholder="新密码（至少 8 位）" autocomplete="new-password">
+    <input id="newPwd2" type="password" placeholder="再输一次新密码" autocomplete="new-password">
+    <div class="row">
+      <button id="chpwdGo" class="primary">确定</button>
+      <button id="chpwdCancel" class="ghost">取消</button>
+    </div>
+    <p class="msg" id="chpwdMsg"></p>
   </div>
 </div>
 

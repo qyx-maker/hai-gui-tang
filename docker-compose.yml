@@ -1,12 +1,13 @@
 # 一条命令起全套：docker compose up -d --build
 #
-# 密钥从同目录的 .env 读取（compose 自动加载），需要至少这些：
-#   HAIGUITANG_API_KEY=...
-#   HAIGUITANG_ADMIN_PASSWORD=...
-#   MYSQL_PASSWORD=...          ← 生产环境务必改掉默认值
-#   MYSQL_ROOT_PASSWORD=...
+# 部署者只需要 .env 里两样东西：
+#   HAIGUITANG_API_KEY=...          ← 大模型 key，必须
+#   HAIGUITANG_ADMIN_PASSWORD=...   ← 可选；不填就首次启动自动生成
 #
-# 不用改任何代码，应用通过 HAIGUITANG_DATABASE_URL 连上 MySQL。
+# 数据库的库、账号、密码、表全部自动创建，不用手工准备：
+#   - MySQL 容器首次启动时按 MYSQL_DATABASE / MYSQL_USER / MYSQL_PASSWORD 建库建号
+#   - 应用启动时 create_all 建表、导入题库
+#   - MySQL 端口不对外暴露，只有 compose 网络内的 app 能连
 
 services:
   db:
@@ -15,8 +16,9 @@ services:
     environment:
       MYSQL_DATABASE: haiguitang
       MYSQL_USER: hgt
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-hgt-change-me}
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root-change-me}
+      # 内部默认密码；想换就在 .env 里设 MYSQL_PASSWORD（注意：只在数据卷为空时生效）
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-hgt_internal_pw_2026}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-hgt_root_pw_2026}
     volumes:
       - dbdata:/var/lib/mysql
     healthcheck:
@@ -28,17 +30,21 @@ services:
     restart: unless-stopped
 
   app:
+    image: haiguitang:latest
     build: .
     environment:
-      HAIGUITANG_DATABASE_URL: mysql+pymysql://hgt:${MYSQL_PASSWORD:-hgt-change-me}@db:3306/haiguitang?charset=utf8mb4
+      HAIGUITANG_DATABASE_URL: mysql+pymysql://hgt:${MYSQL_PASSWORD:-hgt_internal_pw_2026}@db:3306/haiguitang?charset=utf8mb4
       HAIGUITANG_API_KEY: ${HAIGUITANG_API_KEY}
       HAIGUITANG_BASE_URL: ${HAIGUITANG_BASE_URL:-https://api.deepseek.com}
       HAIGUITANG_MODEL: ${HAIGUITANG_MODEL:-deepseek-chat}
       HAIGUITANG_ADMIN_USER: ${HAIGUITANG_ADMIN_USER:-admin}
-      HAIGUITANG_ADMIN_PASSWORD: ${HAIGUITANG_ADMIN_PASSWORD}
+      HAIGUITANG_ADMIN_PASSWORD: ${HAIGUITANG_ADMIN_PASSWORD:-}
       HAIGUITANG_ALLOW_REGISTER: ${HAIGUITANG_ALLOW_REGISTER:-0}
     ports:
       - "${PORT:-8000}:8000"
+    volumes:
+      # 自动生成的管理员密码写在这里，宿主机能直接看：cat data/admin_password.txt
+      - ./data:/app/data
     depends_on:
       db:
         condition: service_healthy

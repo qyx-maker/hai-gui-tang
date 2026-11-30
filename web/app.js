@@ -877,6 +877,44 @@
 
   $("#logoutBtn").onclick = logout;
   $("#adminBtn").onclick = openAdmin;
+
+  $("#pwdBtn").onclick = () => {
+    $("#oldPwd").value = "";
+    $("#newPwd").value = "";
+    $("#newPwd2").value = "";
+    $("#chpwdMsg").textContent = "";
+    $("#chpwdModal").hidden = false;
+    setTimeout(() => $("#oldPwd").focus(), 50);
+  };
+  $("#chpwdCancel").onclick = () => {
+    $("#chpwdModal").hidden = true;
+  };
+  $("#chpwdGo").onclick = async () => {
+    const msg = $("#chpwdMsg");
+    const oldp = $("#oldPwd").value;
+    const np = $("#newPwd").value;
+    if (np !== $("#newPwd2").value) {
+      msg.className = "msg bad";
+      msg.textContent = "两次新密码不一样";
+      return;
+    }
+    if (np.length < 8) {
+      msg.className = "msg bad";
+      msg.textContent = "新密码至少 8 位";
+      return;
+    }
+    try {
+      const r = await api("/api/me/password", {
+        method: "POST",
+        body: { old_password: oldp, new_password: np },
+      });
+      $("#chpwdModal").hidden = true;
+      toast(r.message || "密码已修改");
+    } catch (e) {
+      msg.className = "msg bad";
+      msg.textContent = e.message;
+    }
+  };
   $("#adminClose").onclick = () => {
     show("home");
     loadRooms();

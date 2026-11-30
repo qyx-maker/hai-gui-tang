@@ -87,9 +87,9 @@ MODEL = _get("HAIGUITANG_MODEL", "deepseek-chat")
 TEMPERATURE = float(_get("HAIGUITANG_TEMPERATURE", "0.35"))
 TIMEOUT = float(_get("HAIGUITANG_TIMEOUT", "60"))
 
-# 初始管理员：只在启动时创建一次，不覆盖已有账号
-ADMIN_USER = _get("HAIGUITANG_ADMIN_USER", "").strip()
-ADMIN_PASSWORD = _get("HAIGUITANG_ADMIN_PASSWORD", "")
+# 初始管理员：账号可配；密码留空则首次启动自动生成（打印到日志 + 写入 data/，不上网页）
+ADMIN_USER = _get("HAIGUITANG_ADMIN_USER", "admin").strip() or "admin"
+ADMIN_PASSWORD = _get("HAIGUITANG_ADMIN_PASSWORD", "").strip()
 # 关掉自助注册（账号只能由管理员开）时设成 0
 ALLOW_REGISTER = _get("HAIGUITANG_ALLOW_REGISTER", "0").lower() not in ("0", "false", "no", "off")
 
@@ -107,5 +107,5 @@ def status() -> dict:
         "base_url": BASE_URL,
         "key_source": key_source(),
         "register_open": ALLOW_REGISTER,
-        "admin_configured": bool(ADMIN_USER and ADMIN_PASSWORD),
+        "admin_configured": bool(ADMIN_USER),
     }

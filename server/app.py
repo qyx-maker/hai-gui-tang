@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import secrets
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -31,6 +33,50 @@ USER_WS: dict[int, WebSocket] = {}
 USER_ROOM: dict[int, str] = {}
 
 
+PW_FILE = BASE / "data" / "admin_password.txt"
+
+
+def _bootstrap_admin() -> None:
+    """库里一个账号都没有时，建第一个管理员。
+
+    密码优先用 .env；没配就随机生成。生成的密码**只**写服务端日志和本地文件
+    （权限 600），不走任何 HTTP 接口——公网访问者拿不到。
+    """
+    generated = not config.ADMIN_PASSWORD
+    pwd = config.ADMIN_PASSWORD or secrets.token_urlsafe(12)
+    store.create_user(config.ADMIN_USER, pwd, role="admin", status="active")
+
+    if not generated:
+        log.warning("首次启动，已创建管理员：%s（密码来自 .env）", config.ADMIN_USER)
+        return
+
+    try:
+        PW_FILE.parent.mkdir(parents=True, exist_ok=True)
+        PW_FILE.write_text(
+            f"username: {config.ADMIN_USER}\npassword: {pwd}\n"
+            "登录后请立刻在页面右上角改密码，然后删掉这个文件。\n",
+            encoding="utf-8",
+        )
+        os.chmod(PW_FILE, 0o600)
+        where = str(PW_FILE)
+    except OSError as e:  # noqa: BLE001
+        where = f"（写入失败：{e}）"
+
+    log.warning(
+        "\n"
+        "================ 首次启动：管理员已生成 ================\n"
+        "  用户名：%s\n"
+        "  密  码：%s\n"
+        "  已保存到：%s（权限 600）\n"
+        "  这段只出现在服务端日志（docker logs）和上面的文件里，网页端不会显示。\n"
+        "  登录后请立刻改密码，并删掉该文件。\n"
+        "======================================================",
+        config.ADMIN_USER,
+        pwd,
+        where,
+    )
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     from . import puzzles as puzzle_seed
@@ -39,13 +85,12 @@ async def lifespan(_: FastAPI):
     log.warning("数据库：%s", dsn)
     if store.seed_puzzles(puzzle_seed.PUZZLES):
         log.warning("已导入内置题库到数据库")
-    if config.ADMIN_USER and config.ADMIN_PASSWORD:
+
+    if store.user_count() == 0:
+        _bootstrap_admin()
+    elif config.ADMIN_PASSWORD:
         if store.ensure_admin(config.ADMIN_USER, config.ADMIN_PASSWORD):
             log.warning("已创建初始管理员：%s", config.ADMIN_USER)
-    elif store.user_count() == 0:
-        log.warning(
-            "还没有管理员。请在 .env 里配置 HAIGUITANG_ADMIN_USER / HAIGUITANG_ADMIN_PASSWORD 后重启。"
-        )
     yield
 
 
@@ -88,6 +133,11 @@ class NewUser(BaseModel):
     username: str
     password: str
     role: str = "player"
+
+
+class ChangePassword(BaseModel):
+    old_password: str
+    new_password: str
 
 
 # ---------------- 页面 ----------------
@@ -147,6 +197,23 @@ async def api_logout(req: Request):
 @app.get("/api/me")
 async def api_me(req: Request):
     return cur_user(req)
+
+
+@app.post("/api/me/password")
+async def api_change_password(body: ChangePassword, req: Request):
+    """自己改密码。旧密码必须对，否则拒绝。"""
+    user = cur_user(req)
+    row = store.get_user(user["id"])
+    if not row or not store.verify(body.old_password or "", row["pass_hash"], row["pass_salt"]):
+        raise HTTPException(400, "当前密码不对")
+    if body.new_password == body.old_password:
+        raise HTTPException(400, "新密码不能和当前密码一样")
+    try:
+        store.change_password(user["id"], body.new_password)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    store.audit(user["id"], "password_change", user["username"])
+    return {"ok": True, "message": "密码已修改，下次登录用新密码"}
 
 
 # ---------------- 房间 ----------------

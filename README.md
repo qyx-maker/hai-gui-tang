@@ -28,12 +28,20 @@ cp .env.example .env        # 填 API key，并设管理员账号密码
 ./run.sh                    # 默认 8000 端口
 ```
 
-**第一次启动会自动创建管理员账号**（`.env` 里的 `HAIGUITANG_ADMIN_USER` / `HAIGUITANG_ADMIN_PASSWORD`）。
-密码不会打印到任何地方，自己去看：
+**第一次启动会自动创建管理员**：
+
+- `.env` 里配了 `HAIGUITANG_ADMIN_PASSWORD` → 用它
+- 没配 → **自动生成随机密码**，只打印在服务端日志里，同时写到 `data/admin_password.txt`（权限 600）
 
 ```bash
-grep HAIGUITANG_ADMIN_PASSWORD .env
+# 本地跑：看启动日志，或者直接读文件
+cat data/admin_password.txt
+
+# docker compose
+docker compose logs app | grep -A3 "管理员已生成"
 ```
+
+**密码不会通过任何网页接口返回**，公网访问者拿不到。登录后点右上角「改密码」改掉，然后删掉那个文件。
 
 启动后终端会打印两个地址：
 
@@ -242,14 +250,25 @@ python3 tools/mysql_test.py          # 在 MySQL 上验证持久层全部功能
 ### 容器部署（MySQL + 应用）
 
 ```bash
-cp .env.example .env    # 填 API key、管理员密码，再加 MYSQL_PASSWORD / MYSQL_ROOT_PASSWORD
+cp .env.example .env      # 只填 HAIGUITANG_API_KEY 就能跑
 docker compose up -d --build
 ```
 
-compose 起 `mysql:8.0` 和应用容器，应用通过 `HAIGUITANG_DATABASE_URL` 连过去，
-数据落在 `dbdata` 卷。**uvicorn 不要加 `--workers`**（原因同上）。
+也可以先单独构建再起（镜像名固定在 compose 里）：
 
-首次启动会自动建表、导入题库、创建管理员；重启不会重复导入，也不会覆盖已有账号。
+```bash
+docker build -t haiguitang .
+docker compose up -d
+```
+
+**数据库全部自动**，部署者不用准备任何东西：
+
+- MySQL 容器首次启动时按环境变量建库、建账号、授权
+- 应用启动时自动建表、导入题库、创建管理员
+- MySQL 端口**不对外暴露**，只有 compose 网络内的应用能连
+
+数据落在 `dbdata` 卷；自动生成的管理员密码落在 `./data/admin_password.txt`。
+**uvicorn 不要加 `--workers`**（原因同上）。
 
 ---
 

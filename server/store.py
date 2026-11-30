@@ -247,6 +247,14 @@ def touch_login(user_id: int) -> None:
         c.execute(update(users).where(users.c.id == user_id).values(last_login=time.time()))
 
 
+def change_password(user_id: int, new_password: str) -> None:
+    if len(new_password or "") < 8:
+        raise ValueError("密码至少 8 位")
+    h, s = _hash(new_password)
+    with engine().begin() as c:
+        c.execute(update(users).where(users.c.id == user_id).values(pass_hash=h, pass_salt=s))
+
+
 def user_count() -> int:
     with engine().connect() as c:
         return int(c.scalar(select(func.count()).select_from(users)) or 0)
