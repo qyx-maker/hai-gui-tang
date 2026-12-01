@@ -103,6 +103,17 @@ class GroupAnswer:
 
 
 @dataclass
+class Recap:
+    id: str
+    author: str
+    members: dict[str, str]
+    clues: list[dict]
+    messages: list[dict] = field(default_factory=list)
+    last_message: dict[str, float] = field(default_factory=dict)
+    revision: int = 0
+
+
+@dataclass
 class SoupVote:
     id: str
     electorate: set[str]
@@ -149,6 +160,7 @@ class Room:
         self.touched = time.time()
         self.settled = False
         self.group_answer: GroupAnswer | None = None
+        self.recaps: dict[str, Recap] = {}
         self.ranked_keys: set[str] = set()
         self.departed: dict[str, Player] = {}
 
@@ -218,6 +230,9 @@ class Room:
 
         if hard:
             self._cancel_questions(p)
+            for recap in self.recaps.values():
+                if recap.members.pop(pid, None) is not None:
+                    recap.revision += 1
             self.players.pop(pid, None)
             if pid in self.order:
                 self.order.remove(pid)
@@ -305,6 +320,7 @@ class Room:
         self.talk_log.clear()
         self.judged_talk.clear()
         self.group_answer = None
+        self.recaps.clear()
         self.ranked_keys.clear()
         self.departed.clear()
         for p in self.players.values():
@@ -571,6 +587,84 @@ class Room:
         if proposal and proposal.expires_at <= time.time():
             self.group_answer = None
         return self.group_answer
+
+    def _recap_player(self, pid: str) -> Player:
+        player = self.players.get(pid)
+        if self.practice or self.phase not in ("playing", "revealed") or not player or not player.online:
+            raise ValueError("请在多人对局中打开复盘")
+        return player
+
+    def recap_clues(self, pid: str) -> list[dict]:
+        self._recap_player(pid)
+        clues = []
+        for item in self.history:
+            if item["kind"] != "answer":
+                continue
+            label = ""
+            if item.get("new_facts"):
+                label = "已确认关键线索" if item["a"] != "否" else "关键排除线索"
+            elif item["score"] >= 2:
+                label = {"是": "高分确认线索", "否": "高分排除线索"}.get(item["a"], "")
+            clues.append({key: item[key] for key in ("seq", "name", "q", "a", "split", "score")} | {
+                "label": label,
+                "priority": 0 if item.get("new_facts") else 1 if label else 2,
+            })
+        return clues
+
+    def create_recap(self, pid: str, everyone: bool, invitees: list[str], selected: list[int] | None) -> None:
+        author = self._recap_player(pid)
+        online = {p.id for p in self.players.values() if p.online and p.id != pid}
+        members = online if everyone else set(invitees)
+        if not members:
+            raise ValueError("至少邀请一位在线玩家")
+        if not members <= online:
+            raise ValueError("只能邀请本房间在线的其他玩家")
+        clues = self.recap_clues(pid)
+        if selected is None:
+            clues = [clue for clue in clues if clue["label"]]
+        else:
+            ids = set(selected)
+            if not ids <= {clue["seq"] for clue in clues}:
+                raise ValueError("选中的问答已失效，只能选择本局公开问答")
+            clues = [clue for clue in clues if clue["seq"] in ids]
+        if not clues:
+            raise ValueError("请先选择至少一条问答")
+        clues.sort(key=lambda clue: clue["priority"])
+        self.recaps[pid] = Recap(uuid4().hex, author.name, {pid: "joined", **dict.fromkeys(members, "invited")}, clues)
+
+    def _recap_for(self, pid: str, recap_id: str, status: str) -> Recap:
+        self._recap_player(pid)
+        for recap in self.recaps.values():
+            if recap.id == recap_id and recap.members.get(pid) == status:
+                return recap
+        raise ValueError("该复盘已失效或你没有权限")
+
+    def reply_recap(self, pid: str, recap_id: str, accept: bool) -> None:
+        recap = self._recap_for(pid, recap_id, "invited")
+        if accept:
+            recap.members[pid] = "joined"
+        else:
+            recap.members.pop(pid)
+        recap.revision += 1
+
+    def recap_content(self, pid: str, recap_id: str) -> dict:
+        recap = self._recap_for(pid, recap_id, "joined")
+        return {"id": recap.id, "author": recap.author, "revision": recap.revision,
+                "clues": recap.clues, "messages": recap.messages.copy(),
+                "participants": [player.name for player in self.players.values() if recap.members.get(player.id) == "joined"]}
+
+    def message_recap(self, pid: str, recap_id: str, text: str) -> None:
+        recap = self._recap_for(pid, recap_id, "joined")
+        text = text.strip()
+        if not 1 <= len(text) <= 200:
+            raise ValueError("请填写 1–200 字的复盘发言")
+        now = time.monotonic()
+        if now - recap.last_message.get(pid, 0.0) < RATE_LIMIT_TALK:
+            raise ValueError("慢一点，刚提交过一条复盘发言")
+        recap.last_message[pid] = now
+        recap.messages.append({"name": self.players[pid].name, "text": text})
+        recap.messages = recap.messages[-50:]
+        recap.revision += 1
 
     def _cancel_group_for(self, pid: str) -> None:
         if self.group_answer and pid in self.group_answer.members:
@@ -862,6 +956,7 @@ class Room:
         self.puzzle = None
         self.round_id = None
         self.group_answer = None
+        self.recaps.clear()
         self.departed.clear()
         self.confirmed.clear()
         self.hint_used = []
@@ -921,6 +1016,11 @@ class Room:
         if self.puzzle and player.finished:
             reveal = {"truth": self.puzzle["truth"], "core": self.puzzle["core"]}
         return {"guess_feedback": player.guess_feedback, "group_answer": group,
+                "recaps": [
+                    {"id": recap.id, "author": recap.author, "status": recap.members[pid],
+                     "revision": recap.revision, "mine": owner == pid}
+                    for owner, recap in self.recaps.items() if pid in recap.members
+                ],
                 "reveal": reveal, "replay": player.replay,
                 "pending_asks": self._pending_for(player),
                 "asks_available": self.asks_available_for(player),

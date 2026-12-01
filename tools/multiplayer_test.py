@@ -114,6 +114,9 @@ async def answer(puzzle, context, text):
         await release_slow_answer.wait()
     if text == "同一人后发的问题":
         release_slow_answer.set()
+    if text == "一条确认线索":
+        return {"answer": "是", "score": 3, "new_facts": ["f3"], "repeat": False,
+                "comment": "", "coach": "", "split": ""}
     return {"answer": "否", "score": 2 if text == "另一人的快问" else 1, "new_facts": [], "repeat": False,
             "comment": "", "coach": "", "split": ""}
 
@@ -293,6 +296,62 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
                 pass
         print("✓ 房主开关、全房投掷动画、目标独有遮挡、清洗和主页累计")
 
+        await wo.send(json.dumps({"type": "ask", "text": "一条确认线索"}))
+        async with asyncio.timeout(8):
+            while not (round_state := await recv_until(wa, "state"))["state"]["board"]["confirmed"]:
+                pass
+        round_id = round_state["state"]["round_id"]
+        before_recap = round_state["state"]["asks_used"]
+        await wa.send(json.dumps({"type": "recap_prepare"}))
+        draft = await recv_until(wa, "recap_draft")
+        assert draft["round_id"] == round_id and len(draft["clues"]) == 4
+        low = next(clue["seq"] for clue in draft["clues"] if clue["q"] == "第一条慢问")
+        await wa.send(json.dumps({"type": "recap_create", "round_id": round_id, "everyone": False, "invitees": [id_b]}))
+        async with asyncio.timeout(8):
+            while not (invite := await recv_until(wb, "state"))["private"]["recaps"]:
+                pass
+        recap, = invite["private"]["recaps"]
+        recap_id = recap["id"]
+        assert recap["status"] == "invited" and "clues" not in recap
+        assert "recaps" not in invite["state"]
+        for ws in (wb, wo):
+            await ws.send(json.dumps({"type": "recap_read", "id": recap_id}))
+            assert "没有权限" in (await recv_until(ws, "error"))["message"]
+        await wb.send(json.dumps({"type": "recap_reply", "id": recap_id, "accept": True}))
+        async with asyncio.timeout(8):
+            while (await recv_until(wb, "state"))["private"]["recaps"][0]["status"] != "joined":
+                pass
+        await wb.send(json.dumps({"type": "recap_read", "id": recap_id}))
+        content = await recv_until(wb, "recap_content")
+        assert [(clue["q"], clue["a"]) for clue in content["clues"]] == [
+            ("一条确认线索", "是"), ("另一人的快问", "否"),
+        ]
+        await wb.send(json.dumps({"type": "recap_message", "id": recap_id, "text": "仅参与者可见的复盘讨论"}))
+        async with asyncio.timeout(8):
+            while True:
+                recap_state = await recv_until(wa, "state")
+                if any(item["id"] == recap_id and item["revision"] >= 2 for item in recap_state["private"]["recaps"]):
+                    break
+        assert recap_state["state"]["asks_used"] == before_recap
+        assert "仅参与者可见" not in str(recap_state["state"])
+        await wa.send(json.dumps({"type": "recap_read", "id": recap_id}))
+        assert (await recv_until(wa, "recap_content"))["messages"] == [{"name": "p_b", "text": "仅参与者可见的复盘讨论"}]
+
+        await wa.send(json.dumps({"type": "recap_create", "round_id": round_id, "everyone": True, "invitees": [], "selected": [low]}))
+        async with asyncio.timeout(8):
+            while not (whole := await recv_until(wo, "state"))["private"]["recaps"]:
+                pass
+        custom = whole["private"]["recaps"][0]["id"]
+        await wo.send(json.dumps({"type": "recap_reply", "id": custom, "accept": False}))
+        async with asyncio.timeout(8):
+            while (await recv_until(wo, "state"))["private"]["recaps"]:
+                pass
+        await wo.send(json.dumps({"type": "recap_read", "id": custom}))
+        assert "没有权限" in (await recv_until(wo, "error"))["message"]
+        await wa.send(json.dumps({"type": "recap_read", "id": custom}))
+        assert [clue["q"] for clue in (await recv_until(wa, "recap_content"))["clues"]] == ["第一条慢问"]
+        print("✓ 定向与全员复盘、接受与拒绝、高分正反线索、手选及参与者私聊")
+
         assert msg["private"]["reveal"] is None
         await asker.send(json.dumps({"type": "give_up"}))
         async with asyncio.timeout(8):
@@ -306,6 +365,9 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
                 pass
         assert msg["state"]["phase"] == "playing" and "reveal" not in msg["state"]
         assert "私下提交的完整答案" not in str(msg["state"])
+        await solver.send(json.dumps({"type": "recap_prepare"}))
+        after_solve = await recv_until(solver, "recap_draft")
+        assert len(after_solve["clues"]) == 4 and "私下提交的完整答案" not in str(after_solve)
         await spectator.send(json.dumps({"type": "watch"}))
         async with asyncio.timeout(8):
             while (msg := await recv_until(spectator, "state"))["state"]["phase"] != "revealed":
@@ -317,6 +379,8 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         async with asyncio.timeout(8):
             while (msg := await recv_until(spectator, "state"))["state"]["phase"] != "lobby":
                 assert "reveal" not in msg["state"] and msg["private"]["reveal"] is None
+        await wa.send(json.dumps({"type": "recap_read", "id": custom}))
+        assert "多人对局" in (await recv_until(wa, "error"))["message"]
         assert msg["private"]["reveal"] is None
         print("✓ 房主不能强制公开汤底，回大厅也不会泄露")
 

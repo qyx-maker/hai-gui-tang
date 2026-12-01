@@ -373,10 +373,30 @@ footer{border-top:1px solid var(--line);background:rgba(13,15,19,.85);backdrop-f
 .modal .msg{margin:0;min-height:0}
 
 /* ==================== 玩家反馈 ==================== */
-#feedbackDialog,#prankDialog{width:min(440px,calc(100% - 28px));max-height:calc(100dvh - 28px);
+#feedbackDialog,#prankDialog,#recapDialog{width:min(440px,calc(100% - 28px));max-height:calc(100dvh - 28px);
   margin:auto;padding:22px;color:var(--text);background:var(--panel);
   border:1px solid var(--line);border-radius:16px}
-#feedbackDialog::backdrop,#prankDialog::backdrop{background:rgba(0,0,0,.62)}
+#feedbackDialog::backdrop,#prankDialog::backdrop,#recapDialog::backdrop{background:rgba(0,0,0,.62)}
+#recapDialog{width:min(610px,calc(100% - 28px))}
+.recap-heading{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
+#recapDraft,#recapRead{display:grid;gap:9px}
+#recapDialog .primary{width:auto;white-space:nowrap}
+#recapDialog fieldset{border:1px solid var(--line);border-radius:10px;margin:0;padding:8px 10px;min-width:0}
+#recapDialog legend,#recapDialog label,#recapDialog h4{font-size:13px}
+#recapDialog h4{margin:4px 0}
+.recap-choices{list-style:none;margin:0 0 8px;padding:0;overflow:auto;max-height:32dvh}
+.recap-choices>li,.recap-choice{padding:8px 2px;overflow-wrap:anywhere}
+.recap-choices>li+li,.recap-choice+.recap-choice{border-top:1px solid var(--line)}
+.recap-choice{display:flex;align-items:flex-start;gap:10px}
+.recap-choice input{width:auto;margin-top:5px;accent-color:var(--amber)}
+.recap-entry{display:block}
+.recap-entry b{color:var(--amber);margin-right:8px}
+.recap-entry small{color:var(--dim)}
+.recap-invite{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.recap-invite strong{margin-right:auto}
+#recapPickList{max-height:32dvh;overflow:auto}
+#recapMessageForm{display:flex;flex-wrap:nowrap}
+#recapMessage{min-width:0}
 #feedbackForm,#prankForm{display:grid;gap:8px}
 #feedbackForm label,#prankForm label{font-size:13px;margin-top:5px}
 #feedbackForm textarea{max-height:none;resize:vertical}

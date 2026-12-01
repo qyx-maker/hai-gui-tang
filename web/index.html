@@ -250,6 +250,7 @@
     <div class="hdr-right">
       <span id="llmTag" class="pill"></span>
       <span id="budgetTag" class="pill"></span>
+      <button id="recapOpen" class="pill pillbtn" hidden>复盘</button>
       <button id="gameFeedbackBtn" class="pill pillbtn">反馈</button>
       <button id="leaveBtn" class="pill pillbtn">离开房间</button>
     </div>
@@ -382,6 +383,49 @@
     </section>
   </main>
 </div>
+
+<dialog id="recapDialog" aria-labelledby="recapTitle">
+  <div class="recap-heading">
+    <h3 id="recapTitle">局内复盘</h3>
+    <button id="recapClose" class="ghost" type="button">关闭</button>
+  </div>
+  <p id="recapError" class="msg bad" role="alert" hidden></p>
+  <section id="recapHome">
+    <ul id="recapList" class="recap-choices"></ul>
+    <button id="recapStart" class="primary" type="button">发起复盘</button>
+  </section>
+  <form id="recapDraft" hidden>
+    <label for="recapScope">邀请谁</label>
+    <select id="recapScope">
+      <option value="picked">指定玩家</option>
+      <option value="everyone">全体在线成员</option>
+    </select>
+    <fieldset id="recapPeople"><legend>选择玩家</legend><div id="recapPeopleList"></div></fieldset>
+    <label for="recapMode">选择问答</label>
+    <select id="recapMode">
+      <option value="auto">自动挑选关键线索</option>
+      <option value="custom">自定义勾选</option>
+    </select>
+    <p id="recapDraftStatus" class="hint" role="status"></p>
+    <fieldset id="recapPick" hidden><legend>本局公开问答</legend><div id="recapPickList"></div></fieldset>
+    <div class="row">
+      <button id="recapSubmit" class="primary" type="submit">发送复盘邀请</button>
+      <button class="ghost recap-back" type="button">返回</button>
+    </div>
+  </form>
+  <section id="recapRead" hidden>
+    <button class="ghost recap-back" type="button">返回复盘列表</button>
+    <p id="recapParticipants" class="hint"></p>
+    <h4>复盘线索</h4>
+    <ul id="recapClues" class="recap-choices"></ul>
+    <h4>复盘讨论</h4>
+    <ol id="recapMessages" class="recap-choices"></ol>
+    <form id="recapMessageForm" class="row">
+      <input id="recapMessage" maxlength="200" aria-label="复盘发言" placeholder="说说这些线索怎么串起来">
+      <button id="recapSend" class="primary" type="submit">发送</button>
+    </form>
+  </section>
+</dialog>
 
 <dialog id="prankDialog" aria-labelledby="prankTitle">
   <form id="prankForm">

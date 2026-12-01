@@ -68,6 +68,7 @@
     S.view = view;
     if (view !== "game") {
       $("#prankDialog").close();
+      $("#recapDialog").close();
       clearPrankActions();
     }
     $("#auth").hidden = view !== "auth";
@@ -406,6 +407,18 @@
         S.privateRound = msg.private || {};
         render(msg.state);
         break;
+      case "recap_draft":
+        if ($("#recapDialog").open && recapUI.mode === "draft" && msg.round_id === S.state?.round_id) {
+          recapUI.clues = msg.clues.sort((a, b) => a.priority - b.priority || a.seq - b.seq);
+          $("#recapPickList").replaceChildren(...recapUI.clues.map((clue) =>
+            recapChoice(clue.seq, recapClue(clue), !!clue.label)));
+          renderRecapDraft();
+        }
+        break;
+      case "recap_content":
+        if ($("#recapDialog").open && recapUI.mode === "read" && msg.round_id === S.state?.round_id &&
+            msg.id === recapUI.current) renderRecapContent(msg);
+        break;
       case "prank_action":
         if (S.view === "game" && S.state?.round_id === msg.round_id) {
           prankActions.push(msg);
@@ -413,6 +426,14 @@
         }
         break;
       case "error":
+        if ($("#recapDialog").open) {
+          const error = $("#recapError");
+          error.textContent = msg.message;
+          error.hidden = false;
+          recapUI.creating = null;
+          if (recapUI.mode === "draft") renderRecapDraft();
+          break;
+        }
         if (!$("#pwdModal").hidden) {
           $("#pwdGo").disabled = false;
           $("#pwdMsg").textContent = msg.message;
@@ -491,6 +512,7 @@
     renderSide(s);
     renderComposer(s);
     renderPranks(s);
+    renderRecap(s);
     if (stick) scrollDown();
   }
 
@@ -932,6 +954,160 @@
     }
   }
 
+  const recapUI = {
+    round: null, mode: "home", clues: null, current: null, requested: null, creating: null, seen: new Set(),
+  };
+
+  function recapPlayers() {
+    return (S.state?.players || []).filter((player) => player.online && player.id !== S.me?.id);
+  }
+
+  function recapPanel(mode) {
+    recapUI.mode = mode;
+    $("#recapError").hidden = true;
+    $("#recapHome").hidden = mode !== "home";
+    $("#recapDraft").hidden = mode !== "draft";
+    $("#recapRead").hidden = mode !== "read";
+  }
+
+  function recapChoice(value, label, checked = false) {
+    const choice = el("label", "recap-choice");
+    const input = el("input");
+    input.type = "checkbox";
+    input.value = value;
+    input.checked = checked;
+    choice.append(input, label);
+    return choice;
+  }
+
+  function recapClue(clue) {
+    const row = el("span", "recap-entry");
+    const result = el("span");
+    result.append(el("b", "", clue.a), el("small", "", `${clue.name} · ${clue.score} 分${clue.label ? " · " + clue.label : ""}`));
+    row.append(result, el("span", "recap-entry", clue.q));
+    if (clue.split) row.appendChild(el("small", "recap-entry", clue.split));
+    return row;
+  }
+
+  function recapChecked(selector) {
+    return Array.from($(selector).querySelectorAll("input:checked"), (input) => input.value);
+  }
+
+  function renderRecapDraft() {
+    const everyone = $("#recapScope").value === "everyone";
+    const custom = $("#recapMode").value === "custom";
+    const people = $("#recapPeopleList");
+    const players = recapPlayers();
+    const roster = players.map((p) => p.id).join(",");
+    if (people.dataset.roster !== roster) {
+      const selected = new Set(recapChecked("#recapPeopleList"));
+      people.replaceChildren(...players.map((p) => recapChoice(p.id, el("span", "", p.name), selected.has(p.id))));
+      people.dataset.roster = roster;
+    }
+    $("#recapPeople").hidden = everyone;
+    $("#recapPick").hidden = !custom || !recapUI.clues?.length;
+    const recommended = recapUI.clues?.filter((clue) => clue.label).length ?? 0;
+    $("#recapDraftStatus").textContent = !recapUI.clues ? "正在读取本局问答…"
+      : !players.length ? "需要至少一位其他玩家在线。"
+      : !recapUI.clues.length ? "有公开问答后就能发起复盘。"
+      : !custom && !recommended ? "当前没有推荐线索，可以切换到自定义勾选。"
+      : custom ? `已选 ${recapChecked("#recapPickList").length} 条`
+      : `将贴出 ${recommended} 条已确认或高分线索。`;
+    $("#recapSubmit").disabled = recapUI.creating !== null || !players.length ||
+      (!everyone && !recapChecked("#recapPeopleList").length) ||
+      (custom ? !recapChecked("#recapPickList").length : !recommended);
+  }
+
+  function openRecapContent(id) {
+    recapUI.current = id;
+    recapUI.requested = null;
+    $("#recapMessage").value = "";
+    $("#recapParticipants").textContent = "";
+    $("#recapClues").replaceChildren(el("li", "dim", "正在读取复盘…"));
+    $("#recapMessages").replaceChildren();
+    $("#recapSend").disabled = true;
+    recapPanel("read");
+    renderRecap(S.state);
+  }
+
+  function renderRecapContent(content) {
+    $("#recapParticipants").textContent = "参与者 " + content.participants.join("、");
+    $("#recapClues").replaceChildren(...content.clues.map((clue) => {
+      const item = el("li");
+      item.appendChild(recapClue(clue));
+      return item;
+    }));
+    const messages = $("#recapMessages");
+    messages.replaceChildren(...content.messages.map((message) => {
+      const item = el("li");
+      item.append(el("strong", "", message.name + " "), document.createTextNode(message.text));
+      return item;
+    }));
+    if (!content.messages.length) messages.appendChild(el("li", "dim", "还没有复盘发言。"));
+    messages.scrollTop = messages.scrollHeight;
+    $("#recapSend").disabled = false;
+  }
+
+  function renderRecap(state) {
+    if (recapUI.round !== state.round_id) {
+      recapUI.round = state.round_id;
+      recapUI.seen.clear();
+      recapUI.creating = null;
+      $("#recapDialog").close();
+    }
+    const summaries = S.privateRound.recaps || [];
+    const invitations = summaries.filter((recap) => recap.status === "invited");
+    const button = $("#recapOpen");
+    button.hidden = !state.round_id || !!S.room?.practice;
+    button.textContent = invitations.length ? `复盘（${invitations.length}）` : "复盘";
+    for (const invite of invitations) {
+      if (!recapUI.seen.has(invite.id) && S.view === "game") toast(`${invite.author} 邀请你复盘`);
+      recapUI.seen.add(invite.id);
+    }
+    if (!$("#recapDialog").open) return;
+    if (recapUI.mode === "draft") {
+      const own = summaries.find((recap) => recap.mine);
+      if (recapUI.creating !== null && own && own.id !== recapUI.creating) {
+        recapUI.creating = null;
+        openRecapContent(own.id);
+        return;
+      }
+      renderRecapDraft();
+    } else if (recapUI.mode === "read") {
+      const current = summaries.find((recap) => recap.id === recapUI.current);
+      if (current?.status === "invited") return;
+      if (current) {
+        const key = `${current.id}:${current.revision}`;
+        if (key !== recapUI.requested) {
+          recapUI.requested = key;
+          send({type: "recap_read", id: current.id});
+        }
+        return;
+      }
+      recapPanel("home");
+    }
+    if (recapUI.mode !== "home") return;
+    const list = $("#recapList");
+    list.replaceChildren(...summaries.map((recap) => {
+      const row = el("li", "recap-invite");
+      const invited = recap.status === "invited";
+      row.appendChild(el("strong", "", `${recap.author}${invited ? " 邀请你复盘" : " 发起的复盘"}`));
+      const open = el("button", "ghost", invited ? "接受" : "查看");
+      open.onclick = () => {
+        if (invited) send({type: "recap_reply", id: recap.id, accept: true});
+        openRecapContent(recap.id);
+      };
+      row.appendChild(open);
+      if (invited) {
+        const decline = el("button", "ghost", "拒绝");
+        decline.onclick = () => send({type: "recap_reply", id: recap.id, accept: false});
+        row.appendChild(decline);
+      }
+      return row;
+    }));
+    if (!summaries.length) list.appendChild(el("li", "dim", "暂无复盘或邀请。"));
+  }
+
   const prankActions = [];
   let prankTimer = null;
 
@@ -1338,6 +1514,54 @@
     if ($("#feedbackSubmit").disabled) event.preventDefault();
   });
   $("#adminFeedbackMore").onclick = () => loadFeedback(nextFeedbackPage);
+  $("#recapOpen").onclick = () => {
+    recapUI.creating = null;
+    recapPanel("home");
+    $("#recapDialog").showModal();
+    renderRecap(S.state);
+  };
+  $("#recapClose").onclick = () => $("#recapDialog").close();
+  for (const button of document.querySelectorAll(".recap-back")) {
+    button.onclick = () => {
+      recapUI.creating = null;
+      recapPanel("home");
+      renderRecap(S.state);
+    };
+  }
+  $("#recapStart").onclick = () => {
+    recapUI.clues = null;
+    $("#recapDraft").reset();
+    $("#recapPeopleList").replaceChildren();
+    delete $("#recapPeopleList").dataset.roster;
+    $("#recapPickList").replaceChildren();
+    recapPanel("draft");
+    renderRecapDraft();
+    send({type: "recap_prepare"});
+  };
+  $("#recapDraft").onchange = renderRecapDraft;
+  $("#recapDraft").onsubmit = (event) => {
+    event.preventDefault();
+    if ($("#recapSubmit").disabled) return;
+    $("#recapError").hidden = true;
+    recapUI.creating = (S.privateRound.recaps || []).find((recap) => recap.mine)?.id || "";
+    renderRecapDraft();
+    send({
+      type: "recap_create",
+      round_id: S.state.round_id,
+      everyone: $("#recapScope").value === "everyone",
+      invitees: recapChecked("#recapPeopleList"),
+      selected: $("#recapMode").value === "custom" ? recapChecked("#recapPickList").map(Number) : null,
+    });
+  };
+  $("#recapMessageForm").onsubmit = (event) => {
+    event.preventDefault();
+    const input = $("#recapMessage");
+    const text = input.value.trim();
+    if (!text || $("#recapSend").disabled) return;
+    $("#recapError").hidden = true;
+    send({type: "recap_message", id: recapUI.current, text});
+    input.value = "";
+  };
   $("#prankEnabled").onchange = (event) => {
     send({type: "prank_toggle", enabled: event.target.checked});
   };
