@@ -230,7 +230,7 @@ class Room:
         # 房主 = 在数据库里创建这个房间的人；管理员建的房也走这里
         if self.host_id is None or as_host:
             self._make_host(p)
-        if self.phase == "playing" and not previous:
+        if self.phase == "playing" and self.puzzle and not previous:
             p.replay = self._already_knows(p)
             self._recalc_budget()
             self._push("system", f"{p.name} 加入，全场预算调整为 {self.budget} 问，每人最多 {self.cap} 问")
@@ -1205,11 +1205,11 @@ class RoomRegistry:
     def __init__(self) -> None:
         self.rooms: dict[str, Room] = {}
 
-    def get_or_create(self, room_id: str) -> Room:
+    def get_or_create(self, room_id: str, room_class: type[Room] = Room) -> Room:
         room_id = (room_id or "lobby").strip()[:24] or "lobby"
         self._sweep()
         if room_id not in self.rooms:
-            self.rooms[room_id] = Room(room_id)
+            self.rooms[room_id] = room_class(room_id)
         return self.rooms[room_id]
 
     def get(self, room_id: str) -> Room | None:

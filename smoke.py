@@ -21,6 +21,7 @@ from server import host, puzzles, store  # noqa: E402
 from server.awards import CATEGORIES, award_events, validate_awards  # noqa: E402
 from server.game import Room  # noqa: E402
 from server.library import HALL_PUZZLES  # noqa: E402
+from server.mechanism import MechanismRoom  # noqa: E402
 
 
 def check_puzzles() -> None:
@@ -682,6 +683,36 @@ def check_rank_placement() -> None:
     print("✓ 旧战绩保留，五局贡献定段，单局贡献最高 20 分")
 
 
+async def check_mechanism_room() -> None:
+    room = MechanismRoom("mechanism-test")
+    a = room.join(601, "甲")
+    b = room.join(602, "乙")
+    room.begin_scene(a.id)
+    assert room.snapshot()["mechanism"]["reveal"] == ""
+    room.move_plate(a.id, 1)
+    room.move_plate(b.id, 2)
+    first = room.begin_turn(a.id, "外婆发车前到了吗？")
+    second = room.begin_turn(b.id, "外婆发车前到了吗？")
+    room.move_plate(a.id, 3)
+    reply = {"kind": "claim", "key": "arrival", "negated": False, "variant": 0}
+    with patch.object(host, "mechanism_intent", new=AsyncMock(return_value=reply)):
+        await asyncio.gather(room.answer_turn(first), room.answer_turn(second))
+    lines = {item["to"]: item["text"] for item in room.history if "to" in item}
+    assert lines[a.id] == "「不是。」" and "没出声" in lines[b.id]
+    assert room.begin_turn(b.id, "申请更正", submit=True) is None
+    room.inspect(b.id, "receipt")
+    room.last_request.clear()
+    final = room.begin_turn(a.id, "符合时间线和证词的更正申请", submit=True)
+    with patch.object(host, "mechanism_solution", new=AsyncMock(return_value={"timeline": True, "roles": True})):
+        await room.answer_turn(final)
+    assert room.snapshot()["mechanism"]["outcome"] == "solved"
+    assert room.snapshot()["mechanism"]["reveal"]
+    assert (a.score, b.score, room.asks_used) == (0, 0, 0)
+    room.reset_scene(a.id)
+    assert not room.snapshot()["mechanism"]["plates"] and not room.history
+    print("✓ 机制房角色答复随发问时的牌，合作更正、全队揭底与重开")
+
+
 async def main() -> None:
     store.initialize()
     store.seed_puzzles(puzzles.PUZZLES)
@@ -698,6 +729,7 @@ async def main() -> None:
     check_import_analysis()
     check_rank_placement()
     check_awards()
+    await check_mechanism_room()
     if "--llm" in sys.argv:
         print("--- 真实调用主持人 ---")
         await check_llm()

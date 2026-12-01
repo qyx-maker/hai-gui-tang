@@ -16,6 +16,7 @@ import time
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
@@ -26,6 +27,7 @@ from . import auth, config, host, puzzles, store
 from .awards import RoundAwards, validate_awards
 from .game import MAX_PLAYERS, PrankFlight, Question, Room, SoupVote, registry
 from .library import HALL_PUZZLES
+from .mechanism import HostTurn, MechanismRoom
 
 log = logging.getLogger("haiguitang")
 
@@ -143,6 +145,10 @@ class NewRoom(BaseModel):
     password: str | None = None
 
 
+class CreateRoom(NewRoom):
+    mode: Literal["classic", "mechanism"] = "classic"
+
+
 class NewUser(BaseModel):
     username: str
     password: str
@@ -236,6 +242,8 @@ async def api_admin_puzzles(req: Request):
 
 
 def _puzzle_cards(user: dict, room: dict | None = None) -> dict:
+    if room and room["mode"] == "mechanism":
+        return {"puzzles": []}
     out = []
     for p in store.list_puzzles_for(user, room):
         if room and puzzles.is_tutorial(p):
@@ -334,6 +342,8 @@ async def api_create_room_puzzle(code: str, body: CustomPuzzle, req: Request):
 
 
 async def _create_room_puzzle(body: CustomPuzzle, user: dict, room: dict) -> dict:
+    if room["mode"] == "mechanism":
+        raise HTTPException(400, "机制汤房使用独立场景，请到普通房投稿")
     surface = (body.surface or "").strip()
     truth = (body.truth or "").strip()
     if len(surface) < 10 or len(truth) < 10:
@@ -665,6 +675,7 @@ def _room_public(row, viewer: dict) -> dict:
         "name": row["name"],
         "host": row["host_name"],
         "status": row["status"],
+        "mode": row["mode"],
         "has_password": bool(row["pass_hash"]),
         "mine": row["host_id"] == viewer["id"],
         "can_manage": _manages_room(row, viewer),
@@ -682,12 +693,14 @@ async def api_rooms(req: Request):
 
 
 @app.post("/api/rooms")
-async def api_create_room(body: NewRoom, req: Request):
+async def api_create_room(body: CreateRoom, req: Request):
     user = cur_user(req)
     # 管理员建的房直接可用；普通玩家要等审核
     status = "active" if user["role"] == "admin" else "pending"
     try:
-        room = store.create_room(body.name, user["id"], body.password, status, limited=user["role"] != "admin")
+        room = store.create_room(
+            body.name, user["id"], body.password, status, limited=user["role"] != "admin", mode=body.mode,
+        )
     except store.RoomLimitError as e:
         raise HTTPException(409, str(e)) from None
     except ValueError as e:
@@ -984,6 +997,38 @@ async def _answer_question(room: Room, question: Question, round_id: str, origin
         await broadcast(room)
 
 
+async def _answer_mechanism_turn(room: MechanismRoom, turn: HostTurn) -> None:
+    await room.answer_turn(turn)
+    if registry.get(room.id) is room and room.round_id == turn.round_id:
+        await broadcast(room)
+
+
+async def _mechanism_action(room: MechanismRoom, pid: str, kind: str, msg: dict) -> None:
+    if msg.get("round_id") != room.round_id:
+        raise ValueError("对局已更新，请在当前场景操作")
+    if kind == "mechanism_start":
+        room.begin_scene(pid)
+    elif kind == "mechanism_plate":
+        room.move_plate(pid, msg.get("plate"))
+    elif kind == "mechanism_inspect":
+        room.inspect(pid, str(msg.get("target") or ""))
+    elif kind == "mechanism_talk":
+        room.discuss(pid, str(msg.get("text") or ""))
+    elif kind in ("mechanism_ask", "mechanism_submit"):
+        turn = room.begin_turn(pid, str(msg.get("text") or ""), submit=kind == "mechanism_submit")
+        if turn is not None:
+            task = asyncio.create_task(_answer_mechanism_turn(room, turn))
+            ASK_TASKS.add(task)
+            task.add_done_callback(ASK_TASKS.discard)
+    elif kind == "mechanism_abandon":
+        room.abandon_scene(pid)
+    elif kind == "mechanism_reset":
+        room.reset_scene(pid)
+    else:
+        raise ValueError("请使用机制房的场景操作")
+    await broadcast(room)
+
+
 def _votable(puzzle: dict | None, room_code: str) -> bool:
     return bool(puzzle and puzzle["status"] == "active" and not puzzles.is_tutorial(puzzle) and (
         puzzle["source"] == "builtin" or puzzle["room_code"] == room_code
@@ -1098,8 +1143,9 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     await err("房间码或口令不正确，或房间暂不可加入")
                     continue
 
-                room = registry.get_or_create(code)
-                room.set_pranks_enabled(bool(row["pranks_enabled"]))
+                room = registry.get_or_create(code, MechanismRoom if row["mode"] == "mechanism" else Room)
+                if not isinstance(room, MechanismRoom):
+                    room.set_pranks_enabled(bool(row["pranks_enabled"]))
                 try:
                     room.join(uid, user["username"], as_host=(row["host_id"] == uid))
                 except ValueError as e:
@@ -1120,7 +1166,9 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                 break
 
             try:
-                if kind == "start":
+                if isinstance(room, MechanismRoom) and kind not in ("resync", "leave", "ping"):
+                    await _mechanism_action(room, pid, kind, msg)
+                elif kind == "start":
                     pz = store.get_puzzle(str(msg.get("puzzle_id") or ""))
                     if room.practice or not pz or puzzles.is_tutorial(pz) or not store.can_use_puzzle(pz, user, store.get_room(room.id)):
                         await ws.send_json({"type": "error", "message": "这碗汤你没有权限用"})

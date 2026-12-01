@@ -91,6 +91,7 @@ rooms = Table(
     Column("pass_salt", String(64)),
     Column("status", String(16), nullable=False, default="pending"),
     Column("pranks_enabled", Integer, nullable=False, server_default="0"),
+    Column("mode", String(16), nullable=False, server_default="classic"),
     Column("created_at", Float, nullable=False),
 )
 
@@ -269,7 +270,8 @@ def _migrate(eng) -> None:
             ("bio_rounds", "INTEGER DEFAULT 0"),
         ],
     )
-    _add("rooms", [("pranks_enabled", "INTEGER NOT NULL DEFAULT 0")])
+    _add("rooms", [("pranks_enabled", "INTEGER NOT NULL DEFAULT 0"),
+                   ("mode", "VARCHAR(16) NOT NULL DEFAULT 'classic'")])
 
 
 def _row(r) -> dict | None:
@@ -551,8 +553,11 @@ class RoomLimitError(ValueError):
 
 
 def create_room(
-    name: str, host_id: int, password: str | None = None, status: str = "pending", *, limited: bool = False,
+    name: str, host_id: int, password: str | None = None, status: str = "pending", *,
+    limited: bool = False, mode: str = "classic",
 ) -> dict:
+    if mode not in ("classic", "mechanism"):
+        raise ValueError("不支持的房间类型")
     name = (name or "").strip()[:20] or "未命名房间"
     if password and not 4 <= len(password) <= 128:
         raise ValueError("房间口令需为 4–128 位")
@@ -572,7 +577,7 @@ def create_room(
                 c.execute(
                     insert(rooms).values(
                         code=code, name=name, host_id=host_id, pass_hash=ph, pass_salt=ps,
-                        status=status, created_at=time.time(),
+                        status=status, mode=mode, created_at=time.time(),
                     )
                 )
                 c.execute(
@@ -580,7 +585,7 @@ def create_room(
                         at=time.time(), actor_id=host_id, action="room_create", detail=f"{code}/{name}/{status}"
                     )
                 )
-            return {"code": code, "name": name, "status": status}
+            return {"code": code, "name": name, "status": status, "mode": mode}
         except IntegrityError:  # 房间码唯一键冲突时重试
             continue
     raise RuntimeError("生成房间码失败，请重试")
@@ -595,6 +600,7 @@ _ROOM_SELECT = select(
     rooms.c.pass_salt,
     rooms.c.status,
     rooms.c.pranks_enabled,
+    rooms.c.mode,
     rooms.c.created_at,
     users.c.username.label("host_name"),
 ).select_from(rooms.join(users, rooms.c.host_id == users.c.id))

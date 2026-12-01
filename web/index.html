@@ -125,6 +125,11 @@
     <div id="newRoomForm" class="newroom" hidden>
       <input id="roomName" maxlength="20" placeholder="房间名，比如「周五夜场」">
       <input id="roomPass" type="password" maxlength="128" placeholder="口令（可留空；填了朋友进房要输）">
+      <label class="room-mode-label" for="roomMode">房间类型</label>
+      <select id="roomMode">
+        <option value="classic">普通房</option>
+        <option value="mechanism">机制汤房</option>
+      </select>
       <div class="row">
         <button id="createRoomBtn" class="primary">创建</button>
         <button id="cancelRoomBtn" class="ghost">取消</button>
@@ -353,6 +358,48 @@
           <p id="roundResultWait" class="hint" hidden>等房主带大家回到选汤页。</p>
         </section>
       </div>
+
+      <section id="mechanismRoom" aria-labelledby="mechanismTitle" hidden>
+        <div class="surface">
+          <h2 id="mechanismTitle" class="stitle"></h2>
+          <div id="mechanismSurface"></div>
+          <div id="mechanismLobby" class="mechanism-toolbar" hidden>
+            <p class="hint">2–5 人合作。不限问数，可以找角色对话、查看物证并尝试场景动作。</p>
+            <button id="mechanismStart" class="primary" type="button">进入交接大厅</button>
+            <p id="mechanismLobbyStatus" class="hint" role="status"></p>
+          </div>
+        </div>
+        <div id="mechanismScene" class="mechanism-layout" hidden>
+          <section class="panel mechanism-tools" aria-labelledby="mechanismObjectsTitle">
+            <h3>号码牌</h3>
+            <div id="mechanismPlates" class="mechanism-plates" aria-label="号码牌"></div>
+            <button id="mechanismReturn" class="ghost" type="button">放回号码牌</button>
+            <h3 id="mechanismObjectsTitle">查看物件</h3>
+            <div id="mechanismObjects" class="mechanism-objects"></div>
+            <dl id="mechanismEvidence" class="mechanism-evidence"></dl>
+          </section>
+          <section class="panel mechanism-dialogue" aria-labelledby="mechanismFeedTitle">
+            <h3 id="mechanismFeedTitle">交接记录</h3>
+            <div id="mechanismFeed" class="feed" role="log" aria-label="交接记录" tabindex="0"></div>
+            <form id="mechanismForm">
+              <label for="mechanismInput">你想问什么，或想做什么？</label>
+              <textarea id="mechanismInput" maxlength="650" rows="2" placeholder="比如「你是谁？」或「我想看看这两张记录」"></textarea>
+              <div class="mechanism-toolbar">
+                <button class="primary" type="submit" value="ask">对值班员说</button>
+                <button class="ghost" type="submit" value="talk">和队友讨论</button>
+                <button class="ghost" type="submit" value="submit">递交取件联并请求更正</button>
+              </div>
+              <p id="mechanismPending" class="hint" role="status"></p>
+            </form>
+            <button id="mechanismAbandon" class="ghost" type="button" hidden>结束本局并揭底</button>
+          </section>
+        </div>
+        <section id="mechanismEnding" class="reveal" hidden>
+          <h3 id="mechanismOutcome"></h3>
+          <div id="mechanismReveal"></div>
+          <button id="mechanismReset" class="ghost" type="button">回到准备页</button>
+        </section>
+      </section>
     </section>
 
     <aside id="side">

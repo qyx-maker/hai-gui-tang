@@ -695,3 +695,31 @@ select:focus{border-color:var(--amber)}
 }
 .judgebtn:hover { color: var(--amber); border-color: rgba(217,160,91,.5); }
 .item.talk .top { display: flex; align-items: center; gap: 8px; }
+
+/* Mechanism room */
+.room-mode-label{color:var(--dim);font-size:13px}
+#app.mechanism-mode main{grid-template-columns:minmax(0,1fr)}
+#mechanismRoom{max-width:1080px;margin:0 auto}
+#mechanismRoom .stitle{font-weight:600;margin-top:0}
+.mechanism-layout{display:grid;grid-template-columns:minmax(230px,1fr) minmax(0,2fr);gap:14px;margin:14px 0;align-items:start}
+.mechanism-toolbar,.mechanism-plates,.mechanism-objects{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.mechanism-toolbar{margin-top:12px}
+.mechanism-plates button[aria-pressed="true"]{color:var(--amber);border-color:var(--amber)}
+.mechanism-tools h3:not(:first-child){margin-top:18px}
+#mechanismReturn,#mechanismAbandon{margin-top:10px}
+.mechanism-evidence{margin:14px 0 0;display:grid;gap:6px;font-size:13px;line-height:1.55}
+.mechanism-evidence:empty{display:none}
+.mechanism-evidence dt{color:var(--amber)}
+.mechanism-evidence dd{margin:0 0 8px}
+#mechanismFeed{max-height:360px;min-height:90px;overflow-y:auto;padding:0 4px 6px 0}
+.mechanism-message{padding:9px 12px;overflow-wrap:anywhere}
+.mechanism-message b{color:var(--amber);font-size:12px}
+.mechanism-message p,#mechanismFeed .system p{margin:2px 0;white-space:pre-wrap}
+#mechanismForm{margin-top:14px}
+#mechanismForm label{display:block;color:var(--dim);font-size:13px;margin-bottom:7px}
+#mechanismInput{width:100%}
+.mechanism-toolbar .primary{width:auto}
+@media(max-width:700px){
+  .mechanism-layout{grid-template-columns:minmax(0,1fr)}
+  #mechanismFeed{max-height:260px}
+}
