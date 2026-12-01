@@ -18,6 +18,7 @@ _TMPDB = Path(tempfile.gettempdir()) / f"hgt_smoke_{os.getpid()}.db"
 os.environ["HAIGUITANG_DB"] = str(_TMPDB)
 
 from server import host, puzzles, store  # noqa: E402
+from server.awards import CATEGORIES, award_events, validate_awards  # noqa: E402
 from server.game import Room  # noqa: E402
 from server.library import HALL_PUZZLES  # noqa: E402
 
@@ -421,7 +422,7 @@ async def check_pranks() -> None:
         assert room.land_prank(flight) is None
         assert room.private_state(b.id)["pranks"]["splats"] == hits - 1
         if hits == 1:
-            assert not room.reflect_prank(b.id, flight.id)
+            assert room.reflect_prank(b.id, flight.id) == "early"
         with patch("server.game.time.monotonic", return_value=flight.deadline):
             assert room.land_prank(flight)["action"] == "hit"
             assert room.land_prank(flight) is None
@@ -446,8 +447,8 @@ async def check_pranks() -> None:
     assert b.solved and b.score == 10, f"玩笑费用不能降低效率分（实际 {b.score}）"
     flight = room.throw_prank(c.id, a.id, power=100)
     assert room.private_state(a.id)["pranks"]["splats"] == 0
-    with patch("server.game.time.monotonic", return_value=flight.deadline - 0.25):
-        assert room.reflect_prank(a.id, flight.id)
+    with patch("server.game.time.monotonic", return_value=(flight.opens_at + flight.closes_at) / 2):
+        assert room.reflect_prank(a.id, flight.id) == "reflected"
     with patch("server.game.time.monotonic", return_value=flight.deadline):
         hit = room.land_prank(flight)
     assert hit["action"] == "reflect" and hit["target_id"] == c.id
@@ -475,6 +476,21 @@ async def check_pranks() -> None:
     assert room.private_state(a.id)["pranks"]["throw_cost"] == 1
     assert not room.private_state(a.id)["pranks"]["shell_used"]
     assert store.player_profile(b.user_id)["prank_hits"] == 3
+    with patch("server.game.random.uniform", side_effect=lambda low, high: low):
+        first = room.throw_prank(a.id, b.id)
+    with patch("server.game.random.uniform", side_effect=lambda low, high: high):
+        second = room.throw_prank(b.id, a.id)
+    assert len(room.snapshot()["prank_flights"]) == 2
+    assert first.public()["window_ms"] != second.public()["window_ms"]
+    assert first.public()["opens_ms"] != second.public()["opens_ms"]
+    try:
+        room.throw_prank(c.id, b.id)
+    except ValueError as exc:
+        assert "已有一颗" in str(exc) and c.prank_asks == 0
+    else:
+        raise AssertionError("同一玩家不应同时被多次瞄准")
+    with patch("server.game.time.monotonic", return_value=second.closes_at):
+        assert room.reflect_prank(a.id, second.id) == "late"
     print("✓ 蓄力飞行、缩壳判定、拍桌冷却、投掷和清洗费用、独立计分与累计次数")
 
 
@@ -621,6 +637,31 @@ def check_import_analysis() -> None:
     print("✓ 完整导入只提取判定资料，保留原汤面、汤底")
 
 
+def check_awards() -> None:
+    a = store.create_user("奖项测试甲", "test-pass-123", status="active")
+    b = store.create_user("奖项测试乙", "test-pass-123", status="active")
+    history = [
+        {"seq": 1, "kind": "talk", "text": "闲聊"},
+        {"seq": 2, "kind": "answer", "pid": f"u{a}", "name": "甲", "q": "无关问题", "a": "无关", "score": 0},
+        {"seq": 3, "kind": "answer", "pid": f"u{a}", "name": "甲", "q": "值得核对", "a": "否", "score": 3},
+        {"seq": 4, "kind": "score", "pid": f"u{a}", "name": "甲", "evaluated_text": "连接线索", "evaluated_score": 2},
+        {"seq": 5, "kind": "prank", "pid": f"u{b}", "name": "乙", "action": "reflect", "text": "反弹命中"},
+    ]
+    events = award_events(history)
+    assert [event["seq"] for event in events] == [3, 4, 5]
+    assert validate_awards(events, []) == []
+    assert validate_awards(events, [{"category": "assist", "seq": 1, "reason": "无效证据"}]) == []
+    nominees = {"absurd": 3, "breakthrough": 3, "negative": 3, "assist": 4, "prediction": 4, "shell": 5}
+    awards = validate_awards(events, [
+        {"category": category, "seq": seq, "reason": "公开记录支持"} for category, seq in nominees.items()
+    ])
+    assert len(awards) == len(CATEGORIES) and [award["user_id"] for award in awards].count(a) == 5
+    store.save_round_awards("award-smoke-test", "测试汤", awards)
+    assert len(store.player_profile(a)["awards"]) == 5
+    assert store.player_profile(b)["awards"][0]["name"] == "龟壳名场面"
+    print("✓ 颁奖证据排除闲聊，支持全空与全颁，同一玩家多奖和个人主页持久化")
+
+
 def check_rank_placement() -> None:
     from server.ranks import contribution_score
 
@@ -654,6 +695,7 @@ async def main() -> None:
     await check_give_up()
     check_import_analysis()
     check_rank_placement()
+    check_awards()
     if "--llm" in sys.argv:
         print("--- 真实调用主持人 ---")
         await check_llm()

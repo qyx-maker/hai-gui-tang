@@ -23,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import auth, config, host, puzzles, store
+from .awards import RoundAwards, validate_awards
 from .game import MAX_PLAYERS, PrankFlight, Question, Room, SoupVote, registry
 from .library import HALL_PUZZLES
 
@@ -37,6 +38,7 @@ USER_ROOM: dict[int, str] = {}
 VOTE_TASKS: set[asyncio.Task] = set()
 ASK_TASKS: set[asyncio.Task] = set()
 PRANK_TASKS: set[asyncio.Task] = set()
+AWARD_TASKS: set[asyncio.Task] = set()
 
 
 PW_FILE = BASE / "data" / "admin_password.txt"
@@ -100,7 +102,7 @@ async def lifespan(_: FastAPI):
     try:
         yield
     finally:
-        tasks = tuple(ASK_TASKS | PRANK_TASKS)
+        tasks = tuple(ASK_TASKS | PRANK_TASKS | AWARD_TASKS)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -915,6 +917,22 @@ async def admin_kick(uid: int, req: Request):
 
 # ---------------- WebSocket ----------------
 
+async def _judge_round_awards(room: Room, result: RoundAwards) -> None:
+    try:
+        nominations = await host.judge_awards(result.events)
+        awards = validate_awards(result.events, nominations)
+        store.save_round_awards(result.round_id, result.title, awards)
+        result.awards = [{key: value for key, value in award.items() if key != "user_id"} for award in awards]
+        result.status = "complete"
+    except Exception:  # noqa: BLE001
+        log.exception("round awards failed room=%s round=%s", room.id, result.round_id)
+        result.status = "unavailable"
+    finally:
+        result.events.clear()
+    if registry.get(room.id) is room and room.round_awards is result:
+        await broadcast(room)
+
+
 async def broadcast(
     room: Room, *, puzzles_changed: bool = False, only: str | None = None,
     practice_origin: WebSocket | None = None, prank_action: dict | None = None,
@@ -924,6 +942,12 @@ async def broadcast(
         connections = CONN.get(room.id, {})
         if practice_origin is not None and connections.get(only) is not practice_origin:
             return
+        result = room.round_awards
+        if result is not None and result.status == "queued":
+            result.status = "pending"
+            task = asyncio.create_task(_judge_round_awards(room, result))
+            AWARD_TASKS.add(task)
+            task.add_done_callback(AWARD_TASKS.discard)
         state = room.snapshot()
         recipients = [
             (pid, ws, room.private_state(pid))
@@ -990,7 +1014,7 @@ async def _await_soup_vote(room: Room, vote: SoupVote) -> None:
 async def _await_prank(room: Room, flight: PrankFlight) -> None:
     while (remaining := flight.deadline - time.monotonic()) > 0:
         await asyncio.sleep(remaining)
-    if registry.get(room.id) is not room or room.prank_flight is not flight:
+    if registry.get(room.id) is not room or room.prank_flights.get(flight.target.id) is not flight:
         return
     action = None
     try:
@@ -1195,9 +1219,9 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     await broadcast(room)
                 elif kind == "prank_reflect":
                     flight_id = str(msg.get("flight_id") or "")
-                    reflected = room.reflect_prank(pid, flight_id)
+                    result = room.reflect_prank(pid, flight_id)
                     await ws.send_json({"type": "prank_defense", "round_id": room.round_id,
-                                        "flight_id": flight_id, "reflected": reflected})
+                                        "flight_id": flight_id, "result": result})
                 elif kind == "table_slap":
                     action = room.slap_table(pid)
                     await broadcast(room, prank_action={

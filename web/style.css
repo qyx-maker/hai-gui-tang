@@ -173,14 +173,20 @@ header{
 .prank-defense>div{flex:1;min-width:0}
 .prank-defense button{min-height:40px;color:var(--text);white-space:nowrap}
 .prank-timing{position:relative;height:6px;margin-top:6px;border-radius:5px;
-  background:linear-gradient(to right,var(--line) var(--window-start),#326d53 var(--window-start))}
+  background:var(--line)}
+.prank-window-light{display:block;opacity:0;color:#a7ffca;font-weight:650;
+  animation:prank-window var(--window-duration) var(--window-delay) steps(1,end) forwards}
+@keyframes prank-window{from{opacity:1}to{opacity:0}}
 .prank-timing i{position:absolute;top:-2px;width:3px;height:10px;border-radius:2px;background:#fff0d7;
   animation:prank-timing var(--flight-duration) var(--flight-delay) linear both}
 @keyframes prank-timing{from{left:0}to{left:calc(100% - 3px)}}
 .prank-log{color:#e5b38d}
 .prank-stage{position:fixed;z-index:16;top:clamp(144px,32dvh,290px);left:50%;
   width:min(480px,calc(100% - 28px));transform:translateX(-50%);pointer-events:none}
+.prank-stage{display:grid;gap:6px;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr))}
 .prank-flight-stage{z-index:17}
+.prank-stage:has(> :nth-child(2)) .prank-scene{height:93px}
+#prankStage:has(+ #prankFlightStage .prank-incoming){top:clamp(245px,53dvh,435px)}
 .prank-scene{position:relative;height:155px;overflow:hidden;border:1px solid #795039;
   border-radius:18px;background:rgba(25,18,14,.94);box-shadow:0 12px 36px #0008;
   animation:prank-scene 1250ms ease-out both}
@@ -450,15 +456,22 @@ footer{border-top:1px solid var(--line);background:rgba(13,15,19,.85);backdrop-f
 .modal .msg{margin:0;min-height:0}
 
 /* ==================== 玩家反馈 ==================== */
-#feedbackDialog,#prankDialog,#recapDialog,#roomInviteDialog{width:min(440px,calc(100% - 28px));max-height:calc(100dvh - 28px);
+#feedbackDialog,#prankDialog,#recapDialog,#roomInviteDialog,#roundAwardsDialog{width:min(440px,calc(100% - 28px));max-height:calc(100dvh - 28px);
   margin:auto;padding:22px;color:var(--text);background:var(--panel);
   border:1px solid var(--line);border-radius:16px}
-#feedbackDialog::backdrop,#prankDialog::backdrop,#recapDialog::backdrop,#roomInviteDialog::backdrop{background:rgba(0,0,0,.62)}
+#feedbackDialog::backdrop,#prankDialog::backdrop,#recapDialog::backdrop,#roomInviteDialog::backdrop,#roundAwardsDialog::backdrop{background:rgba(0,0,0,.62)}
 .room-invite-head{display:flex;align-items:start;justify-content:space-between;gap:12px}
 .room-invite-head h3{margin:0;font:22px/1.35 "Songti SC",serif;overflow-wrap:anywhere}
 .room-invite-head button{min-height:40px;white-space:nowrap}
 #roomInviteDialog label{display:block;margin-top:14px;font-size:13px}
 #roomInviteLink{width:100%;margin:6px 0 12px}
+.award-cards{list-style:none;margin:0 0 12px;padding:0;display:grid;gap:8px}
+.award-card{padding:12px 14px;border:1px solid var(--line);border-left:2px solid var(--amber);
+  border-radius:10px;background:var(--panel2);overflow-wrap:anywhere}
+.award-card h4,.award-card p{margin:0}
+.award-card h4{color:var(--amber)}
+.award-card blockquote{margin:5px 0;color:var(--text)}
+.award-card p{font-size:13px;color:var(--dim)}
 #recapDialog{width:min(610px,calc(100% - 28px))}
 .recap-heading{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
 #recapDraft,#recapRead{display:grid;gap:9px}

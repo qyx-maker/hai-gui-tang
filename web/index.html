@@ -280,6 +280,11 @@
     </section>
 
     <section class="panel">
+      <h3>获得的称号</h3>
+      <ul id="profileAwards" class="hl"></ul>
+    </section>
+
+    <section class="panel">
       <h3>段位怎么算</h3>
       <p class="hint">
         打满 5 局定段，此后按场均推理贡献升段。每局最多 20 分：首次确认通关点 10 分、问法 4 分、讨论 2 分、通关与效率 4 分。
@@ -302,6 +307,7 @@
       <span id="llmTag" class="pill"></span>
       <span id="budgetTag" class="pill"></span>
       <button id="roundResultOpen" class="pill pillbtn" type="button" hidden>本局结算</button>
+      <button id="roundAwardsOpen" class="pill pillbtn" type="button" hidden>揭晓奖项</button>
       <button id="recapOpen" class="pill pillbtn" hidden>复盘</button>
       <button id="gameFeedbackBtn" class="pill pillbtn">反馈</button>
       <button id="leaveBtn" class="pill pillbtn">离开房间</button>
@@ -379,6 +385,7 @@
     <div id="prankDefense" class="prank-defense" hidden>
       <div>
         <span id="prankDefenseText" role="status"></span>
+        <span class="prank-window-light" aria-hidden="true">现在缩壳！</span>
         <div class="prank-timing" aria-hidden="true"><i></i></div>
       </div>
       <button id="prankReflect" class="ghost" type="button">🐢 缩壳</button>
@@ -507,6 +514,16 @@
     <button id="roomInviteCopy" class="ghost" type="button">复制链接</button>
     <span id="roomInviteStatus" class="dim small" role="status"></span>
   </div>
+</dialog>
+
+<dialog id="roundAwardsDialog" aria-labelledby="roundAwardsTitle">
+  <div class="room-invite-head">
+    <h3 id="roundAwardsTitle">局末颁奖</h3>
+    <form method="dialog"><button class="ghost" autofocus>关闭</button></form>
+  </div>
+  <p id="roundAwardsStatus" class="hint" role="status"></p>
+  <ol id="roundAwardsList" class="award-cards" aria-live="polite"></ol>
+  <button id="roundAwardsNext" type="button" class="primary" hidden>揭晓下一项</button>
 </dialog>
 
 <dialog id="prankDialog" aria-labelledby="prankTitle">

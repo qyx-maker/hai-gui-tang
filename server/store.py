@@ -173,6 +173,17 @@ puzzle_reveals = Table(
     Column("first_round_id", String(32), nullable=False),
 )
 
+round_awards = Table(
+    "round_awards", metadata,
+    Column("round_id", String(32), primary_key=True),
+    Column("category", String(32), primary_key=True),
+    Column("user_id", Integer, nullable=False, index=True),
+    Column("name", String(40), nullable=False),
+    Column("puzzle_title", String(100), nullable=False),
+    Column("reason", String(100), nullable=False),
+    Column("created_at", Float, nullable=False),
+)
+
 _engine: Engine | None = None
 
 
@@ -425,10 +436,34 @@ def player_profile(user_id: int) -> dict:
         "rank_avg": round(rank_avg, 2),
         "prank_hits": int(row["prank_hits"]),
         "rank": rank_of(rank_avg, rank_rounds),
+        "awards": player_awards(user_id),
         "bio": row.get("bio") or "",
         "bio_at": row.get("bio_at") or 0,
         "bio_rounds": int(row.get("bio_rounds") or 0),
     }
+
+
+def save_round_awards(round_id: str, title: str, awards: list[dict]) -> None:
+    if not awards:
+        return
+    now = time.time()
+    rows = [
+        {**{key: award[key] for key in ("category", "user_id", "name", "reason")},
+         "round_id": round_id, "puzzle_title": title[:100], "created_at": now}
+        for award in awards
+    ]
+    with engine().begin() as c:
+        c.execute(insert(round_awards), rows)
+
+
+def player_awards(user_id: int) -> list[dict]:
+    with engine().connect() as c:
+        rows = c.execute(
+            select(round_awards.c.name, round_awards.c.puzzle_title, round_awards.c.reason)
+            .where(round_awards.c.user_id == user_id)
+            .order_by(round_awards.c.created_at.desc(), round_awards.c.category).limit(20)
+        ).mappings()
+        return [dict(row) for row in rows]
 
 
 def record_prank_hit(user_id: int) -> None:
@@ -683,6 +718,7 @@ def delete_user(user_id: int) -> None:
         c.execute(delete(rooms).where(rooms.c.host_id == user_id))
         c.execute(delete(sessions).where(sessions.c.user_id == user_id))
         c.execute(delete(puzzle_reveals).where(puzzle_reveals.c.user_id == user_id))
+        c.execute(delete(round_awards).where(round_awards.c.user_id == user_id))
         c.execute(delete(users).where(users.c.id == user_id))
 
 

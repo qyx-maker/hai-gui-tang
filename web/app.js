@@ -80,6 +80,7 @@
       $("#prankDialog").close();
       $("#recapDialog").close();
       $("#roomInviteDialog").close();
+      $("#roundAwardsDialog").close();
       clearPrankActions();
     }
     hidePuzzleTip();
@@ -623,13 +624,14 @@
       case "prank_action":
         if (S.view === "game" && S.state?.round_id === msg.round_id &&
             (S.state.pranks_enabled || msg.action === "slap")) {
-          prankActions.push(msg);
-          if (prankTimer === null) playPrankAction();
+          playPrankAction(msg);
         }
         break;
       case "prank_defense":
         if (prankFlightId === msg.flight_id && msg.round_id === S.state?.round_id) {
-          $("#prankDefenseText").textContent = msg.reflected ? "缩壳成功，准备反弹！" : "缩壳太早了！";
+          $("#prankDefenseText").textContent = {
+            reflected: "缩壳成功，准备反弹！", early: "缩壳太早了！", late: "错过缩壳时机了！",
+          }[msg.result];
         }
         break;
       case "error":
@@ -726,6 +728,7 @@
     }
 
     renderRoundResult(s);
+    renderRoundAwards(s.round_awards);
     renderSide(s);
     renderComposer(s);
     renderPranks(s);
@@ -798,6 +801,53 @@
     $("#roundResultTitle").focus({preventScroll: true});
   };
   $("#roundResultNext").onclick = () => send({type: "end"});
+
+  let awardRoundId = null;
+  let revealedAwards = 0;
+  let awardRenderKey = "";
+
+  function renderRoundAwards(result) {
+    $("#roundAwardsOpen").hidden = !result;
+    if (!result) {
+      $("#roundAwardsDialog").close();
+      awardRoundId = null;
+      return;
+    }
+    if (awardRoundId !== result.round_id) {
+      awardRoundId = result.round_id;
+      revealedAwards = 0;
+    }
+    const key = `${result.round_id}:${result.status}:${revealedAwards}`;
+    if (awardRenderKey === key) return;
+    awardRenderKey = key;
+    const total = result.awards.length;
+    $("#roundAwardsTitle").textContent = `《${result.title}》颁奖`;
+    $("#roundAwardsStatus").textContent = result.status === "unavailable" ? "主持人暂未完成评选。" :
+      result.status !== "complete" ? "主持人正在评选，可以继续选汤。" :
+      total ? `已揭晓 ${revealedAwards} / ${total} 项` : "这一局奖项空缺。";
+    const list = $("#roundAwardsList");
+    const cards = result.awards.slice(0, revealedAwards).map((award) => {
+      const card = el("li", "award-card");
+      card.append(el("h4", "", award.name), el("strong", "", award.winner),
+        el("blockquote", "", award.evidence), el("p", "", award.reason));
+      return card;
+    });
+    list.replaceChildren(...cards);
+    const next = $("#roundAwardsNext");
+    next.hidden = result.status !== "complete" || !total;
+    next.disabled = revealedAwards >= total;
+    next.textContent = revealedAwards >= total ? "已全部揭晓" : `揭晓第 ${revealedAwards + 1} 项`;
+  }
+
+  $("#roundAwardsOpen").onclick = () => {
+    renderRoundAwards(S.state.round_awards);
+    $("#roundAwardsDialog").showModal();
+  };
+  $("#roundAwardsNext").onclick = () => {
+    revealedAwards++;
+    renderRoundAwards(S.state.round_awards);
+    $("#roundAwardsList").lastElementChild?.scrollIntoView({block: "nearest"});
+  };
 
   function renderRoomRoster(s) {
     const roster = $("#roomRoster");
@@ -1393,8 +1443,8 @@
     if (!summaries.length) list.appendChild(el("li", "dim", "暂无复盘或邀请。"));
   }
 
-  const prankActions = [];
-  let prankTimer = null;
+  const prankEffects = new Set();
+  let coverTimer;
   let prankFlightId = null;
   let attemptedFlight = null;
   let chargeStarted = null;
@@ -1402,9 +1452,9 @@
   let slapTimer;
 
   function clearPrankActions() {
-    clearTimeout(prankTimer);
-    prankTimer = null;
-    prankActions.length = 0;
+    prankEffects.forEach(clearTimeout);
+    prankEffects.clear();
+    clearTimeout(coverTimer);
     $("#prankStage").replaceChildren();
     clearPrankFlight();
     resetPrankCharge();
@@ -1426,38 +1476,52 @@
     return actor;
   }
 
-  function renderPrankFlight(flight, info) {
-    if (!flight || flight.remaining_ms <= 0) {
-      if (prankFlightId) clearPrankFlight();
-      return;
+  function renderPrankFlights(flights, info) {
+    const stage = $("#prankFlightStage");
+    for (const scene of [...stage.children]) {
+      if (!flights.some((flight) => flight.id === scene.dataset.flight)) scene.remove();
     }
-    if (prankFlightId !== flight.id) {
-      prankFlightId = flight.id;
-      attemptedFlight = null;
+    for (const flight of flights) {
+      if (stage.querySelector(`[data-flight="${flight.id}"]`)) continue;
       const elapsed = flight.duration_ms - flight.remaining_ms;
       const scene = el("div", "prank-scene prank-incoming");
+      scene.dataset.flight = flight.id;
       scene.style.setProperty("--flight-duration", `${flight.duration_ms}ms`);
       scene.style.setProperty("--flight-delay", `${-elapsed}ms`);
       scene.append(prankActor("thrower", flight.thrower, "✊", "prank-gesture"),
         prankActor("target", flight.target, "🐢"), el("span", "prank-flight", "💩"),
         el("span", "prank-trajectory-label", `力度 ${flight.power}%`));
-      $("#prankFlightStage").replaceChildren(scene);
-      const defense = $("#prankDefense");
+      stage.appendChild(scene);
+    }
+    const flight = flights.find((item) => item.target_id === S.me?.id);
+    if (prankFlightId !== (flight?.id || null)) {
+      prankFlightId = flight?.id || null;
+      attemptedFlight = null;
+    }
+    if (!flight) {
+      $("#prankDefense").hidden = true;
+      return;
+    }
+    const defense = $("#prankDefense");
+    if (defense.dataset.flight !== flight.id) {
+      defense.dataset.flight = flight.id;
+      const elapsed = flight.duration_ms - flight.remaining_ms;
       defense.style.setProperty("--flight-duration", `${flight.duration_ms}ms`);
       defense.style.setProperty("--flight-delay", `${-elapsed}ms`);
-      defense.style.setProperty("--window-start", `${100 * (1 - flight.window_ms / flight.duration_ms)}%`);
-      $("#prankDefenseText").textContent = `${flight.thrower} 朝你丢来了！指针进绿区时缩壳，每局一次。`;
+      const light = el("span", "prank-window-light", "现在缩壳！");
+      light.setAttribute("aria-hidden", "true");
+      $(".prank-window-light").replaceWith(light);
+      defense.style.setProperty("--window-delay", `${flight.opens_ms - elapsed}ms`);
+      defense.style.setProperty("--window-duration", `${flight.window_ms}ms`);
+      $("#prankDefenseText").textContent = `${flight.thrower} 朝你丢来了！绿灯亮时缩壳，每局一次。`;
     }
-    const isTarget = flight.target_id === S.me?.id;
-    const showDefense = isTarget && info && !amWatching() && (!info.shell_used || attemptedFlight === flight.id);
+    const showDefense = info && !amWatching() && (!info.shell_used || attemptedFlight === flight.id);
     if (showDefense && $("#prankDialog").open) $("#prankDialog").close();
     $("#prankDefense").hidden = !showDefense;
     $("#prankReflect").disabled = !S.roomReady || attemptedFlight === flight.id;
   }
 
-  function playPrankAction() {
-    const action = prankActions.shift();
-    if (!action) return;
+  function playPrankAction(action) {
     const wash = action.action === "wash";
     const reflect = action.action === "reflect";
     const slap = action.action === "slap";
@@ -1482,34 +1546,36 @@
     }
     const stage = $("#prankStage");
     const cover = $("#prankCover");
-    cover.classList.remove("prank-cover-hit");
     if (!wash && !slap && action.target_id === S.me?.id) {
+      cover.classList.remove("prank-cover-hit");
       void cover.offsetWidth;
       cover.classList.add("prank-cover-hit");
       cover.classList.toggle("prank-cover-reflect", reflect);
+      clearTimeout(coverTimer);
+      coverTimer = setTimeout(() => cover.classList.remove("prank-cover-hit"), 1250);
     }
-    stage.replaceChildren(scene);
-    prankTimer = setTimeout(() => {
-      stage.replaceChildren();
-      cover.classList.remove("prank-cover-hit");
-      prankTimer = null;
-      playPrankAction();
+    stage.appendChild(scene);
+    const timer = setTimeout(() => {
+      scene.remove();
+      prankEffects.delete(timer);
     }, 1250);
+    prankEffects.add(timer);
   }
 
   function renderPranks(s) {
     const info = S.privateRound.pranks;
-    const targets = info ? eligibleTeammates(s) : [];
+    const flights = (s.prank_flights || []).filter((flight) => flight.remaining_ms > 0);
+    const targets = info ? eligibleTeammates(s).filter((player) => !flights.some((flight) => flight.target_id === player.id)) : [];
     const active = info && ownSeat()?.online && !amWatching();
     const available = S.privateRound.asks_available;
     const dirty = !!info?.splats;
     const dialog = $("#prankDialog");
-    const flight = s.prank_flight;
-    renderPrankFlight(flight, info);
+    renderPrankFlights(flights, info);
     $("#tableSlap").hidden = S.room?.practice || s.phase !== "playing";
     $("#prankOpen").hidden = !active;
-    $("#prankOpen").disabled = !info?.throw_cost || available < info.throw_cost || !targets.length || !!flight;
-    $("#prankOpen").title = flight ? "等这次投掷落地" : !info?.throw_cost ? "每局最多丢 3 次" : `这次消耗 ${info.throw_cost} 问`;
+    $("#prankOpen").disabled = !info?.throw_cost || available < info.throw_cost || !targets.length;
+    $("#prankOpen").title = !info?.throw_cost ? "每局最多丢 3 次" :
+      !targets.length ? "没有空闲目标，等投掷落地后再试" : `这次消耗 ${info.throw_cost} 问`;
     $("#prankCover").hidden = !dirty;
     $("#feed").inert = dirty;
     $("#prankNotice").hidden = !dirty;
@@ -1530,7 +1596,7 @@
     }));
     if (targets.some((p) => p.id === previous)) select.value = previous;
     $("#prankCost").textContent = `本次消耗 ${info.throw_cost} 次个人问数，你还可用 ${available} 问。`;
-    $("#prankThrow").disabled = !targets.length || available < info.throw_cost || !!flight;
+    $("#prankThrow").disabled = !targets.length || available < info.throw_cost;
     if ($("#prankThrow").disabled) resetPrankCharge();
   }
 
@@ -2763,6 +2829,12 @@
       p.highlights.forEach((q) => hl.appendChild(el("li", "", q)));
     }
 
+    const awards = (p.awards || []).map((award) => {
+      const row = el("li", "");
+      row.append(el("strong", "", award.name), el("span", "dim", ` · 《${award.puzzle_title}》`));
+      return row;
+    });
+    $("#profileAwards").replaceChildren(...(awards.length ? awards : [el("li", "dim", "还没有获得称号。")]));
     $("#bioText").textContent = p.bio || "还没有画像。打完一局让解说员看看你怎么问的。";
     $("#bioAt").textContent = p.bio_at
       ? `· ${new Date(p.bio_at * 1000).toLocaleDateString("zh-CN")}`
