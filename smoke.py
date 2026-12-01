@@ -87,6 +87,19 @@ async def check_hall() -> None:
     assert store.seed_puzzles(HALL_PUZZLES) == 0
     assert store.get_puzzle("return_ticket")["status"] == "hidden"
 
+    seed = puzzles.get_puzzle("seven_minutes")
+    old_catalog = [dict(p, truth="旧版汤底") if p["id"] == "well_of_noon" else p for p in HALL_PUZZLES]
+    assert store.seed_puzzles([seed, *old_catalog], refresh_existing=True) == 1
+    original_hidden = store.get_puzzle("return_ticket")
+    store.update_puzzle("well_of_noon", {"truth": "管理员改写的汤底"})
+    refreshed = [dict(p, truth="修订版汤底") if p["id"] in {"return_ticket", "well_of_noon"} else p for p in HALL_PUZZLES]
+    assert store.seed_puzzles(refreshed, refresh_existing=True) == 1
+    hidden = store.get_puzzle("return_ticket")
+    assert hidden["truth"] == "修订版汤底" and hidden["status"] == "hidden"
+    assert hidden["created_at"] == original_hidden["created_at"]
+    assert store.get_puzzle("well_of_noon")["truth"] == "管理员改写的汤底"
+    assert store.seed_puzzles(refreshed, refresh_existing=True) == 0
+
     room = Room("hall-test")
     a, b = (room.join(uid, f"玩家{uid}") for uid in (401, 402))
     vote, created = room.cast_vote(a.id, "silent_meter")
@@ -153,16 +166,13 @@ async def _flow_body() -> None:
     snap = room.start(a.id, "seven_minutes")
     assert snap["phase"] == "playing"
     assert snap["budget"] == 10, snap["budget"]      # 浅汤 5 问 × 2 人
-    assert snap["turn"] == a.id
+    assert snap["asks_pending"] == 0
 
     # 甲问
     r = await room.ask(a.id, "对面那间有人住吗")
     assert r["item"]["a"] == "是"
     assert room.players[a.id].score == 4           # 3 分 + 1 条新事实
     assert "f1" in room.confirmed
-
-    # 没轮到乙不能越过甲问？此时已轮到乙
-    assert room.snapshot()["turn"] == b.id
 
     # 乙问
     await room.ask(b.id, "灯是有人开的吗")
@@ -191,7 +201,7 @@ async def _flow_body() -> None:
     assert final["phase"] == "revealed"
     assert "reveal" not in final and room.private_state(spectator.id)["reveal"] is None
     assert final["ranking"][0]["rank"] == 1
-    print(f"✓ 房间流程：轮转 / 预算 / 评分 / 提示 / 揭底 / 排名 正常（{len(final['history'])} 条记录）")
+    print(f"✓ 房间流程：提问 / 预算 / 评分 / 提示 / 揭底 / 排名 正常（{len(final['history'])} 条记录）")
     print("  最终排名：" + "，".join(f"{r['name']} {r['score']}分" for r in final["ranking"]))
 
     # 用量入库（主持人 mock 带了 _usage）
@@ -257,7 +267,6 @@ async def check_leaving() -> None:
     r3.start(m.id, "seven_minutes")
     r3.watch(n.id)
     assert r3.players[n.id].watching
-    assert r3.current_player_id() == m.id, "旁观的人不该被轮转点到"
     try:
         await r3.ask(n.id, "对面那间有人住吗")
         raise AssertionError("旁观的人不该能提问")
@@ -265,7 +274,7 @@ async def check_leaving() -> None:
         assert "旁观" in str(e), e
     r3.unwatch(n.id)
     assert not r3.players[n.id].watching
-    print("✓ 退出本局留房旁观：轮转跳过、不能提问、随时能回来玩")
+    print("✓ 退出本局留房旁观：不能提问、随时能回来玩")
 
     # 非房主不能结束本局；最后一人退出后房间为空
     try:
@@ -300,7 +309,8 @@ async def check_failure_paths() -> None:
     assert res["item"] is None, res
     assert r.asks_used == used, f"故障不该计次：{r.asks_used} vs {used}"
     assert r.players[p.id].score == 0
-    assert any("不计次" in h.get("text", "") for h in r.history)
+    assert not r.pending_questions and "不计次" in r.private_state(p.id)["ask_error"]
+    assert "不计次" not in str(r.snapshot())
     print("✓ 主持人故障：不计次、不扣分、明确提示（不再伪装成「无关」）")
 
     async def boom2(puzzle, text):
@@ -334,6 +344,62 @@ async def check_failure_paths() -> None:
     finally:
         host_mod.judge_answer = saved
     print("✓ 连点被限流（同一人 1 秒内不重复提交）")
+
+
+async def check_parallel_questions() -> None:
+    room = Room("parallel-questions")
+    a = room.join(601, "甲")
+    b = room.join(602, "乙")
+    room.start(a.id, "seven_minutes")
+    room.budget = 3
+    started = asyncio.Event()
+    release = asyncio.Event()
+    late_started = asyncio.Event()
+    late_release = asyncio.Event()
+
+    async def judge(puzzle, ctx, question):
+        if question == "甲的慢问":
+            started.set()
+            await release.wait()
+        elif question == "换汤前发出的问题":
+            late_started.set()
+            await late_release.wait()
+        return {"answer": "是", "score": 3, "repeat": False, "new_facts": ["f2"],
+                "split": "", "comment": "", "coach": ""}
+
+    with patch.object(host, "judge_answer", judge):
+        slow = asyncio.create_task(room.ask(a.id, "甲的慢问"))
+        await asyncio.wait_for(started.wait(), 2)
+        assert room.private_state(a.id)["pending_asks"] == 1
+        assert room.private_state(b.id)["pending_asks"] == 0
+        assert (await room.ask(b.id, "乙的快问"))["item"]["pid"] == b.id
+        assert not slow.done() and room.asks_used == 1 and b.score == 4 and a.score == 0
+        try:
+            room.hint(b.id)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("提示占用了正在判定的问数")
+        release.set()
+        duplicate = (await slow)["item"]
+        assert duplicate["repeat"] and duplicate["delta"] == 0
+        assert "f2" in a.personal_facts and room.asks_used == 2
+
+        a.last_ask_at = 0
+        late = asyncio.create_task(room.ask(a.id, "换汤前发出的问题"))
+        await asyncio.wait_for(late_started.wait(), 2)
+        try:
+            room.begin_question(b.id, "预算外的问题")
+        except ValueError as error:
+            assert "问数" in str(error)
+        else:
+            raise AssertionError("并发提问可以超出问数上限")
+        room.end_round(a.id)
+        room.start(a.id, "seven_minutes")
+        late_release.set()
+        assert (await late)["item"] is None
+        assert room.asks_used == 0 and not room.pending_questions and "换汤前发出" not in str(room.snapshot())
+    print("✓ 并行问答、独立计分、预算预留与换汤后丢弃旧回答")
 
 
 async def check_llm() -> None:
@@ -396,15 +462,12 @@ async def check_private_completion() -> None:
         await room.ask(a.id, "第一条公开线索")
         await room.ask(b.id, "第二条公开线索")
         assert not any(p.solved for p in (a, b)) and room.phase == "playing"
-        room.pass_turn(c.id)
-        room.pass_turn(d.id)
         a.last_ask_at = 0
         await room.ask(a.id, "通关原句只给主持人")
     assert a.solved and room.phase == "playing"
     assert "reveal" not in room.snapshot() and "通关原句" not in str(room.snapshot())
     assert room.private_state(a.id)["reveal"]["truth"] == room.puzzle["truth"]
     assert room.private_state(b.id)["reveal"] is None
-    assert room.current_player_id() == b.id
     for action in (room.talk(a.id, "发言"), room.guess(a.id, "继续答"), room.judge_talk(a.id, "再引导")):
         try:
             await action
@@ -503,6 +566,7 @@ async def main() -> None:
     await check_game_flow()
     await check_leaving()
     await check_failure_paths()
+    await check_parallel_questions()
     await check_private_completion()
     await check_give_up()
     check_import_analysis()

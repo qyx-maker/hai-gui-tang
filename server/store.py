@@ -6,8 +6,8 @@
 
 设计说明：
 - 账号、房间、会话、审计、用量、题库都在库里。
-- **房间的实时状态仍然在内存**（谁在线、轮到谁、问答历史）。换数据库不会减轻内存压力，
-  也不应该把实时状态放进库——每问一句都要广播和轮转，走库只会更慢，还得处理多进程一致性。
+- **房间的实时状态仍然在内存**（谁在线、待答问题、问答历史）。换数据库不会减轻内存压力，
+  问答与分数变化需要实时广播，走库还得处理多进程一致性。
 - 所有表由 SQLAlchemy 定义，`initialize()` 时自动建表（首次启动即用）。
 """
 from __future__ import annotations
@@ -107,6 +107,17 @@ audit_log = Table(
     Column("actor_id", Integer),
     Column("action", String(40), nullable=False),
     Column("detail", String(255)),
+)
+
+feedback = Table(
+    "feedback", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("user_id", Integer, nullable=False),
+    Column("username", String(40), nullable=False),
+    Column("category", String(20), nullable=False),
+    Column("topic", String(80), nullable=False),
+    Column("message", Text, nullable=False),
+    Column("created_at", Float, nullable=False),
 )
 
 usage_log = Table(
@@ -653,6 +664,24 @@ def recent_audit(limit: int = 50) -> list[dict]:
         return _rows(c.execute(stmt).all())
 
 
+# ---------------- 玩家反馈 ----------------
+
+def create_feedback(user: dict, category: str, topic: str, message: str) -> None:
+    with engine().begin() as c:
+        c.execute(insert(feedback).values(
+            user_id=user["id"], username=user["username"], category=category,
+            topic=topic, message=message, created_at=time.time(),
+        ))
+
+
+def list_feedback(before: int | None, limit: int) -> list[dict]:
+    stmt = select(feedback).order_by(feedback.c.id.desc()).limit(limit)
+    if before is not None:
+        stmt = stmt.where(feedback.c.id < before)
+    with engine().connect() as c:
+        return _rows(c.execute(stmt).all())
+
+
 # ---------------- 题库 ----------------
 
 def first_puzzle_reveal(user_id: int, puzzle_id: str) -> str | None:
@@ -675,41 +704,45 @@ def record_puzzle_reveals(puzzle_id: str, user_ids: list[int], round_id: str) ->
                 c.execute(insert(puzzle_reveals).values(user_id=uid, puzzle_id=puzzle_id, first_round_id=round_id))
 
 
-def seed_puzzles(items: list[dict]) -> int:
-    """按 ID 补齐新内置题，保留已有题的编辑和下架状态。"""
+def seed_puzzles(items: list[dict], *, refresh_existing: bool = False) -> int:
+    """按 ID 导入内置题。刷新只更新未被管理员编辑的内置题内容。"""
     eng = engine()
-    inserted = 0
+    changed = 0
     with eng.begin() as c:
-        existing = set(c.scalars(select(puzzles.c.id)))
+        catalog = select(puzzles).where(puzzles.c.id.in_([p["id"] for p in items]))
+        existing = {row["id"]: row for row in c.execute(catalog).mappings()}
+        edited = select(audit_log.c.id).where(
+            audit_log.c.action == "puzzle_update", audit_log.c.detail == puzzles.c.id
+        ).exists()
         for p in items:
-            if p["id"] in existing:
+            content = {
+                **{key: p.get(key) for key in ("title", "type", "flavor", "difficulty", "surface",
+                                               "truth", "core", "facts", "series")},
+                **{key: p.get(key) or [] for key in ("forbidden", "openers", "keystones", "accepted", "reject")},
+                "per_player": int(p.get("per_player") or 5),
+            }
+            current = existing.get(p["id"])
+            if current is not None:
+                if refresh_existing and current["source"] == "builtin" and any(
+                    current[key] != value for key, value in content.items()
+                ):
+                    result = c.execute(update(puzzles).where(
+                        puzzles.c.id == p["id"], puzzles.c.source == "builtin", ~edited,
+                    ).values(**content))
+                    changed += result.rowcount
                 continue
             c.execute(
                 insert(puzzles).values(
                     id=p["id"],
-                    title=p["title"],
-                    type=p.get("type"),
-                    flavor=p.get("flavor"),
-                    difficulty=p.get("difficulty"),
-                    per_player=int(p.get("per_player") or 5),
-                    surface=p["surface"],
-                    truth=p["truth"],
-                    core=p["core"],
-                    facts=p["facts"],
-                    forbidden=p.get("forbidden") or [],
-                    openers=p.get("openers") or [],
-                    keystones=p.get("keystones") or [],
-                    accepted=p.get("accepted") or [],
-                    reject=p.get("reject") or [],
-                    series=p.get("series"),
+                    **content,
                     status="active",
                     owner_id=None,
                     source="builtin",
                     created_at=time.time(),
                 )
             )
-            inserted += 1
-    return inserted
+            changed += 1
+    return changed
 
 
 def list_puzzles(include_hidden: bool = False) -> list[dict]:

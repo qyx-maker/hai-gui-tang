@@ -141,12 +141,6 @@ header{
 .note{font-size:12.5px;margin-top:8px;padding-left:10px;border-left:2px solid var(--line);color:#a8adb8}
 .note b{color:var(--amber);font-weight:600}
 .system{font-size:12.5px;color:var(--dim);text-align:center;padding:6px;font-style:italic}
-.thinking{color:var(--dim);font-size:13px;padding:8px 16px;font-style:italic}
-.thinking i{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--amber);
-  margin-left:3px;animation:blink 1.2s infinite}
-.thinking i:nth-child(2){animation-delay:.2s}
-.thinking i:nth-child(3){animation-delay:.4s}
-@keyframes blink{0%,60%,100%{opacity:.2}30%{opacity:1}}
 
 /* ---------- reveal ---------- */
 .reveal{margin-top:18px;background:linear-gradient(180deg,#1c1a17,#16140f);
@@ -186,8 +180,8 @@ header{
 /* ---------- composer ---------- */
 footer{border-top:1px solid var(--line);background:rgba(13,15,19,.85);backdrop-filter:blur(12px);
   padding:12px 20px 16px;max-width:1240px;width:100%;margin:0 auto}
-.turnline{font-size:12.5px;color:var(--dim);margin-bottom:8px;min-height:18px}
-.turnline b{color:var(--amber);font-weight:600}
+.compose-line{font-size:12.5px;color:var(--dim);margin-bottom:8px;min-height:18px}
+.compose-line b{color:var(--amber);font-weight:600}
 .inputrow{display:flex;gap:10px;align-items:flex-end}
 #askInput{flex:1;min-height:44px;padding:11px 14px;line-height:1.5}
 #askBtn{background:var(--amber);color:#1a1207;font-weight:600;padding:0 22px;height:44px;letter-spacing:.06em}
@@ -317,6 +311,33 @@ footer{border-top:1px solid var(--line);background:rgba(13,15,19,.85);backdrop-f
 .modal h3{font-size:17px}
 .modal .primary{width:auto;padding:8px 18px;font-size:13px}
 .modal .msg{margin:0;min-height:0}
+
+/* ==================== 玩家反馈 ==================== */
+#feedbackDialog{width:min(440px,calc(100% - 28px));max-height:calc(100dvh - 28px);
+  margin:auto;padding:22px;color:var(--text);background:var(--panel);
+  border:1px solid var(--line);border-radius:16px}
+#feedbackDialog::backdrop{background:rgba(0,0,0,.62)}
+#feedbackForm{display:grid;gap:8px}
+#feedbackForm label{font-size:13px;margin-top:5px}
+#feedbackForm textarea{max-height:none;resize:vertical}
+#feedbackForm .row{margin-top:8px}
+#feedbackForm .primary{width:auto}
+#feedbackForm .msg{margin:0}
+#adminFeedbackMsg{margin:0 0 8px}
+#adminFeedbackMsg:empty{display:none}
+.feedback-list{list-style:none;margin:0;padding:0;max-height:440px;overflow:auto;background:var(--panel);
+  border:1px solid var(--line);border-radius:12px}
+.feedback-item{padding:12px 14px;overflow-wrap:anywhere}
+.feedback-item + .feedback-item{border-top:1px solid var(--line)}
+.feedback-meta{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;margin-bottom:6px}
+.feedback-item p{margin:0;white-space:pre-wrap}
+#adminFeedbackMore{margin-top:8px}
+@media(max-width:600px){
+  #home header .hdr-right,#app header .hdr-right{flex-wrap:wrap;justify-content:flex-end;gap:5px}
+  #home header .brand,#app header .brand,#home header .pillbtn,#app header .pillbtn{white-space:nowrap}
+  #app header .brand{display:flex;align-items:center}
+  #app header .roomtag{max-width:7.5em;overflow:hidden;text-overflow:ellipsis}
+}
 
 /* ==================== 管理：新建账号 / 用量 ==================== */
 .newuser{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap}

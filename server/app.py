@@ -17,13 +17,13 @@ from collections import defaultdict
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import auth, config, host, puzzles, store
-from .game import MAX_PLAYERS, Room, SoupVote, registry
+from .game import MAX_PLAYERS, Question, Room, SoupVote, registry
 from .library import HALL_PUZZLES
 
 log = logging.getLogger("haiguitang")
@@ -35,6 +35,7 @@ CONN: dict[str, dict[str, WebSocket]] = defaultdict(dict)  # room_code -> {pid: 
 USER_WS: dict[int, WebSocket] = {}
 USER_ROOM: dict[int, str] = {}
 VOTE_TASKS: set[asyncio.Task] = set()
+ASK_TASKS: set[asyncio.Task] = set()
 
 
 PW_FILE = BASE / "data" / "admin_password.txt"
@@ -87,18 +88,24 @@ async def lifespan(_: FastAPI):
 
     dsn = store.initialize()
     log.warning("数据库：%s", dsn)
-    if store.seed_puzzles([*puzzle_seed.PUZZLES, *HALL_PUZZLES]):
-        log.warning("已导入内置题库到数据库")
+    if store.seed_puzzles([*puzzle_seed.PUZZLES, *HALL_PUZZLES], refresh_existing=True):
+        log.warning("已同步内置题库到数据库")
 
     if store.user_count() == 0:
         _bootstrap_admin()
     elif config.ADMIN_PASSWORD:
         if store.ensure_admin(config.ADMIN_USER, config.ADMIN_PASSWORD):
             log.warning("已创建初始管理员：%s", config.ADMIN_USER)
-    yield
+    try:
+        yield
+    finally:
+        tasks = tuple(ASK_TASKS)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
-app = FastAPI(title="海龟汤 · 联机版", version="0.13.0", lifespan=lifespan)
+app = FastAPI(title="海龟汤 · 联机版", version="0.16.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(WEB)), name="static")
 
 
@@ -142,6 +149,12 @@ class NewUser(BaseModel):
 class ChangePassword(BaseModel):
     old_password: str
     new_password: str
+
+
+class PlayerFeedback(BaseModel):
+    category: str
+    topic: str = ""
+    message: str
 
 
 class DraftPuzzle(BaseModel):
@@ -759,6 +772,30 @@ async def admin_overview(req: Request):
     }
 
 
+@app.post("/api/feedback", status_code=201)
+async def api_create_feedback(body: PlayerFeedback, req: Request):
+    user = cur_user(req)
+    topic = body.topic.strip()
+    message = body.message.strip()
+    if body.category not in ("题目", "AI 主持", "联机", "功能建议", "其他"):
+        raise HTTPException(400, "请选择反馈类别")
+    if len(topic) > 80:
+        raise HTTPException(400, "涉及的题目或功能最多 80 字")
+    if not 1 <= len(message) <= 2000:
+        raise HTTPException(400, "反馈内容需填写 1–2000 字")
+    store.create_feedback(user, body.category, topic, message)
+    return {"ok": True}
+
+
+@app.get("/api/admin/feedback")
+async def api_list_feedback(req: Request, before: int | None = Query(default=None, ge=1, le=2_147_483_647)):
+    admin_user(req)
+    page_size = 30
+    rows = store.list_feedback(before, page_size + 1)
+    next_before = rows[page_size - 1]["id"] if len(rows) > page_size else None
+    return {"rows": rows[:page_size], "next_before": next_before}
+
+
 async def kick_user(uid: int, reason: str) -> None:
     rid = USER_ROOM.get(uid)
     if rid:
@@ -874,27 +911,47 @@ async def admin_kick(uid: int, req: Request):
 
 # ---------------- WebSocket ----------------
 
-async def broadcast(room: Room, *, puzzles_changed: bool = False) -> None:
-    state = room.snapshot()
-    recipients = [
-        (pid, ws, room.private_state(pid))
-        for pid, ws in list(CONN[room.id].items()) if pid in room.players
-    ]
-    dead = []
-    for pid, ws, private in recipients:
-        if CONN[room.id].get(pid) is not ws:
-            continue
-        try:
-            await ws.send_json({"type": "state", "state": state, "private": private, "puzzles_changed": puzzles_changed})
-        except Exception:  # noqa: BLE001
-            dead.append((pid, ws))
-    for pid, ws in dead:
-        if CONN[room.id].get(pid) is ws:
-            CONN[room.id].pop(pid, None)
-            uid = int(pid[1:])
-            if USER_ROOM.get(uid) == room.id:
-                USER_ROOM.pop(uid, None)
-            room.leave(pid, hard=False)
+async def broadcast(
+    room: Room, *, puzzles_changed: bool = False, only: str | None = None,
+    practice_origin: WebSocket | None = None,
+) -> None:
+    # 并行回答可能同时完成，同一房间的状态按发送顺序取快照。
+    async with room.broadcast_lock:
+        connections = CONN.get(room.id, {})
+        if practice_origin is not None and connections.get(only) is not practice_origin:
+            return
+        state = room.snapshot()
+        recipients = [
+            (pid, ws, room.private_state(pid))
+            for pid, ws in connections.items() if pid in room.players and (only is None or pid == only)
+        ]
+        for pid, ws, private in recipients:
+            if connections.get(pid) is not ws:
+                continue
+            try:
+                await ws.send_json({"type": "state", "state": state, "private": private, "puzzles_changed": puzzles_changed})
+            except Exception:  # noqa: BLE001
+                if connections.get(pid) is ws:
+                    connections.pop(pid, None)
+                    uid = int(pid[1:])
+                    if USER_ROOM.get(uid) == room.id:
+                        USER_ROOM.pop(uid, None)
+                    room.leave(pid, hard=False)
+
+
+async def _answer_question(room: Room, question: Question, round_id: str, origin: WebSocket) -> None:
+    try:
+        await room.answer_question(question)
+    except Exception:  # noqa: BLE001
+        log.exception("question processing failed (room=%s)", room.id)
+        if room.round_id == round_id and room.phase == "playing" and not question.player.finished:
+            question.player.ask_error = "这一问处理失败，请稍后再试。"
+    if room.round_id != round_id:
+        return
+    if room.practice:
+        await broadcast(room, only=question.player.id, practice_origin=origin)
+    elif registry.get(room.id) is room:
+        await broadcast(room)
 
 
 def _votable(puzzle: dict | None, room_code: str) -> bool:
@@ -1033,10 +1090,10 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                         timer.add_done_callback(VOTE_TASKS.discard)
                     await broadcast(room)
                 elif kind == "ask":
-                    text = str(msg.get("text") or "")
-                    room.active_player(pid)
-                    await ws.send_json({"type": "thinking", "who": "主持人", "text": "正在判定提问"})
-                    await room.ask(pid, text)
+                    question = room.begin_question(pid, str(msg.get("text") or ""))
+                    task = asyncio.create_task(_answer_question(room, question, room.round_id, ws))
+                    ASK_TASKS.add(task)
+                    task.add_done_callback(ASK_TASKS.discard)
                     await broadcast(room)
                 elif kind == "talk":
                     await room.talk(pid, str(msg.get("text") or ""))
@@ -1062,9 +1119,6 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                 elif kind == "hint":
                     room.hint(pid)
                     await broadcast(room)
-                elif kind == "pass":
-                    room.pass_turn(pid)
-                    await broadcast(room)
                 elif kind in ("give_up", "reveal"):
                     room.give_up(pid)
                     await broadcast(room)
@@ -1080,7 +1134,7 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     room.unwatch(pid)
                     await broadcast(room)
                 elif kind == "resync":
-                    await ws.send_json({"type": "state", "state": room.snapshot(), "private": room.private_state(pid)})
+                    await broadcast(room, only=pid)
                 elif kind == "leave":
                     code = room.id
                     room.leave(pid, hard=True)
@@ -1116,7 +1170,7 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
             CONN[room.id].pop(pid, None)
             if USER_ROOM.get(uid) == room.id:
                 USER_ROOM.pop(uid, None)
-            room.leave(pid, hard=False)
+            room.leave(pid, hard=room.practice)
             await broadcast(room)
             if room.practice:
                 CONN.pop(room.id, None)

@@ -142,6 +142,7 @@
     }
     S.token = "";
     S.me = null;
+    $("#feedbackDialog").close();
     localStorage.removeItem("hgt.token");
     closeWs();
     show("auth");
@@ -401,9 +402,6 @@
         S.privateRound = msg.private || {};
         render(msg.state);
         break;
-      case "thinking":
-        showThinking(msg.who, msg.text);
-        break;
       case "error":
         if (!$("#pwdModal").hidden) {
           $("#pwdGo").disabled = false;
@@ -444,8 +442,6 @@
 
   function render(s) {
     S.state = s;
-    const tb = $("#thinkingBox");
-    if (tb) tb.remove();
     const stick = nearBottom($("#center"));
     const key = `${s.room}|${s.phase}|${s.card ? s.card.id : ""}`;
     if (key !== S.lastKey) {
@@ -589,12 +585,11 @@
 
   function appendHistory(history) {
     const feed = $("#feed");
-    const tb = $("#thinkingBox");
     history.forEach((item) => {
       if (item.seq <= S.lastSeq) return;
       S.lastSeq = item.seq;
       const node = buildItem(item);
-      if (node) feed.insertBefore(node, tb || null);
+      if (node) feed.appendChild(node);
     });
   }
 
@@ -660,7 +655,7 @@
       return el("div", "system coach", `主持人 → ${item.to || ""}：${item.text}`);
     }
 
-    if (item.kind === "system" || item.kind === "pass" || item.kind === "hint") {
+    if (item.kind === "system" || item.kind === "hint") {
       return el("div", "system", item.text);
     }
     return null;
@@ -737,13 +732,9 @@
       }
       if (!ownSeat()?.solved && !ownSeat()?.gave_up && !amWatching()) {
         const hint = el("button", "", "买一条方向（-2 问）");
+        hint.disabled = s.budget - s.asks_used - s.asks_pending < 2;
         hint.onclick = () => send({ type: "hint" });
         act.appendChild(hint);
-
-        const skip = el("button", "", "我这轮跳过");
-        skip.disabled = !(S.me && s.turn === S.me.id);
-        skip.onclick = () => send({ type: "pass" });
-        act.appendChild(skip);
       }
 
       if (isHost) {
@@ -846,6 +837,13 @@
     const feedback = $("#guessFeedback");
     feedback.textContent = canPlay ? [S.privateRound.guess_feedback, S.privateRound.replay && "已知汤底，本局只计局内积分。"].filter(Boolean).join(" ") : "";
     feedback.hidden = !feedback.textContent;
+    const askStatus = $("#askStatus");
+    const pending = S.privateRound.pending_asks;
+    askStatus.textContent = canPlay ? [
+      pending && `你的 ${pending} 条问题正在判定`,
+      S.privateRound.ask_error,
+    ].filter(Boolean).join(" · ") : "";
+    askStatus.hidden = !askStatus.textContent;
     $("#composeInput").hidden = !canPlay;
     $("#composeActions").hidden = !canPlay;
     const giveUp = $("#giveUpBtn");
@@ -854,8 +852,8 @@
     $("#answerTeammates").hidden = true;
     if (!playing) return;
 
-    const myTurn = S.me && s.turn === S.me.id;
-    const line = $("#turnLine");
+    const available = s.budget - s.asks_used - s.asks_pending;
+    const line = $("#composeLine");
     $("#askInput").maxLength = S.composeMode === "guess" ? 1000 : S.composeMode === "talk" ? 200 : 400;
     line.innerHTML = "";
 
@@ -866,7 +864,7 @@
 
     if (S.composeMode === "talk") {
       line.appendChild(el("b", "", "讨论区。"));
-      line.appendChild(document.createTextNode("不占轮次、不耗预算、不花钱。觉得哪句有价值，点它右上角的「值得一判」。"));
+      line.appendChild(document.createTextNode("讨论不耗问数。觉得哪句有价值，点它右上角的「值得一判」。"));
       $("#askInput").disabled = false;
       $("#askBtn").disabled = false;
       $("#askInput").placeholder = "说说你的思路，比如「这两条线索可能是一回事」";
@@ -880,26 +878,19 @@
     const guessing = S.composeMode === "guess";
     if (guessing) {
       line.textContent = "答案只交给主持人；共同作答时，受邀队友可以先确认。";
-    } else if (myTurn) {
-      line.appendChild(el("b", "", "轮到你了。"));
-      line.appendChild(document.createTextNode("问一个能被「是／否」回答的问题。"));
-    } else if (s.turn_name) {
-      line.appendChild(document.createTextNode("等 "));
-      line.appendChild(el("b", "", s.turn_name));
-      line.appendChild(document.createTextNode(" 提问。你也可以直接说答案。"));
+    } else if (available > 0) {
+      line.textContent = `可直接提问，全场还可提交 ${available} 问。`;
     } else {
-      line.appendChild(document.createTextNode("等一等…"));
+      line.textContent = s.asks_pending ? "剩余问数正在判定。你也可以先讨论或交答案。" : "提问次数已用完，可以讨论或交答案。";
     }
 
-    const canSend = guessing || (!!myTurn && s.asks_used < s.budget);
+    const canSend = guessing || available > 0;
     $("#askInput").disabled = !canSend;
     $("#askBtn").disabled = !canSend;
     $("#askInput").placeholder =
       S.composeMode === "guess"
         ? "写下你认为能解释汤面的关键推理"
-        : myTurn
-          ? "问一个能用是／否回答的问题"
-          : "还没轮到你，可以先说答案";
+        : "问一个能用是／否回答的问题";
     const teammates = guessing ? eligibleTeammates(s) : [];
     const group = guessing && S.groupMode && teammates.length > 0;
     $("#groupToggle").hidden = !teammates.length;
@@ -923,23 +914,12 @@
     }
   }
 
-  function showThinking(who, text) {
-    let box = $("#thinkingBox");
-    if (!box) {
-      box = el("div", "thinking");
-      box.id = "thinkingBox";
-      $("#feed").appendChild(box);
-    }
-    box.textContent = `${who || "有人"} 正在想：${text || ""}`;
-    if (nearBottom($("#center"))) scrollDown();
-  }
-
   /* ---------------- 管理面板 ---------------- */
 
   async function openAdmin() {
     $("#usageDetail").hidden = true;
     show("admin");
-    await loadAdmin();
+    await Promise.all([loadAdmin(), loadFeedback()]);
   }
 
   async function loadAdmin() {
@@ -1161,6 +1141,104 @@
     });
   }
 
+  /* ---------------- 玩家反馈 ---------------- */
+
+  function openFeedback() {
+    const form = $("#feedbackForm");
+    const title = S.view === "game" ? S.state?.card?.title : "";
+    form.reset();
+    $("#feedbackMsg").hidden = true;
+    if (title) {
+      $("#feedbackCategory").value = "题目";
+      $("#feedbackTopic").value = title;
+    }
+    $("#feedbackDialog").showModal();
+    $("#feedbackMessage").focus();
+  }
+
+  async function submitFeedback(event) {
+    event.preventDefault();
+    const button = $("#feedbackSubmit");
+    if (button.disabled) return;
+    const message = $("#feedbackMessage").value.trim();
+    const status = $("#feedbackMsg");
+    status.hidden = true;
+    if (!message) {
+      status.textContent = "请填写反馈内容";
+      status.hidden = false;
+      $("#feedbackMessage").focus();
+      return;
+    }
+    const token = S.token;
+    button.disabled = true;
+    $("#feedbackCancel").disabled = true;
+    try {
+      await api("/api/feedback", {
+        method: "POST",
+        body: {
+          category: $("#feedbackCategory").value,
+          topic: $("#feedbackTopic").value,
+          message,
+        },
+      });
+      if (S.token !== token) return;
+      $("#feedbackDialog").close();
+      toast("反馈已提交");
+    } catch (error) {
+      if (S.token !== token) return;
+      status.textContent = error.message;
+      status.hidden = false;
+    } finally {
+      button.disabled = false;
+      $("#feedbackCancel").disabled = false;
+    }
+  }
+
+  let feedbackRequest = 0;
+  let nextFeedbackPage = null;
+
+  async function loadFeedback(before = null) {
+    const request = ++feedbackRequest;
+    const list = $("#adminFeedbackList");
+    const status = $("#adminFeedbackMsg");
+    const more = $("#adminFeedbackMore");
+    if (before === null) {
+      nextFeedbackPage = null;
+      list.replaceChildren();
+      list.hidden = true;
+      more.hidden = true;
+    }
+    status.className = "msg";
+    status.textContent = "正在加载反馈…";
+    more.disabled = true;
+    try {
+      const path = before === null ? "/api/admin/feedback" : `/api/admin/feedback?before=${before}`;
+      const result = await api(path);
+      if (request !== feedbackRequest || S.view !== "admin") return;
+      for (const row of result.rows) {
+        const item = el("li", "feedback-item");
+        const meta = el("div", "feedback-meta");
+        const date = new Date(row.created_at * 1000);
+        const time = el("time", "dim small", date.toLocaleString("zh-CN", {hour12: false}));
+        time.dateTime = date.toISOString();
+        meta.append(el("b", "", row.category), el("span", "dim small", row.username), time);
+        if (row.topic) meta.appendChild(el("span", "", row.topic));
+        item.append(meta, el("p", "", row.message));
+        list.appendChild(item);
+      }
+      nextFeedbackPage = result.next_before;
+      more.hidden = nextFeedbackPage === null;
+      list.hidden = !list.childElementCount;
+      status.textContent = list.hidden ? "还没有玩家反馈。" : "";
+    } catch (error) {
+      if (request !== feedbackRequest || S.view !== "admin") return;
+      status.className = "msg bad";
+      status.textContent = error.message;
+    } finally {
+      if (request === feedbackRequest) more.disabled = false;
+    }
+  }
+
   /* ---------------- 交互绑定 ---------------- */
 
   $("#tabLogin").onclick = () => setAuthMode("login");
@@ -1171,6 +1249,14 @@
 
   $("#logoutBtn").onclick = logout;
   $("#adminBtn").onclick = openAdmin;
+  $("#homeFeedbackBtn").onclick = openFeedback;
+  $("#gameFeedbackBtn").onclick = openFeedback;
+  $("#feedbackForm").onsubmit = submitFeedback;
+  $("#feedbackCancel").onclick = () => $("#feedbackDialog").close();
+  $("#feedbackDialog").addEventListener("cancel", (event) => {
+    if ($("#feedbackSubmit").disabled) event.preventDefault();
+  });
+  $("#adminFeedbackMore").onclick = () => loadFeedback(nextFeedbackPage);
 
   $("#pwdBtn").onclick = () => {
     $("#oldPwd").value = "";
@@ -1213,7 +1299,7 @@
     show("home");
     loadRooms();
   };
-  $("#adminRefresh").onclick = loadAdmin;
+  $("#adminRefresh").onclick = () => Promise.all([loadAdmin(), loadFeedback()]);
   $("#refreshBtn").onclick = loadRooms;
   $("#joinRoomBtn").onclick = () => openPwd();
 
@@ -1381,6 +1467,7 @@
   }
 
   function submitAsk() {
+    if ($("#askBtn").disabled) return;
     const input = $("#askInput");
     const text = input.value.trim();
     if (!text) return;

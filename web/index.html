@@ -44,6 +44,7 @@
       <button id="profileBtn" class="pill pillbtn">我的</button>
       <button id="pwdBtn" class="pill pillbtn">改密码</button>
       <button id="adminBtn" class="pill pillbtn" hidden>管理</button>
+      <button id="homeFeedbackBtn" class="pill pillbtn">反馈</button>
       <button id="logoutBtn" class="pill pillbtn">退出登录</button>
     </div>
   </header>
@@ -54,7 +55,7 @@
         <h2>新手教程</h2>
         <button id="openSoupHall" class="primary">进入海龟汤大厅</button>
       </div>
-      <p class="hint">选一碗自己练习。轮流提问、关键事实判定和交答案的规则与好友局相同。</p>
+      <p class="hint">选一碗自己练习。提问、关键事实判定和交答案的规则与好友局相同。</p>
       <div id="tutorialPuzzles" class="puzzles catalog-grid"></div>
     </section>
     <section id="hallHome" hidden>
@@ -249,6 +250,7 @@
     <div class="hdr-right">
       <span id="llmTag" class="pill"></span>
       <span id="budgetTag" class="pill"></span>
+      <button id="gameFeedbackBtn" class="pill pillbtn">反馈</button>
       <button id="leaveBtn" class="pill pillbtn">离开房间</button>
     </div>
   </header>
@@ -304,7 +306,8 @@
   </main>
 
   <footer id="composer" hidden>
-    <div id="turnLine" class="turnline"></div>
+    <div id="composeLine" class="compose-line"></div>
+    <p id="askStatus" class="guess-feedback" role="status" hidden></p>
     <section id="groupAnswer" class="answer-slip" aria-label="共同答案" hidden></section>
     <p id="guessFeedback" class="guess-feedback" role="status" hidden></p>
     <div id="answerTeammates" class="answer-teammates" hidden></div>
@@ -333,6 +336,12 @@
   </header>
 
   <main class="admin-main">
+    <section aria-labelledby="adminFeedbackTitle">
+      <h3 id="adminFeedbackTitle">玩家反馈</h3>
+      <p id="adminFeedbackMsg" class="msg" role="status"></p>
+      <ul id="adminFeedbackList" class="feedback-list" aria-labelledby="adminFeedbackTitle" tabindex="0" hidden></ul>
+      <button id="adminFeedbackMore" class="ghost" hidden>查看更多反馈</button>
+    </section>
     <section>
       <h3>账号 <span id="userCount" class="num"></span></h3>
       <div class="newuser">
@@ -361,6 +370,30 @@
     </section>
   </main>
 </div>
+
+<dialog id="feedbackDialog" aria-labelledby="feedbackTitle">
+  <form id="feedbackForm">
+    <h3 id="feedbackTitle">建议与反馈</h3>
+    <p class="hint">管理员会看到你的账号和反馈。</p>
+    <label for="feedbackCategory">反馈类别</label>
+    <select id="feedbackCategory">
+      <option value="功能建议">功能建议</option>
+      <option value="题目">题目</option>
+      <option value="AI 主持">AI 主持</option>
+      <option value="联机">联机</option>
+      <option value="其他">其他</option>
+    </select>
+    <label for="feedbackTopic">涉及的题目或功能（选填）</label>
+    <input id="feedbackTopic" maxlength="80">
+    <label for="feedbackMessage">你遇到了什么，或希望怎么改？</label>
+    <textarea id="feedbackMessage" rows="5" maxlength="2000" required></textarea>
+    <div class="row">
+      <button id="feedbackSubmit" class="primary" type="submit">提交反馈</button>
+      <button id="feedbackCancel" class="ghost" type="button">取消</button>
+    </div>
+    <p id="feedbackMsg" class="msg" role="status" hidden></p>
+  </form>
+</dialog>
 
 <!-- ============ 房间口令 ============ -->
 <div id="pwdModal" class="modal" hidden>

@@ -10,7 +10,7 @@
 
 ## 1. 这个项目是什么
 
-一个**多人实时联机的海龟汤（情境猜谜）Web 游戏**。真人注册登录、进房间、轮流提问，大模型当主持人。
+一个**多人实时联机的海龟汤（情境猜谜）Web 游戏**。真人注册登录、进房间、自由提问，大模型当主持人。
 
 主持人的职责不是"讲故事"，是**裁判 + 教练**：
 
@@ -78,9 +78,9 @@
 **不要**改回"点退出就踢回登录页"，这是用户明确纠正过的。
 房主掉线必须交棒（`transfer_host`），否则全房卡死。
 
-### 3.6 轮转制
+### 3.6 自由提问
 
-服务端按 `order` 轮转，旁观、离线和已通关的玩家自动跳过。玩家可随时通过「交答案」私下交答。
+对局中的在线参与者都可以提交问题。服务端先预留全场问数，再让模型独立判定。主持人按返回顺序发布普通问答，积分归提问者，同一关键事实的全场首次奖励只发一次。失败或撤销时释放预留问数，待答数与失败提示私发给提问者。玩家可随时通过「交答案」私下交答。
 
 ### 3.7 账号与权限（v0.3 起）
 
@@ -121,7 +121,7 @@
   文案「汤底太浑浊 喝不下去～ 无法判断。。。」+ 原因。别让它降级成"凑合能用"。
 - 通过 `POST /api/rooms/{code}/puzzles` 投稿，服务端将新汤绑定房间。已进房玩家、创建者和管理员可投稿。房间投稿默认房内可选，作者可收回为仅自己可选。
 - 房间题库读取和开局都校验作用域。内置汤全房共用，旧的未绑定题仅作者可在自己的房间使用。
-- 内置汤由所有房间共用，分为教程和正式系列。教程单人练习不记战绩。只有管理员可优化及下架；下架保留行与状态，避免启动重新导入。
+- 内置汤由所有房间共用，分为教程和正式系列。教程单人练习不记战绩。管理员可优化及下架。启动按 ID 更新项目内置题，保留已有管理员编辑、下架状态及揭底记录。
 - 能不能用某碗汤统一走 `store.can_use_puzzle()`；
   WS 的 `start` 必须校验，不能只靠前端不显示。
 - 汤底只能通过 `GET /api/puzzles/{id}` 给作者/管理员（回填编辑用），
@@ -135,6 +135,7 @@
 - **歧义就追问，不要替作者选**：草稿有两种会改变通关结果的解释时，
   返回 `ready=false + questions`。追问只一轮，简短带选项。
 - 作者可选完整导入或灵感创作。完整导入保留原文，可手填或提取必解点。灵感创作可混写并选定发展方向，再让模型补全。反转和隐藏信息只在授权的创作详情返回，玩家通关或有效参与后主动放弃时，汤底通过 `private.reveal` 发给本人。
+- 新题按[海龟汤创作与验收标准](../server/PUZZLE-STANDARD.md)审稿。灵感创作的系统提示词运行时读取同一份规范，按汤色与机制试推后再出稿。
 - **本人累计确认必解点才自动通关**。模型可返回已经公开的事实 ID，服务端区分个人与全房进度。内置汤由 `puzzles.completion_keys()` 补充必解点；旧自定义汤没有必解点时沿用全部事实。
 - `judge_guess` 用必解点、`accepted` 和 `reject` 判定命中的 ID，服务端确认覆盖全部才通关。
 - 个人通关只广播完成者姓名，最终答案、通关提问和判定反馈不会进入公共快照。已通关的人可以观战，服务端拒绝其发言、提问、交答和买方向。
@@ -168,7 +169,7 @@
 - `server/store.py` 用 **SQLAlchemy Core**，一套代码同时支持 SQLite 和 MySQL。
   连接串来自 `HAIGUITANG_DATABASE_URL`（留空 = `sqlite:///data/app.db`）。
 - **不要把房间的实时状态搬进库**。用户说过"加数据库减轻内存压力"——这个说法是错的，
-  不要顺着实现：实时状态（在线、轮转、历史、预算）必须在进程内，走库只会更慢且需要分布式协调。
+  不要顺着实现：实时状态（在线、待答、历史、预算）必须在进程内，走库只会更慢且需要分布式协调。
   数据库负责持久化、备份、共享和后台管理。
 - 表定义都在 `store.py`，`initialize()` 自动 `create_all`。**没有迁移工具**，
   改表结构要自己写 ALTER（或重建库）。
@@ -192,7 +193,7 @@
 server/app.py      FastAPI + WebSocket；路由、鉴权、广播、连接池
 server/auth.py     登录、会话校验、失败限流
 server/store.py    SQLite：用户 / 房间 / 会话 / 审计
-server/game.py     房间状态机：轮转、预算、评分、旁观、揭底、回大厅
+server/game.py     房间状态机：并行提问、预算、评分、旁观、揭底、回大厅
 server/host.py     主持人：prompt、JSON 约束、后处理、猜底判定
 server/puzzles.py  题库（加汤只改这里）
 server/config.py   配置：环境变量 + 项目内 .env
@@ -202,8 +203,8 @@ tools/             认证测试、多人联机测试、headless 浏览器驱动�
 docs/              想法、日志、路线图
 ```
 
-协议（客户端 → 服务端）：`enter / tutorial / vote_soup / start / ask / talk / judge_talk / guess / group_answer / group_answer_reply / hint / pass / reveal / end / watch / unwatch / leave / resync`
-服务端 → 客户端：`hello / entered / state / thinking / error / left / kicked`
+协议（客户端 → 服务端）：`enter / tutorial / vote_soup / start / ask / talk / judge_talk / guess / group_answer / group_answer_reply / hint / reveal / end / watch / unwatch / leave / resync`
+服务端 → 客户端：`hello / entered / state / error / left / kicked`
 
 状态消息的 `private` 只能发给对应座位。WebSocket 连接需要 `?token=<会话 token>`；`enter` 要带 `room` 和 `password`。
 

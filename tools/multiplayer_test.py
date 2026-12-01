@@ -102,12 +102,19 @@ async def main() -> int:
     env["HAIGUITANG_ALLOW_REGISTER"] = "0"
 
     server = """
+import asyncio
 import sys
 import uvicorn
 from server import host, puzzles
 
+release_slow_answer = asyncio.Event()
+
 async def answer(puzzle, context, text):
-    return {"answer": "否", "score": 1, "new_facts": [], "repeat": False,
+    if text == "第一条慢问":
+        await release_slow_answer.wait()
+    if text == "同一人后发的问题":
+        release_slow_answer.set()
+    return {"answer": "否", "score": 2 if text == "另一人的快问" else 1, "new_facts": [], "repeat": False,
             "comment": "", "coach": "", "split": ""}
 
 async def guess(puzzle, text):
@@ -143,6 +150,20 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         ta = await login("p_a", "p_a-pass-123")
         tb = await login("p_b", "p_b-pass-123")
         print("✓ 管理员开了 p_a / p_b 两个号，都能登录")
+
+        report = {"category": "题目", "topic": "七分钟", "message": "线索衔接需要更清楚\n可以再加一个对照。"}
+        assert req("/api/feedback", "POST", report)[0] == 401
+        assert req("/api/feedback", "POST", dict(report, message="  "), ta)[0] == 400
+        for index in range(31):
+            assert req("/api/feedback", "POST", dict(report, message=f"{index} {report['message']}"), ta)[0] == 201
+        assert req("/api/admin/feedback", token=tb)[0] == 403
+        code, page = req("/api/admin/feedback", token=atoken)
+        assert code == 200 and len(page["rows"]) == 30 and page["next_before"]
+        assert page["rows"][0]["username"] == "p_a" and page["rows"][0]["topic"] == report["topic"]
+        code, last = req(f"/api/admin/feedback?before={page['next_before']}", token=atoken)
+        assert code == 200 and last["next_before"] is None
+        assert len(last["rows"]) == 1 and last["rows"][0]["message"] == f"0 {report['message']}"
+        print("✓ 玩家反馈入库，管理员可分页查看，普通玩家无法读取")
 
         # 房主建房
         code, r = req("/api/rooms", "POST", {"name": "多人测试房", "password": ""}, atoken)
@@ -212,15 +233,31 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         msg = await recv_until(wo, "error", timeout=10)
         assert "有效推理" in str(msg), msg
 
-        # 轮到谁就谁问
-        turn = st["state"]["turn"]
-        sockets = {id_a: wa, id_b: wb, id_owner: wo}
-        asker = sockets[turn]
-        solver, spectator = [ws for ws in sockets.values() if ws is not asker]
-        await asker.send(json.dumps({"type": "ask", "text": "这件事发生在室内吗？"}))
+        # 甲的第一问挂起，乙的快问先返回，甲仍可用同一个连接提交第二问。
+        asker, solver, spectator = wa, wb, wo
+        await asker.send(json.dumps({"type": "ask", "text": "第一条慢问"}))
         async with asyncio.timeout(8):
-            while not (msg := await recv_until(asker, "state"))["private"]["can_give_up"]:
+            while (msg := await recv_until(asker, "state"))["private"]["pending_asks"] != 1:
                 pass
+        await solver.send(json.dumps({"type": "ask", "text": "另一人的快问"}))
+        async with asyncio.timeout(8):
+            while not (msg := await recv_until(solver, "state"))["private"]["can_give_up"]:
+                pass
+        assert msg["private"]["pending_asks"] == 0 and msg["state"]["asks_pending"] == 1
+        seat_scores = {p["id"]: p["score"] for p in msg["state"]["players"]}
+        assert seat_scores == {id_a: 0, id_b: 2, id_owner: 0}
+        await asyncio.sleep(1.05)
+        await asker.send(json.dumps({"type": "ask", "text": "同一人后发的问题"}))
+        async with asyncio.timeout(8):
+            while (msg := await recv_until(asker, "state"))["state"]["asks_used"] < 3:
+                pass
+        answers = [item for item in msg["state"]["history"] if item["kind"] == "answer"]
+        assert [item["q"] for item in answers] == ["另一人的快问", "同一人后发的问题", "第一条慢问"]
+        assert [item["pid"] for item in answers] == [id_b, id_a, id_a]
+        assert msg["private"]["pending_asks"] == 0
+        final_scores = {p["id"]: p["score"] for p in msg["state"]["players"]}
+        assert final_scores == {id_a: 2, id_b: 2, id_owner: 0}
+        print("✓ 不同玩家和同一连接均可并行提问，按答案返回顺序显示并独立记分")
         assert msg["private"]["reveal"] is None
         await asker.send(json.dumps({"type": "give_up"}))
         async with asyncio.timeout(8):
@@ -337,12 +374,18 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         assert req("/api/puzzles/jade_rubbing", "PUT", edited, atoken)[0] == 200
         assert req("/api/puzzles/jade_rubbing", "DELETE", token=atoken)[0] == 200
         assert all(p["id"] != "jade_rubbing" for p in req("/api/puzzles/catalog", token=ta)[1]["hall"])
-        wp, _ = await connect(ta)
+        wp, practice_id = await connect(ta)
         await wp.send(json.dumps({"type": "tutorial", "puzzle_id": "seven_minutes"}))
         assert (await recv_until(wp, "entered"))["practice"]
         assert (await recv_until(wp, "state"))["state"]["card"]["id"] == "seven_minutes"
+        await wp.send(json.dumps({"type": "ask", "text": "单人练习的异步提问"}))
+        async with asyncio.timeout(8):
+            while (practice := await recv_until(wp, "state"))["state"]["asks_used"] < 1:
+                pass
+        assert practice["state"]["history"][-1]["pid"] == practice_id
+        assert practice["private"]["pending_asks"] == 0
         await wp.close()
-        print("✓ 教程入口独立，非管理员不能读取或管理内置汤底，下架后目录移除")
+        print("✓ 教程独立异步问答，非管理员不能读取或管理内置汤底，下架后目录移除")
 
         print("\n多人联机与自定义汤权限全部通过。")
         return 0
