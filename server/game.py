@@ -18,7 +18,11 @@ RATE_LIMIT_ASK = 1.0
 RATE_LIMIT_GUESS = 2.0
 RATE_LIMIT_TALK = 1.5
 MAX_TALK_JUDGE = 5       # 每人每局最多主动提交几次讨论判定（省 token）
-EFFICIENCY_MAX = 3
+EFFICIENCY_MAX = 5       # 通关时按剩余问数比例给的效率分上限
+BUDGET_GROWTH = 0.3      # 每多一人，全场预算只增加基准的 30%（不随人数线性膨胀）
+WASTE_FREE = 2           # 前两次无信息量的提问不扣分
+WASTE_PENALTY = 1        # 之后每次扣 1 分
+WASTE_MAX = 3            # 单局最多扣 3 分
 GROUP_ANSWER_TTL = 120
 MAX_PLAYERS = 10
 VOTE_SECONDS = 30
@@ -61,6 +65,7 @@ class Player:
     prank_asks: int = 0
     prank_throws: int = 0
     prank_splats: int = 0
+    wasted: int = 0          # 没有钉住新事实、也没拿到问法分的提问次数
 
     @property
     def finished(self) -> bool:
@@ -144,6 +149,7 @@ class Room:
         self.phase = "lobby"          # lobby | playing | revealed
         self.asks_used = 0
         self.budget = 0
+        self.cap = 0                  # 单人提问上限，随人数和总预算重算
         self.pranks_enabled = False
         self.prank_asks = 0
         self.pending_questions: set[Question] = set()
@@ -194,8 +200,8 @@ class Room:
             self._make_host(p)
         if self.phase == "playing" and not previous:
             p.replay = self._already_knows(p)
-            self.budget += self.puzzle["per_player"]
-            self._push("system", f"{p.name} 加入，预算 +{self.puzzle['per_player']} 问")
+            self._recalc_budget()
+            self._push("system", f"{p.name} 加入，全场预算调整为 {self.budget} 问，每人最多 {self.cap} 问")
         return p
 
     def _make_host(self, p: Player) -> None:
@@ -345,11 +351,14 @@ class Room:
             p.ask_error = ""
             p.last_ask_at = p.last_guess_at = 0.0
             p.hint_asks = p.prank_asks = p.prank_throws = p.prank_splats = 0
-        self.budget = puzzle["per_player"] * max(1, len(self.players))
+            p.wasted = 0
+        self.budget = 0
+        self.cap = 0
+        self._recalc_budget()
         self.started_at = time.time()
         self.notice = ""
         self.settled = False
-        self._push("system", f"本局《{puzzle['title']}》开始 · {puzzle['difficulty']}汤 · 全场 {self.budget} 问")
+        self._push("system", f"本局《{puzzle['title']}》开始 · {puzzle['difficulty']}汤 · 全场 {self.budget} 问，每人最多 {self.cap} 问")
         self._push("system", "所有玩家都可以随时提问，主持人分别作答与记分。也可以在讨论区商量，点「值得一判」再计讨论分。")
         return self.snapshot()
 
@@ -362,10 +371,27 @@ class Room:
     def _pending_for(self, player: Player) -> int:
         return sum(q.player is player for q in self.pending_questions)
 
+    def _active_count(self) -> int:
+        return max(1, sum(1 for p in self.players.values() if not p.watching))
+
+    def _recalc_budget(self) -> None:
+        """按当前在场人数重算全场预算和单人上限。
+
+        基准问数给单人用；每多一个人只增加 30% 基准，避免人一多就靠提问数量
+        把答案堆出来。中途有人退出不回收已经给出的预算，只保证不再下降。
+        """
+        if not self.puzzle or self.phase != "playing":
+            return
+        n = self._active_count()
+        base = max(3, int(self.puzzle.get("per_player") or 8))
+        bonus = max(1, round(base * BUDGET_GROWTH))
+        total = base + bonus * (n - 1)
+        self.budget = max(self.budget, total)
+        # 单人最多比平均多一问，防止一个人把全场问数问光。
+        self.cap = max(1, -(-self.budget // n) + 1)
+
     def asks_available_for(self, player: Player) -> int:
-        if not self.pranks_enabled or not self.puzzle:
-            return self.asks_available
-        personal = self.puzzle["per_player"] - player.asks - self._pending_for(player) - player.hint_asks - player.prank_asks
+        personal = self.cap - player.asks - self._pending_for(player) - player.hint_asks - player.prank_asks
         return max(0, min(self.asks_available, personal))
 
     def set_pranks_enabled(self, enabled: bool) -> None:
@@ -555,6 +581,11 @@ class Room:
         quality = result["score"] if not repeat else 0
         player.question_quality += quality
         delta = quality + len(fresh) if not solved else quality
+        # 问不到东西要付代价：前两次免罚，之后每次 -1，单局最多扣 3。
+        if not solved and not repeat and quality == 0 and not fresh:
+            player.wasted += 1
+            if WASTE_FREE < player.wasted <= WASTE_FREE + WASTE_MAX:
+                delta -= WASTE_PENALTY
         player.score += delta
         player.ask_score += delta
         if not solved and quality > player.best:
@@ -899,8 +930,8 @@ class Room:
             return
         self.settled = True
 
-        pp = int(self.puzzle.get("per_player") or 5)
-        weight = max(0.4, min(4.0, pp / 5.0))
+        pp = int(self.puzzle.get("per_player") or 8)
+        weight = max(0.4, min(4.0, pp / 8.0))
 
         keys = puzzles.completion_keys(self.puzzle)
         for p in (*self.players.values(), *self.departed.values()):
@@ -1057,6 +1088,7 @@ class Room:
             "asks_used": self.asks_used,
             "asks_pending": len(self.pending_questions),
             "budget": self.budget,
+            "cap": self.cap,
             "pranks_enabled": self.pranks_enabled,
             "board": board,
             "history": self.history[-40:],

@@ -80,7 +80,7 @@ async def check_hall() -> None:
         if not seed["accepted"]:
             continue
         stored = store.get_puzzle(seed["id"])
-        assert stored["per_player"] == 14 and len(stored["facts"]) >= 6
+        assert stored["per_player"] == 18 and len(stored["facts"]) >= 6
         assert stored["accepted"] == seed["accepted"] and stored["reject"] == seed["reject"]
         assert puzzles.completion_keys(stored) == {"f1", "f2"}
     store.set_puzzle_status("return_ticket", "hidden")
@@ -223,7 +223,8 @@ async def check_leaving() -> None:
     c = r1.join(103, "丙")
     assert r1.host_id == a.id
     r1.start(a.id, "seven_minutes")
-    assert r1.snapshot()["budget"] == 15
+    assert r1.snapshot()["budget"] == 12, r1.snapshot()["budget"]   # 浅汤基准 8 + 2 × 2 人
+    assert r1.snapshot()["cap"] == 5, r1.snapshot()["cap"]          # ceil(12 / 3) + 1
     r1.leave(a.id, hard=True)
     assert a.id not in r1.players
     assert r1.host_id == b.id
@@ -433,7 +434,7 @@ async def check_pranks() -> None:
     assert all(p.score == p.asks == 0 for p in (a, b, c))
     with patch.object(host, "judge_guess", AsyncMock(return_value={"matched": ["f4", "f5"]})):
         await room.guess(b.id, "命中两个通关点")
-    assert b.solved and b.score == 8, "玩笑费用不能降低效率分"
+    assert b.solved and b.score == 10, f"玩笑费用不能降低效率分（实际 {b.score}）"
     room.throw_prank(c.id, a.id)
     assert room.private_state(a.id)["pranks"]["splats"] == 1
     room.set_pranks_enabled(False)

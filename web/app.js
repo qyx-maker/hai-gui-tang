@@ -230,7 +230,7 @@
     const meta = el("div", "pt-meta");
     [p.series, p.tradition, p.tone, p.difficulty].filter(Boolean)
       .forEach((text) => meta.appendChild(el("span", "chip", text)));
-    if (p.per_player) meta.appendChild(el("span", "chip", `每人 ${p.per_player} 问`));
+    if (p.per_player) meta.appendChild(el("span", "chip", `基准 ${p.per_player} 问`));
     tip.appendChild(meta);
     if (p.type) tip.appendChild(el("div", "pt-type", "类型 · " + p.type));
     const lines = Array.isArray(p.surface) ? p.surface : String(p.surface || "").split("\n");
@@ -291,7 +291,7 @@
   function puzzleCard(p, click, detail = "", tipHint = "") {
     const card = el(click ? "button" : "article", "pcard");
     card.appendChild(el("div", "t", p.title));
-    const tags = [...(p.series === "新手教程" ? [p.series] : [p.tradition, p.tone]), p.difficulty, `每人 ${p.per_player} 问`];
+    const tags = [...(p.series === "新手教程" ? [p.series] : [p.tradition, p.tone]), p.difficulty, `基准 ${p.per_player} 问`];
     card.appendChild(el("div", "meta", tags.filter(Boolean).join(" · ")));
     card.appendChild(el("div", "line", [].concat(p.surface || []).join(" ")));
     if (detail) card.appendChild(el("span", "puzzle-action", detail));
@@ -575,8 +575,10 @@
     }
 
     $("#roomTag").textContent = " " + (S.room ? S.room.name : s.room);
-    $("#budgetTag").hidden = !s.budget;
-    $("#budgetTag").textContent = s.budget ? `${s.asks_used} / ${s.budget} 问` : "";
+    $("budgetTag").hidden = !s.budget;
+    $("budgetTag").textContent = s.budget
+      ? `${s.asks_used} / ${s.budget} 问${s.cap ? ` · 每人≤${s.cap}` : ""}`
+      : "";
     renderHeaderBtn();
     renderRoomRoster(s);
 

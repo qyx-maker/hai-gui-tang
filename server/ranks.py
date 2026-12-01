@@ -15,9 +15,9 @@ RANKS = [
 
 
 def contribution_score(keys: int, total_keys: int, quality: int, talk: int, completion: int) -> int:
-    """通关点、问法、讨论、完赛分别最多 10、4、2、4 分。"""
+    """单局排位贡献：通关点 10、问法 5、讨论 2、完赛 3，合计最高 20。"""
     discovery = round(10 * min(keys, total_keys) / total_keys) if total_keys else 0
-    return discovery + min(quality, 4) + min(talk, 2) + min(completion, 4)
+    return discovery + min(quality, 5) + min(talk, 2) + min(completion, 3)
 
 
 def rank_of(avg: float, rounds: int) -> dict:
