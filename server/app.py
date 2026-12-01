@@ -507,15 +507,16 @@ async def api_puzzle_visibility(pid: str, body: Visibility, req: Request):
 # ---------------- 账号 ----------------
 
 @app.post("/api/register")
-async def api_register(body: Credentials, req: Request):
+async def api_register(body: Credentials):
     if not config.ALLOW_REGISTER:
         raise HTTPException(403, "注册已关闭，请联系管理员开号")
-    ip = req.client.host if req.client else "-"
     try:
-        user = auth.register(body.username, body.password, ip)
+        user = auth.register(body.username, body.password)
+    except store.UsernameTakenError as e:
+        raise HTTPException(409, str(e)) from None
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
-    return {"ok": True, "user": user, "message": "注册成功。等管理员审核通过后就能登录。"}
+    return {"ok": True, "user": user, "message": "注册申请已提交，管理员批准后即可登录。"}
 
 
 @app.post("/api/login")
@@ -870,17 +871,19 @@ async def admin_user_action(uid: int, action: str, req: Request):
         raise HTTPException(400, "不能对自己操作")
 
     if action == "approve":
-        store.set_user_status(uid, "active", adm["id"])
+        if not store.set_user_status(uid, "active", adm["id"], expected="pending"):
+            raise HTTPException(409, "账号申请已处理或不存在")
     elif action == "reject":
-        store.set_user_status(uid, "rejected", adm["id"])
-        store.drop_sessions_for_user(uid)
-        await kick_user(uid, "账号审核未通过")
+        if not store.set_user_status(uid, "rejected", adm["id"], expected="pending"):
+            raise HTTPException(409, "账号申请已处理或不存在")
     elif action == "ban":
-        store.set_user_status(uid, "banned", adm["id"])
+        if not store.set_user_status(uid, "banned", adm["id"], expected="active"):
+            raise HTTPException(409, "仅能封禁已启用的账号")
         store.drop_sessions_for_user(uid)
         await kick_user(uid, "账号已被封禁")
     elif action == "unban":
-        store.set_user_status(uid, "active", adm["id"])
+        if not store.set_user_status(uid, "active", adm["id"], expected="banned"):
+            raise HTTPException(409, "该账号尚未封禁或不存在")
     else:
         raise HTTPException(400, "未知操作")
     return {"ok": True}

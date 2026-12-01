@@ -95,12 +95,14 @@
     $("#tabLogin").classList.toggle("on", mode === "login");
     $("#tabRegister").classList.toggle("on", mode === "register");
     $("#pass2Wrap").hidden = mode !== "register";
-    $("#authGo").textContent = mode === "login" ? "登录" : "注册";
+    $("#authGo").textContent = mode === "login" ? "登录" : "提交申请";
     $("#authPass").autocomplete = mode === "login" ? "current-password" : "new-password";
     $("#authMsg").textContent = "";
   }
 
   async function doAuth() {
+    const button = $("#authGo");
+    if (button.disabled) return;
     const username = $("#authUser").value.trim();
     const password = $("#authPass").value;
     const msg = $("#authMsg");
@@ -108,20 +110,22 @@
 
     if (!username || !password) return (msg.textContent = "用户名和密码都要填");
     if (S.authMode === "register") {
+      if (username.length < 3) return (msg.textContent = "用户名至少 3 个字符");
       if (password.length < 8) return (msg.textContent = "密码至少 8 位");
       if (password !== $("#authPass2").value) return (msg.textContent = "两次密码不一样");
+      button.disabled = true;
       try {
         const r = await api("/api/register", { method: "POST", body: { username, password } });
-        msg.className = "msg ok";
-        msg.textContent = r.message || "注册成功，等管理员审核";
         $("#authPass").value = "";
         $("#authPass2").value = "";
         setAuthMode("login");
         msg.className = "msg ok";
-        msg.textContent = "注册成功。管理员批准后就能登录。";
+        msg.textContent = r.message;
       } catch (e) {
         msg.className = "msg bad";
         msg.textContent = e.message;
+      } finally {
+        button.disabled = false;
       }
       return;
     }
@@ -132,7 +136,7 @@
       S.me = r.user;
       localStorage.setItem("hgt.token", r.token);
       $("#authPass").value = "";
-      await enterHome("tutorial");
+      await enterHome(initialHomeMode());
     } catch (e) {
       msg.className = "msg bad";
       msg.textContent = e.message;
@@ -157,7 +161,7 @@
     if (!S.token) return show("auth");
     try {
       S.me = await api("/api/me");
-      await enterHome("tutorial");
+      await enterHome(initialHomeMode());
     } catch {
       S.token = "";
       localStorage.removeItem("hgt.token");
@@ -166,6 +170,15 @@
   }
 
   /* ---------------- 房间列表 ---------------- */
+
+  function tutorialStorageKey() {
+    return `hgt.tutorial-seen.${String(S.me.id).replace(/^u/, "")}`;
+  }
+
+  function initialHomeMode() {
+    showTutorialStep(0, false);
+    return localStorage.getItem(tutorialStorageKey()) ? "hall" : "tutorial";
+  }
 
   async function enterHome(mode = "hall") {
     closeWs();
@@ -338,8 +351,39 @@
     }
   }
 
-  $("#openSoupHall").onclick = () => showHomeMode("hall");
-  $("#openTutorials").onclick = () => showHomeMode("tutorial");
+  const tutorialSteps = [...document.querySelectorAll(".tutorial-step")];
+  const tutorialTrack = [...document.querySelectorAll(".tutorial-track span")];
+  let tutorialStep = 0;
+
+  function showTutorialStep(index, focus = true) {
+    tutorialStep = index;
+    tutorialSteps.forEach((step, i) => {
+      step.hidden = i !== index;
+      tutorialTrack[i].classList.toggle("on", i <= index);
+    });
+    $("#tutorialProgress").textContent = `第 ${index + 1} 步，共 ${tutorialSteps.length} 步`;
+    $("#tutorialPrevious").disabled = index === 0;
+    $("#tutorialNext").textContent = index === tutorialSteps.length - 1 ? "进入海龟汤大厅" : "下一步";
+    if (focus) tutorialSteps[index].querySelector("h3").focus();
+  }
+
+  function leaveTutorial() {
+    localStorage.setItem(tutorialStorageKey(), "1");
+    showHomeMode("hall");
+    $("#hallTitle").focus();
+  }
+
+  tutorialTrack[0].classList.add("on");
+  $("#tutorialPrevious").onclick = () => showTutorialStep(tutorialStep - 1);
+  $("#tutorialNext").onclick = () => {
+    if (tutorialStep === tutorialSteps.length - 1) leaveTutorial();
+    else showTutorialStep(tutorialStep + 1);
+  };
+  $("#openSoupHall").onclick = leaveTutorial;
+  $("#openTutorials").onclick = () => {
+    showHomeMode("tutorial");
+    showTutorialStep(0);
+  };
 
   async function loadRooms() {
     try {
@@ -588,8 +632,9 @@
     }
 
     $("#roomTag").textContent = " " + (S.room ? S.room.name : s.room);
-    $("budgetTag").hidden = !s.budget;
-    $("budgetTag").textContent = s.budget
+    const budgetTag = $("#budgetTag");
+    budgetTag.hidden = !s.budget;
+    budgetTag.textContent = s.budget
       ? `${s.asks_used} / ${s.budget} 问${s.cap ? ` · 每人≤${s.cap}` : ""}`
       : "";
     renderHeaderBtn();
@@ -2519,10 +2564,7 @@
         tag.classList.add(s.llm_ready ? "live" : "dead");
       }
       // 管理员关掉自助注册后，登录页不再提供"注册"
-      if (!s.register_open) {
-        $("#tabRegister").hidden = true;
-        setAuthMode("login");
-      }
+      $("#tabRegister").hidden = !s.register_open;
     })
     .catch(() => {});
 

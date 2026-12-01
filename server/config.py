@@ -91,7 +91,7 @@ TIMEOUT = float(_get("HAIGUITANG_TIMEOUT", "60"))
 ADMIN_USER = _get("HAIGUITANG_ADMIN_USER", "admin").strip() or "admin"
 ADMIN_PASSWORD = _get("HAIGUITANG_ADMIN_PASSWORD", "").strip()
 # 关掉自助注册（账号只能由管理员开）时设成 0
-ALLOW_REGISTER = _get("HAIGUITANG_ALLOW_REGISTER", "0").lower() not in ("0", "false", "no", "off")
+ALLOW_REGISTER = _get("HAIGUITANG_ALLOW_REGISTER", "1").lower() not in ("0", "false", "no", "off")
 
 # 数据库连接串：留空 = sqlite:///data/app.db
 DATABASE_URL = _get("HAIGUITANG_DATABASE_URL", "").strip()

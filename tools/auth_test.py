@@ -91,7 +91,10 @@ async def main() -> int:
 
         # 1. 注册
         code, r = req("/api/register", "POST", {"username": "player1", "password": "player1-pass"})
-        assert code == 200, (code, r)
+        assert code == 200 and r["user"]["status"] == "pending" and "token" not in r, (code, r)
+        for username in (" player1 ", ADMIN):
+            duplicate_code, duplicate = req("/api/register", "POST", {"username": username, "password": "another-pass"})
+            assert duplicate_code == 409 and "用户名" in duplicate["detail"], (duplicate_code, duplicate)
         print(f"✓ 注册成功：{r['user']['status']}（等审核）")
 
         # 2. 未审核不能登录
@@ -112,12 +115,19 @@ async def main() -> int:
         uid = next(u["id"] for u in ov["users"] if u["username"] == "player1")
         code, _ = req(f"/api/admin/user/{uid}/approve", "POST", token=admin_token)
         assert code == 200
+        assert req(f"/api/admin/user/{uid}/reject", "POST", token=admin_token)[0] == 409
         print("✓ 管理员批准了 player1")
 
         # 5. 现在能登录
         code, r = req("/api/login", "POST", {"username": "player1", "password": "player1-pass"})
         assert code == 200, (code, r)
         p1_token = r["token"]
+        code, pending = req("/api/register", "POST", {"username": "waiting", "password": "waiting-pass"})
+        assert code == 200
+        pending_action = f"/api/admin/user/{pending['user']['id']}"
+        assert req(f"{pending_action}/approve", "POST", token=p1_token)[0] == 403
+        assert req(f"{pending_action}/unban", "POST", token=admin_token)[0] == 409
+        assert req(f"{pending_action}/ban", "POST", token=admin_token)[0] == 409
         print("✓ player1 现在能登录了")
 
         # 6. 普通玩家建房 → pending

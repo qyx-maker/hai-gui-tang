@@ -29,7 +29,7 @@ sudo docker compose up -d --build
 
 在 `.env` 里填写 `HAIGUITANG_API_KEY`。`--build` 会先从仓库里的 Dockerfile 构建应用和 Nginx 镜像，再启动容器。MySQL 镜像由 Compose 拉取，已有镜像时会复用。首次启动会自动创建数据库、导入题库并生成管理员密码。管理员默认用户名为 `admin`。在服务器本机查看 `sudo cat data/admin_password.txt`，首次登录后修改密码。
 
-当前入口使用 HTTP。好友试玩时可先在阿里云安全组放行 **TCP 9818**，并按需要限制来源 IP。应用的 `8000` 和 MySQL 的 `3306` 都通过容器网络访问。默认自助注册关闭，由管理员为朋友创建账号。
+当前入口使用 HTTP。好友试玩时可先在阿里云安全组放行 **TCP 9818**，并按需要限制来源 IP。应用的 `8000` 和 MySQL 的 `3306` 都通过容器网络访问。注册申请默认开启，批准后才能登录。已有实例可检查 `.env` 中的 `HAIGUITANG_ALLOW_REGISTER`，设为 `0` 时只由管理员直接开号。
 
 ## 检查和更新
 

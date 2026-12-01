@@ -85,8 +85,8 @@
 ### 3.7 账号与权限（v0.3 起）
 
 - 角色：`admin` / `player`；用户状态：`pending / active / banned / rejected`。
-- **账号默认由管理员创建**（管理面板「新建账号」，建完直接 active）。
-  自助注册默认关闭（`HAIGUITANG_ALLOW_REGISTER` 默认 `0`）；
+- 管理员可在管理面板「新建账号」，直接创建 active 账号。
+  注册申请默认开启（`HAIGUITANG_ALLOW_REGISTER` 默认 `1`），批准前不能登录；设为 `0` 可关闭；
   打开后仍走 pending 审核，**不要**因为"方便"改成自动通过。
 - **建房一律 pending**（管理员建的直接 `active`）。未批准的房，除 admin 外**任何人不许进**，
   **包括房主自己**——需求原话是"需要管理员同意才可以创建成功"。

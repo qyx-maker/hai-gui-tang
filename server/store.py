@@ -286,6 +286,10 @@ def verify(password: str, hash_hex: str, salt_hex: str) -> bool:
 
 # ---------------- 用户 ----------------
 
+class UsernameTakenError(ValueError):
+    pass
+
+
 def create_user(username: str, password: str, role: str = "player", status: str = "pending") -> int:
     username = (username or "").strip()
     if not (3 <= len(username) <= 20):
@@ -293,26 +297,23 @@ def create_user(username: str, password: str, role: str = "player", status: str 
     if len(password or "") < 8:
         raise ValueError("密码至少 8 位")
     h, s = _hash(password)
-    eng = engine()
-    with eng.begin() as c:
-        exists = c.scalar(select(func.count()).select_from(users).where(users.c.username == username))
-        if exists:
-            raise ValueError("这个用户名已经被用了")
-        res = c.execute(
-            insert(users).values(
-                username=username,
-                pass_hash=h,
-                pass_salt=s,
-                role=role,
-                status=status,
-                created_at=time.time(),
+    try:
+        with engine().begin() as c:
+            res = c.execute(
+                insert(users).values(
+                    username=username, pass_hash=h, pass_salt=s,
+                    role=role, status=status, created_at=time.time(),
+                )
             )
-        )
-        uid = int(res.inserted_primary_key[0])
-        c.execute(
-            insert(audit_log).values(at=time.time(), actor_id=uid, action="register", detail=f"{username}/{role}/{status}")
-        )
-        return uid
+            uid = int(res.inserted_primary_key[0])
+            c.execute(
+                insert(audit_log).values(at=time.time(), actor_id=uid, action="register", detail=f"{username}/{role}/{status}")
+            )
+            return uid
+    except IntegrityError:
+        if get_user_by_name(username):
+            raise UsernameTakenError("这个用户名已经被用了") from None
+        raise
 
 
 def get_user(user_id: int) -> dict | None:
@@ -325,12 +326,17 @@ def get_user_by_name(username: str) -> dict | None:
         return _row(c.execute(select(users).where(users.c.username == (username or "").strip())).first())
 
 
-def set_user_status(user_id: int, status: str, actor_id: int | None = None) -> None:
+def set_user_status(user_id: int, status: str, actor_id: int | None = None, *, expected: str | None = None) -> bool:
+    stmt = update(users).where(users.c.id == user_id)
+    if expected is not None:
+        stmt = stmt.where(users.c.status == expected)
     with engine().begin() as c:
-        c.execute(update(users).where(users.c.id == user_id).values(status=status))
+        if not c.execute(stmt.values(status=status)).rowcount:
+            return False
         c.execute(
             insert(audit_log).values(at=time.time(), actor_id=actor_id, action=f"user_{status}", detail=str(user_id))
         )
+        return True
 
 
 def list_users(status: str | None = None) -> list[dict]:

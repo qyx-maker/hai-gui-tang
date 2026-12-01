@@ -17,7 +17,7 @@
 
     <div class="tabs">
       <button id="tabLogin" class="on">登录</button>
-      <button id="tabRegister">注册</button>
+      <button id="tabRegister" hidden>申请注册</button>
     </div>
 
     <label>用户名
@@ -51,16 +51,67 @@
 
   <main class="home-main">
     <section id="tutorialHome">
-      <div class="home-head">
-        <h2>新手教程</h2>
-        <button id="openSoupHall" class="primary">进入海龟汤大厅</button>
+      <div class="home-head tutorial-head">
+        <h2 id="tutorialTitle">新手教程</h2>
+        <button id="openSoupHall" class="ghost">跳过，进入大厅</button>
       </div>
-      <p class="hint">选一碗自己练习。提问、关键事实判定和交答案的规则与好友局相同。</p>
-      <div id="tutorialPuzzles" class="puzzles catalog-grid"></div>
+      <div class="tutorial-card" aria-labelledby="tutorialTitle">
+        <div id="tutorialProgress" class="tutorial-progress" role="status">第 1 步，共 5 步</div>
+        <div class="tutorial-track" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
+        <article class="tutorial-step">
+          <h3 tabindex="-1">海龟汤是什么？</h3>
+          <p>海龟汤是一种情境推理游戏。开局只看到一段反常的故事，叫<strong>汤面</strong>。主持人掌握完整的真相，叫<strong>汤底</strong>。玩家通过提问，把事件的原因和经过拼起来。</p>
+          <div class="tutorial-example">
+            <p><strong>汤面</strong>　班里没人，黑板上的字却慢慢消失了。</p>
+            <p><strong>可以问</strong>　「是有人擦掉的吗？」</p>
+          </div>
+        </article>
+        <article class="tutorial-step" hidden>
+          <h3 tabindex="-1">怎么选一碗汤？</h3>
+          <dl class="tutorial-tones">
+            <div><dt>清汤</dt><dd>日常、温情或趣味，适合第一次玩。</dd></div>
+            <div><dt>红汤</dt><dd>常涉及危险、惊悚或死亡。</dd></div>
+            <div><dt>黑汤</dt><dd>常围绕心理压力、操控或艰难选择。</dd></div>
+          </dl>
+          <p><strong>本格</strong>按现实逻辑推理。<strong>变格</strong>可能有虚构规则，先问出规则，再用它解释故事。</p>
+          <p>「浅／中／深」是难度。第一次可以筛选<strong>浅汤＋清汤</strong>。看到「题材偏重」时，可以按同桌偏好换题。</p>
+        </article>
+        <article class="tutorial-step" hidden>
+          <h3 tabindex="-1">怎样问出线索？</h3>
+          <p>每个人都能直接提问，等回答时也可以继续发问。一次只问一件可判定的事。主持人会答「是」「否」「无关」或「一半对」。</p>
+          <div class="tutorial-example"><p>试试把「发生了什么？」改成「这个声音来自屋外吗？」确认后再追问声音的来源。</p></div>
+          <p>「否」能排除一种解释。可以先在「讨论」里和队友对线索，再看「进度」和剩余问数决定下一问。</p>
+        </article>
+        <article class="tutorial-step" hidden>
+          <h3 tabindex="-1">怎样算通关？</h3>
+          <ul>
+            <li><strong>提问通关</strong>　你本人累计问出所有必解点，就会自动通关。</li>
+            <li><strong>交答案</strong>　点「交答案」，把关键事件和因果整理成完整推理。想组队时，先邀队友确认同一份答案。</li>
+            <li><strong>看汤底</strong>　通关后会私下看到汤底。有效参与后也可主动放弃并查看，之后仍能在房里观战。</li>
+          </ul>
+        </article>
+        <article class="tutorial-step" hidden>
+          <h3 tabindex="-1">在网站上开始一局</h3>
+          <ol>
+            <li>进入大厅，点「加入房间」，输入朋友给你的房间码和可选口令。也可以自己创建房间，普通玩家建房需管理员批准。</li>
+            <li>在房间选一碗汤并投票。全员投完或倒计时结束后，得票最高的汤开局。</li>
+            <li>开局后用底部的「提问」「讨论」「交答案」推进。想整理线索，可以点右上角「复盘」邀请队友。</li>
+          </ol>
+        </article>
+        <div class="tutorial-controls">
+          <button id="tutorialPrevious" class="ghost" type="button" disabled>上一步</button>
+          <button id="tutorialNext" class="primary" type="button">下一步</button>
+        </div>
+      </div>
+      <details id="tutorialPractice" class="tutorial-practice">
+        <summary>单人练习（可选）</summary>
+        <p class="hint">选一碗熟悉提问和交答，练习不计入战绩。</p>
+        <div id="tutorialPuzzles" class="puzzles catalog-grid"></div>
+      </details>
     </section>
     <section id="hallHome" hidden>
     <div class="home-head">
-      <h2>海龟汤大厅</h2>
+      <h2 id="hallTitle" tabindex="-1">海龟汤大厅</h2>
       <div class="row">
         <button id="openTutorials" class="ghost">新手教程</button>
         <button id="refreshBtn" class="ghost" hidden>刷新</button>

@@ -45,13 +45,10 @@ def public_user(row) -> dict:
     }
 
 
-def register(username: str, password: str, ip: str) -> dict:
+def register(username: str, password: str) -> dict:
     """注册后是 pending，必须等管理员批准。"""
     username = (username or "").strip()
-    if len(password or "") < 8:
-        raise ValueError("密码至少 8 位")
     uid = store.create_user(username, password, role="player", status="pending")
-    store.audit(uid, "register_pending", username)
     return {"id": uid, "username": username, "status": "pending"}
 
 

@@ -525,6 +525,31 @@ select:focus{border-color:var(--amber)}
 .catalog-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));margin-top:14px}
 .catalog-heading{margin-top:24px}
 #tutorialHome .primary{width:auto;padding:9px 16px}
+.tutorial-head{gap:10px;flex-wrap:wrap}
+.tutorial-head .ghost,.tutorial-controls .ghost{min-height:40px;color:var(--text)}
+.tutorial-card{max-width:680px;margin:16px auto 0;padding:clamp(16px,4vw,30px);
+  border:1px solid var(--line);border-top:3px solid var(--amber);border-radius:var(--radius);background:var(--panel)}
+.tutorial-progress{color:var(--dim);font-size:13px}
+.tutorial-track{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin:9px 0 18px}
+.tutorial-track span{height:4px;border-radius:4px;background:var(--line)}
+.tutorial-track .on{background:var(--amber)}
+.tutorial-step h3{font-size:clamp(21px,4vw,27px);margin:0 0 10px}
+.tutorial-step p{margin:0 0 10px}
+.tutorial-step ul,.tutorial-step ol{margin:0;padding-left:22px}
+.tutorial-step li+li{margin-top:8px}
+.tutorial-step strong{color:#f3d09f}
+.tutorial-example{padding:10px 12px;margin:12px 0;border-left:2px solid var(--amber);background:var(--panel2)}
+.tutorial-example p:last-child{margin-bottom:0}
+.tutorial-tones{display:grid;gap:6px;margin:0 0 12px}
+.tutorial-tones div{display:grid;grid-template-columns:3.5em 1fr;gap:8px}
+.tutorial-tones dt{font-weight:600;color:#f3d09f}
+.tutorial-tones dd{margin:0}
+.tutorial-controls{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;
+  border-top:1px solid var(--line);margin-top:17px;padding-top:14px}
+.tutorial-practice{max-width:680px;margin:16px auto 0;padding:10px 14px;
+  border:1px solid var(--line);border-radius:var(--radius)}
+.tutorial-practice summary{cursor:pointer;color:var(--text)}
+.tutorial-practice .hint{margin-top:9px}
 .catalog-heading{gap:10px;flex-wrap:wrap}
 .catalog-filters{display:flex;flex-wrap:wrap;gap:8px}
 .catalog-filters select,#editorSeries{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px}
