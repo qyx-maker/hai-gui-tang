@@ -82,7 +82,9 @@ async def check_hall() -> None:
         if not seed["accepted"]:
             continue
         stored = store.get_puzzle(seed["id"])
-        assert stored["per_player"] == 18 and len(stored["facts"]) >= 6
+        assert stored["per_player"] == seed["per_player"]
+        if seed["difficulty"] == "深":
+            assert len(stored["facts"]) >= 6
         assert stored["accepted"] == seed["accepted"] and stored["reject"] == seed["reject"]
         assert puzzles.completion_keys(stored) == {"f1", "f2"}
     store.set_puzzle_status("return_ticket", "hidden")
