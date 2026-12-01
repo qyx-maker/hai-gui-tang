@@ -123,6 +123,66 @@ header{
 
 /* ---------- feed ---------- */
 .feed{display:flex;flex-direction:column;gap:12px;padding:14px 0 8px}
+.chat-board{position:relative}
+.prank-cover{position:absolute;inset:6px 0 0;z-index:2;overflow:hidden;display:grid;place-items:end center;
+  border:2px solid #795039;border-radius:var(--radius);text-align:center;
+  background:radial-gradient(ellipse at 28% 26%,#86502a 0 8%,transparent 9%),
+    radial-gradient(ellipse at 77% 58%,#694129 0 11%,transparent 12%),#35241b}
+.prank-splat{display:inline-block;margin:15px;font-size:clamp(44px,10vw,78px);line-height:1.15}
+.prank-setting{display:flex;align-items:center;gap:8px;padding:0 12px 10px;color:var(--dim);font-size:13px}
+.prank-setting input{width:auto;accent-color:var(--amber)}
+.prank-notice{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;
+  margin-bottom:8px;color:#e5b38d;font-size:13px}
+.prank-marker{font-size:23px;line-height:1}
+.prank-notice .ghost{padding:5px 9px}
+.prank-log{color:#e5b38d}
+.prank-stage{position:fixed;z-index:16;top:clamp(144px,32dvh,290px);left:50%;
+  width:min(480px,calc(100% - 28px));transform:translateX(-50%);pointer-events:none}
+.prank-scene{position:relative;height:155px;overflow:hidden;border:1px solid #795039;
+  border-radius:18px;background:rgba(25,18,14,.94);box-shadow:0 12px 36px #0008;
+  animation:prank-scene 1250ms ease-out both}
+.prank-actor{position:absolute;bottom:13px;width:32%;text-align:center;color:#f1ccae}
+.prank-actor b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+.prank-actor span{display:block;margin-bottom:5px;font-size:29px;line-height:1.2}
+.prank-thrower{left:1%}
+.prank-target{right:1%}
+.prank-gesture{animation:prank-throw 1250ms ease-out both}
+.prank-recoil{animation:prank-recoil 1250ms ease-out both}
+.prank-flight{position:absolute;z-index:1;top:51%;left:17%;font-size:34px;line-height:1;
+  animation:prank-flight 1250ms linear both}
+.prank-burst{position:absolute;z-index:2;left:82%;top:49%;text-align:center;white-space:nowrap;
+  color:#ffc87a;animation:prank-burst 1250ms ease-out both}
+.prank-burst span{display:block;font-size:43px;line-height:1}
+.prank-burst b{display:block;margin-top:2px;font-size:14px;text-shadow:0 1px 4px #20140c}
+.prank-burst::before{content:"";position:absolute;left:43%;top:20%;width:7px;height:7px;
+  border-radius:50%;background:#b37244;box-shadow:-28px -10px #e2a05c,22px -15px #b37244,31px 10px #e2a05c,-25px 14px #b37244}
+@keyframes prank-scene{from{opacity:0} 8%,88%{opacity:1} to{opacity:0}}
+@keyframes prank-throw{
+  0%,22%,100%{transform:none} 15%{transform:translateX(-17px) rotate(-29deg)}
+  26%{transform:translate(20px,-12px) rotate(26deg)} 43%{transform:none}
+}
+@keyframes prank-flight{
+  0%,21%{opacity:0;left:17%;top:51%;transform:translate(-50%,-50%) rotate(-25deg) scale(.55)}
+  23%{opacity:1}
+  39%{opacity:1;left:38%;top:17%;transform:translate(-50%,-50%) rotate(20deg)}
+  50%{opacity:1;left:61%;top:15%;transform:translate(-50%,-50%) rotate(78deg)}
+  62%{opacity:1;left:82%;top:49%;transform:translate(-50%,-50%) rotate(145deg) scale(.8)}
+  63%,100%{opacity:0;left:82%;top:49%}
+}
+@keyframes prank-recoil{
+  0%,61%,87%,100%{transform:none} 67%{transform:translate(10px,-10px) rotate(18deg)}
+  77%{transform:translate(-4px,3px) rotate(-8deg)}
+}
+@keyframes prank-burst{
+  0%,61%{opacity:0;transform:translate(-50%,-50%) scale(.45)}
+  68%{opacity:1;transform:translate(-50%,-50%) scale(1.25)}
+  90%,100%{opacity:1;transform:translate(-50%,-50%) scale(1)}
+}
+@media(prefers-reduced-motion:reduce){
+  .prank-scene,.prank-gesture,.prank-recoil,.prank-burst{animation:none}
+  .prank-flight{display:none}
+  .prank-burst{top:22%;transform:translate(-50%,-50%) scale(.8)}
+}
 .item{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px;
   animation:rise .22s ease-out}
 @keyframes rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
@@ -313,15 +373,15 @@ footer{border-top:1px solid var(--line);background:rgba(13,15,19,.85);backdrop-f
 .modal .msg{margin:0;min-height:0}
 
 /* ==================== 玩家反馈 ==================== */
-#feedbackDialog{width:min(440px,calc(100% - 28px));max-height:calc(100dvh - 28px);
+#feedbackDialog,#prankDialog{width:min(440px,calc(100% - 28px));max-height:calc(100dvh - 28px);
   margin:auto;padding:22px;color:var(--text);background:var(--panel);
   border:1px solid var(--line);border-radius:16px}
-#feedbackDialog::backdrop{background:rgba(0,0,0,.62)}
-#feedbackForm{display:grid;gap:8px}
-#feedbackForm label{font-size:13px;margin-top:5px}
+#feedbackDialog::backdrop,#prankDialog::backdrop{background:rgba(0,0,0,.62)}
+#feedbackForm,#prankForm{display:grid;gap:8px}
+#feedbackForm label,#prankForm label{font-size:13px;margin-top:5px}
 #feedbackForm textarea{max-height:none;resize:vertical}
-#feedbackForm .row{margin-top:8px}
-#feedbackForm .primary{width:auto}
+#feedbackForm .row,#prankForm .row{margin-top:8px}
+#feedbackForm .primary,#prankForm .primary{width:auto}
 #feedbackForm .msg{margin:0}
 #adminFeedbackMsg{margin:0 0 8px}
 #adminFeedbackMsg:empty{display:none}

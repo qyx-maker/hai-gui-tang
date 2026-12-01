@@ -66,6 +66,10 @@
 
   function show(view) {
     S.view = view;
+    if (view !== "game") {
+      $("#prankDialog").close();
+      clearPrankActions();
+    }
     $("#auth").hidden = view !== "auth";
     $("#home").hidden = view !== "home";
     $("#app").hidden = view !== "game";
@@ -402,6 +406,12 @@
         S.privateRound = msg.private || {};
         render(msg.state);
         break;
+      case "prank_action":
+        if (S.view === "game" && S.state?.round_id === msg.round_id) {
+          prankActions.push(msg);
+          if (prankTimer === null) playPrankAction();
+        }
+        break;
       case "error":
         if (!$("#pwdModal").hidden) {
           $("#pwdGo").disabled = false;
@@ -443,8 +453,9 @@
   function render(s) {
     S.state = s;
     const stick = nearBottom($("#center"));
-    const key = `${s.room}|${s.phase}|${s.card ? s.card.id : ""}`;
+    const key = `${s.room}|${s.phase}|${s.round_id || ""}`;
     if (key !== S.lastKey) {
+      clearPrankActions();
       $("#roomRoster").open = s.phase === "lobby";
       clearTimeout(S.giveUpTimer);
       S.giveUpTimer = null;
@@ -479,6 +490,7 @@
 
     renderSide(s);
     renderComposer(s);
+    renderPranks(s);
     if (stick) scrollDown();
   }
 
@@ -486,6 +498,8 @@
     const roster = $("#roomRoster");
     roster.hidden = !!S.room?.practice;
     if (roster.hidden) return;
+    $("#prankSetting").hidden = S.me?.id !== s.host;
+    $("#prankEnabled").checked = !!s.pranks_enabled;
     const online = s.players.filter((p) => p.online);
     const label = `${online.length} 人在线`;
     const count = $("#roomOnlineCount");
@@ -655,6 +669,10 @@
       return el("div", "system coach", `主持人 → ${item.to || ""}：${item.text}`);
     }
 
+    if (item.kind === "prank") {
+      return el("div", "system prank-log", `💩 ${item.text}`);
+    }
+
     if (item.kind === "system" || item.kind === "hint") {
       return el("div", "system", item.text);
     }
@@ -732,7 +750,7 @@
       }
       if (!ownSeat()?.solved && !ownSeat()?.gave_up && !amWatching()) {
         const hint = el("button", "", "买一条方向（-2 问）");
-        hint.disabled = s.budget - s.asks_used - s.asks_pending < 2;
+        hint.disabled = S.privateRound.asks_available < 2;
         hint.onclick = () => send({ type: "hint" });
         act.appendChild(hint);
       }
@@ -852,7 +870,7 @@
     $("#answerTeammates").hidden = true;
     if (!playing) return;
 
-    const available = s.budget - s.asks_used - s.asks_pending;
+    const available = S.privateRound.asks_available;
     const line = $("#composeLine");
     $("#askInput").maxLength = S.composeMode === "guess" ? 1000 : S.composeMode === "talk" ? 200 : 400;
     line.innerHTML = "";
@@ -879,7 +897,7 @@
     if (guessing) {
       line.textContent = "答案只交给主持人；共同作答时，受邀队友可以先确认。";
     } else if (available > 0) {
-      line.textContent = `可直接提问，全场还可提交 ${available} 问。`;
+      line.textContent = `可直接提问，${s.pranks_enabled ? "你" : "全场"}还可提交 ${available} 问。`;
     } else {
       line.textContent = s.asks_pending ? "剩余问数正在判定。你也可以先讨论或交答案。" : "提问次数已用完，可以讨论或交答案。";
     }
@@ -912,6 +930,69 @@
         panel.append(label);
       }
     }
+  }
+
+  const prankActions = [];
+  let prankTimer = null;
+
+  function clearPrankActions() {
+    clearTimeout(prankTimer);
+    prankTimer = null;
+    prankActions.length = 0;
+    $("#prankStage").replaceChildren();
+  }
+
+  function playPrankAction() {
+    const action = prankActions.shift();
+    if (!action) return;
+    const scene = el("div", "prank-scene");
+    const thrower = el("div", "prank-actor prank-thrower");
+    thrower.append(el("span", "prank-gesture", "✊"), el("b", "", action.thrower));
+    const target = el("div", "prank-actor prank-target");
+    target.append(el("span", "prank-recoil", "😳"), el("b", "", action.target));
+    const burst = el("div", "prank-burst");
+    burst.append(el("span", "", "💥"), el("b", "", "命中"));
+    scene.append(thrower, target, el("span", "prank-flight", "💩"), burst);
+    const stage = $("#prankStage");
+    stage.replaceChildren(scene);
+    prankTimer = setTimeout(() => {
+      stage.replaceChildren();
+      prankTimer = null;
+      playPrankAction();
+    }, 1250);
+  }
+
+  function renderPranks(s) {
+    const info = S.privateRound.pranks;
+    const targets = info ? eligibleTeammates(s) : [];
+    const active = info && ownSeat()?.online && !amWatching();
+    const available = S.privateRound.asks_available;
+    const dirty = !!info?.splats;
+    const dialog = $("#prankDialog");
+    $("#prankOpen").hidden = !active;
+    $("#prankOpen").disabled = !info?.throw_cost || available < info.throw_cost || !targets.length;
+    $("#prankOpen").title = !info?.throw_cost ? "每局最多丢 3 次" : `这次消耗 ${info.throw_cost} 问`;
+    $("#prankCover").hidden = !dirty;
+    $("#feed").inert = dirty;
+    $("#prankNotice").hidden = !dirty;
+    $("#prankStatus").textContent = dirty ? `你的聊天框糊了 ${info.splats} 次` : "";
+    $("#prankWash").hidden = !active;
+    $("#prankWash").disabled = !active || available < info.wash_cost;
+    if (!dialog.open) return;
+    if (!active || !info.throw_cost) {
+      dialog.close();
+      return;
+    }
+    const select = $("#prankTarget");
+    const previous = select.value;
+    select.replaceChildren(...targets.map((p) => {
+      const option = el("option", "", p.name);
+      option.value = p.id;
+      return option;
+    }));
+    if (targets.some((p) => p.id === previous)) select.value = previous;
+    $("#prankCost").textContent = `本次消耗 ${info.throw_cost} 次个人问数，你还可用 ${available} 问。`;
+    $("#prankThrow").disabled = !targets.length || available < info.throw_cost;
   }
 
   /* ---------------- 管理面板 ---------------- */
@@ -1257,6 +1338,21 @@
     if ($("#feedbackSubmit").disabled) event.preventDefault();
   });
   $("#adminFeedbackMore").onclick = () => loadFeedback(nextFeedbackPage);
+  $("#prankEnabled").onchange = (event) => {
+    send({type: "prank_toggle", enabled: event.target.checked});
+  };
+  $("#prankOpen").onclick = () => {
+    $("#prankDialog").showModal();
+    renderPranks(S.state);
+  };
+  $("#prankCancel").onclick = () => $("#prankDialog").close();
+  $("#prankForm").onsubmit = (event) => {
+    event.preventDefault();
+    if ($("#prankThrow").disabled || !$("#prankTarget").value) return;
+    send({type: "prank_throw", target: $("#prankTarget").value, cost: S.privateRound.pranks.throw_cost});
+    $("#prankDialog").close();
+  };
+  $("#prankWash").onclick = () => send({type: "prank_wash"});
 
   $("#pwdBtn").onclick = () => {
     $("#oldPwd").value = "";
@@ -2002,6 +2098,7 @@
       ["历史最佳", p.best],
       ["历史场均", p.avg],
       ["历史累计", p.total],
+      ["被丢大便", p.prank_hits],
     ].forEach(([k, v]) => {
       const d = el("div", "stat");
       d.appendChild(el("b", "", String(v)));

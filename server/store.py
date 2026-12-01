@@ -74,6 +74,7 @@ users = Table(
     Column("best_round", Integer, default=0),
     Column("rank_rounds", Integer, default=0),
     Column("rank_total", Integer, default=0),
+    Column("prank_hits", Integer, nullable=False, server_default="0"),
     Column("highlights", JSON),  # 每局最佳提问，最新在前，最多 12 条
     Column("bio", Text),         # 模型生成的玩家画像
     Column("bio_at", Float),
@@ -89,6 +90,7 @@ rooms = Table(
     Column("pass_hash", String(128)),
     Column("pass_salt", String(64)),
     Column("status", String(16), nullable=False, default="pending"),
+    Column("pranks_enabled", Integer, nullable=False, server_default="0"),
     Column("created_at", Float, nullable=False),
 )
 
@@ -247,12 +249,14 @@ def _migrate(eng) -> None:
             ("best_round", "INTEGER DEFAULT 0"),
             ("rank_rounds", "INTEGER DEFAULT 0"),
             ("rank_total", "INTEGER DEFAULT 0"),
+            ("prank_hits", "INTEGER NOT NULL DEFAULT 0"),
             ("highlights", "JSON"),
             ("bio", "TEXT"),
             ("bio_at", "FLOAT"),
             ("bio_rounds", "INTEGER DEFAULT 0"),
         ],
     )
+    _add("rooms", [("pranks_enabled", "INTEGER NOT NULL DEFAULT 0")])
 
 
 def _row(r) -> dict | None:
@@ -399,11 +403,19 @@ def player_profile(user_id: int) -> dict:
         "highlights": (row.get("highlights") or [])[:6],
         "rank_rounds": rank_rounds,
         "rank_avg": round(rank_avg, 2),
+        "prank_hits": int(row["prank_hits"]),
         "rank": rank_of(rank_avg, rank_rounds),
         "bio": row.get("bio") or "",
         "bio_at": row.get("bio_at") or 0,
         "bio_rounds": int(row.get("bio_rounds") or 0),
     }
+
+
+def record_prank_hit(user_id: int) -> None:
+    with engine().begin() as c:
+        if not c.execute(update(users).where(users.c.id == user_id, users.c.status == "active")
+                         .values(prank_hits=users.c.prank_hits + 1)).rowcount:
+            raise ValueError("对方已不在可参与状态")
 
 
 def set_bio(user_id: int, text: str, rounds: int) -> None:
@@ -527,6 +539,7 @@ _ROOM_SELECT = select(
     rooms.c.pass_hash,
     rooms.c.pass_salt,
     rooms.c.status,
+    rooms.c.pranks_enabled,
     rooms.c.created_at,
     users.c.username.label("host_name"),
 ).select_from(rooms.join(users, rooms.c.host_id == users.c.id))
@@ -571,6 +584,13 @@ def update_room(code: str, actor_id: int, *, name: str, password: str | None = N
         if not c.execute(update(rooms).where(rooms.c.code == code, rooms.c.status != "closed").values(**values)).rowcount:
             raise ValueError("房间已关闭")
         c.execute(insert(audit_log).values(at=time.time(), actor_id=actor_id, action="room_update", detail=code))
+
+
+def set_room_pranks(code: str, enabled: bool) -> None:
+    with engine().begin() as c:
+        if not c.execute(update(rooms).where(rooms.c.code == code, rooms.c.status == "active")
+                         .values(pranks_enabled=int(enabled))).rowcount:
+            raise ValueError("房间未开放")
 
 
 def check_room_password(row: dict, password: str) -> bool:

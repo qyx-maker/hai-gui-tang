@@ -22,6 +22,8 @@ EFFICIENCY_MAX = 3
 GROUP_ANSWER_TTL = 120
 MAX_PLAYERS = 10
 VOTE_SECONDS = 30
+MAX_PRANK_THROWS = 3
+PRANK_WASH_COST = 3
 
 
 @dataclass
@@ -55,6 +57,10 @@ class Player:
     completion_bonus: int = 0
     guess_feedback: str = ""
     ask_error: str = ""
+    hint_asks: int = 0
+    prank_asks: int = 0
+    prank_throws: int = 0
+    prank_splats: int = 0
 
     @property
     def finished(self) -> bool:
@@ -127,6 +133,8 @@ class Room:
         self.phase = "lobby"          # lobby | playing | revealed
         self.asks_used = 0
         self.budget = 0
+        self.pranks_enabled = False
+        self.prank_asks = 0
         self.pending_questions: set[Question] = set()
         self.confirmed: set[str] = set()
         self.history: list[dict] = []
@@ -288,6 +296,7 @@ class Room:
         self.round_id = uuid4().hex
         self.phase = "playing"
         self.asks_used = 0
+        self.prank_asks = 0
         self.pending_questions.clear()
         self.confirmed.clear()
         self.history.clear()
@@ -319,6 +328,7 @@ class Room:
             p.guess_feedback = ""
             p.ask_error = ""
             p.last_ask_at = p.last_guess_at = 0.0
+            p.hint_asks = p.prank_asks = p.prank_throws = p.prank_splats = 0
         self.budget = puzzle["per_player"] * max(1, len(self.players))
         self.started_at = time.time()
         self.notice = ""
@@ -332,6 +342,62 @@ class Room:
     @property
     def asks_available(self) -> int:
         return self.budget - self.asks_used - len(self.pending_questions)
+
+    def _pending_for(self, player: Player) -> int:
+        return sum(q.player is player for q in self.pending_questions)
+
+    def asks_available_for(self, player: Player) -> int:
+        if not self.pranks_enabled or not self.puzzle:
+            return self.asks_available
+        personal = self.puzzle["per_player"] - player.asks - self._pending_for(player) - player.hint_asks - player.prank_asks
+        return max(0, min(self.asks_available, personal))
+
+    def set_pranks_enabled(self, enabled: bool) -> None:
+        self.pranks_enabled = enabled
+        if not enabled:
+            for player in (*self.players.values(), *self.departed.values()):
+                player.prank_splats = 0
+
+    def _prank_player(self, pid: str) -> Player:
+        player = self.active_player(pid)
+        if not self.pranks_enabled:
+            raise ValueError("房主尚未开启丢大便")
+        return player
+
+    def _spend_prank_asks(self, player: Player, cost: int) -> None:
+        player.prank_asks += cost
+        self.prank_asks += cost
+        self.asks_used += cost
+
+    def throw_prank(self, pid: str, target_id: str, expected_cost: int | None = None) -> dict:
+        player = self._prank_player(pid)
+        if target_id == pid:
+            raise ValueError("请选择其他玩家")
+        target = self.active_player(target_id)
+        cost = player.prank_throws + 1
+        if cost > MAX_PRANK_THROWS:
+            raise ValueError("每局最多丢 3 次")
+        if expected_cost is not None and cost != expected_cost:
+            raise ValueError("投掷费用已变化，请重新确认")
+        if self.asks_available_for(player) < cost:
+            raise ValueError(f"这次投掷需要 {cost} 次个人问数")
+        store.record_prank_hit(target.user_id)
+        self._spend_prank_asks(player, cost)
+        player.prank_throws += 1
+        target.prank_splats += 1
+        return self._push(
+            "prank", f"{player.name} 丢中了 {target.name}！",
+            name=player.name, target_name=target.name,
+        )
+
+    def wash_prank(self, pid: str) -> None:
+        player = self._prank_player(pid)
+        if not player.prank_splats:
+            raise ValueError("聊天框现在是干净的")
+        if self.asks_available_for(player) < PRANK_WASH_COST:
+            raise ValueError(f"清水清洗需要 {PRANK_WASH_COST} 次个人问数")
+        self._spend_prank_asks(player, PRANK_WASH_COST)
+        player.prank_splats = 0
 
     def _cancel_questions(self, player: Player) -> None:
         self.pending_questions.difference_update([q for q in self.pending_questions if q.player is player])
@@ -362,7 +428,7 @@ class Room:
 
     def _finish_players(self, players: list[Player]) -> None:
         store.record_puzzle_reveals(self.puzzle["id"], [p.user_id for p in players], self.round_id)
-        left = max(0, self.budget - self.asks_used)
+        left = max(0, self.budget - self.asks_used + self.prank_asks)
         efficiency = round(left / max(1, self.budget) * EFFICIENCY_MAX)
         for player in players:
             self._cancel_questions(player)
@@ -393,6 +459,8 @@ class Room:
             if self.pending_questions:
                 raise ValueError("剩余问数正在判定中，可以先讨论或交答案")
             raise ValueError("问数已经用完了，可以直接交答案")
+        if self.asks_available_for(player) <= 0:
+            raise ValueError("你的可用问数已用完或正在判定，可以先讨论或交答案")
         now = time.monotonic()
         if now - player.last_ask_at < RATE_LIMIT_ASK:
             raise ValueError("慢一点，两次提问至少间隔一秒")
@@ -681,14 +749,16 @@ class Room:
         """花 2 问买一条方向（不给答案，只给层面）。"""
         p = self.active_player(pid)
         cost = 2
-        if self.asks_available < cost:
-            raise ValueError(f"预算不够了（提示要 {cost} 问，可用 {self.asks_available} 问）")
+        available = self.asks_available_for(p)
+        if available < cost:
+            raise ValueError(f"预算不够了（提示要 {cost} 问，可用 {available} 问）")
         openers = self.puzzle.get("openers") or []
         if len(self.hint_used) >= len(openers):
             raise ValueError("方向已经全部给过了")
         idx = len(self.hint_used)
         self.hint_used.append(idx)
         self.asks_used += cost
+        p.hint_asks += cost
         self._push("hint", f"{p.name} 买了方向 {idx + 1}／{len(openers)}：{openers[idx]}", pid=pid, name=p.name)
         return self.snapshot()
 
@@ -796,6 +866,7 @@ class Room:
         self.confirmed.clear()
         self.hint_used = []
         self.asks_used = 0
+        self.prank_asks = 0
         self.budget = 0
         self.pending_questions.clear()
         self.notice = ""
@@ -851,7 +922,13 @@ class Room:
             reveal = {"truth": self.puzzle["truth"], "core": self.puzzle["core"]}
         return {"guess_feedback": player.guess_feedback, "group_answer": group,
                 "reveal": reveal, "replay": player.replay,
-                "pending_asks": sum(q.player is player for q in self.pending_questions),
+                "pending_asks": self._pending_for(player),
+                "asks_available": self.asks_available_for(player),
+                "pranks": {
+                    "splats": player.prank_splats,
+                    "throw_cost": player.prank_throws + 1 if player.prank_throws < MAX_PRANK_THROWS else None,
+                    "wash_cost": PRANK_WASH_COST,
+                } if self.pranks_enabled and self.phase == "playing" and not player.finished else None,
                 "ask_error": player.ask_error if self.phase == "playing" else "",
                 "can_give_up": self.phase == "playing" and player.has_progress and not player.finished,
                 "voted_for": self.vote.ballots.get(pid) if self.vote else None}
@@ -871,6 +948,7 @@ class Room:
             }
         return {
             "room": self.id,
+            "round_id": self.round_id,
             "phase": self.phase,
             "host": self.host_id,
             "card": card,
@@ -879,6 +957,7 @@ class Room:
             "asks_used": self.asks_used,
             "asks_pending": len(self.pending_questions),
             "budget": self.budget,
+            "pranks_enabled": self.pranks_enabled,
             "board": board,
             "history": self.history[-40:],
             "notice": self.notice,

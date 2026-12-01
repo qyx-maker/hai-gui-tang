@@ -402,6 +402,51 @@ async def check_parallel_questions() -> None:
     print("✓ 并行问答、独立计分、预算预留与换汤后丢弃旧回答")
 
 
+async def check_pranks() -> None:
+    room = Room("pranks")
+    a, b, c = [
+        room.join(store.create_user(name, "test-pass-123", status="active"), name)
+        for name in ("捣蛋甲", "捣蛋乙", "捣蛋丙")
+    ]
+    room.start(a.id, "two_of_everything")
+    assert not room.pranks_enabled and room.private_state(b.id)["pranks"] is None
+    room.set_pranks_enabled(True)
+    for hits, spent in enumerate((1, 3, 6), 1):
+        room.throw_prank(a.id, b.id)
+        assert room.asks_used == spent and room.asks_available_for(a) == 8 - spent
+        assert room.asks_available_for(b) == 8
+        assert room.private_state(b.id)["pranks"]["splats"] == hits
+        assert room.private_state(c.id)["pranks"]["splats"] == 0
+    assert room.private_state(a.id)["pranks"]["throw_cost"] is None
+    with patch.object(store, "record_prank_hit", wraps=store.record_prank_hit) as record:
+        try:
+            room.throw_prank(a.id, b.id)
+        except ValueError as exc:
+            assert "最多" in str(exc)
+        else:
+            raise AssertionError("应禁止第四次投掷")
+        assert not record.called
+    room.wash_prank(b.id)
+    assert room.asks_used == 9 and room.asks_available_for(b) == 5
+    assert room.private_state(b.id)["pranks"]["splats"] == 0
+    assert store.player_profile(b.user_id)["prank_hits"] == 3
+    assert all(p.score == p.asks == 0 for p in (a, b, c))
+    with patch.object(host, "judge_guess", AsyncMock(return_value={"matched": ["f4", "f5"]})):
+        await room.guess(b.id, "命中两个通关点")
+    assert b.solved and b.score == 8, "玩笑费用不能降低效率分"
+    room.throw_prank(c.id, a.id)
+    assert room.private_state(a.id)["pranks"]["splats"] == 1
+    room.set_pranks_enabled(False)
+    assert room.private_state(a.id)["pranks"] is None
+    room.set_pranks_enabled(True)
+    assert room.private_state(a.id)["pranks"]["splats"] == 0
+    room.end_round(a.id)
+    room.start(a.id, "two_of_everything")
+    assert room.private_state(a.id)["pranks"]["throw_cost"] == 1
+    assert store.player_profile(b.user_id)["prank_hits"] == 3
+    print("✓ 投掷费用、清洗、个人限额、独立计分和累计次数")
+
+
 async def check_llm() -> None:
     from server import config
 
@@ -567,6 +612,7 @@ async def main() -> None:
     await check_leaving()
     await check_failure_paths()
     await check_parallel_questions()
+    await check_pranks()
     await check_private_completion()
     await check_give_up()
     check_import_analysis()

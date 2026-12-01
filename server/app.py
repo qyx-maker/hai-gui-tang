@@ -913,7 +913,7 @@ async def admin_kick(uid: int, req: Request):
 
 async def broadcast(
     room: Room, *, puzzles_changed: bool = False, only: str | None = None,
-    practice_origin: WebSocket | None = None,
+    practice_origin: WebSocket | None = None, prank_action: dict | None = None,
 ) -> None:
     # 并行回答可能同时完成，同一房间的状态按发送顺序取快照。
     async with room.broadcast_lock:
@@ -930,6 +930,8 @@ async def broadcast(
                 continue
             try:
                 await ws.send_json({"type": "state", "state": state, "private": private, "puzzles_changed": puzzles_changed})
+                if prank_action is not None and prank_action["round_id"] == state["round_id"]:
+                    await ws.send_json(prank_action)
             except Exception:  # noqa: BLE001
                 if connections.get(pid) is ws:
                     connections.pop(pid, None)
@@ -1050,6 +1052,7 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     continue
 
                 room = registry.get_or_create(code)
+                room.set_pranks_enabled(bool(row["pranks_enabled"]))
                 try:
                     room.join(uid, user["username"], as_host=(row["host_id"] == uid))
                 except ValueError as e:
@@ -1118,6 +1121,29 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     await broadcast(room)
                 elif kind == "hint":
                     room.hint(pid)
+                    await broadcast(room)
+                elif kind == "prank_toggle":
+                    if room.practice or not room.is_host(pid):
+                        raise ValueError("只有房主可以切换丢大便")
+                    enabled = msg.get("enabled")
+                    if not isinstance(enabled, bool):
+                        raise ValueError("请选择开启或关闭")
+                    if enabled != room.pranks_enabled:
+                        store.set_room_pranks(room.id, enabled)
+                        room.set_pranks_enabled(enabled)
+                    await broadcast(room)
+                elif kind == "prank_throw":
+                    target_id = str(msg.get("target") or "")
+                    cost = msg.get("cost")
+                    if type(cost) is not int:
+                        raise ValueError("请确认本次投掷费用")
+                    action = room.throw_prank(pid, target_id, expected_cost=cost)
+                    await broadcast(room, prank_action={
+                        "type": "prank_action", "round_id": room.round_id,
+                        "thrower": action["name"], "target": action["target_name"],
+                    })
+                elif kind == "prank_wash":
+                    room.wash_prank(pid)
                     await broadcast(room)
                 elif kind in ("give_up", "reveal"):
                     room.give_up(pid)

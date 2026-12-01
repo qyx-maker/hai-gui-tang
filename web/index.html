@@ -258,6 +258,7 @@
   <details id="roomRoster" class="room-roster" hidden>
     <summary>房间成员 <span id="roomOnlineCount" class="room-roster-count" role="status"></span></summary>
     <ul id="roomMembers" aria-label="房间成员"></ul>
+    <label id="prankSetting" class="prank-setting" hidden><input id="prankEnabled" type="checkbox"> 开启丢大便</label>
   </details>
 
   <main>
@@ -279,7 +280,10 @@
 
       <div id="play" hidden>
         <div id="surface" class="surface"></div>
-        <div id="feed" class="feed"></div>
+        <div class="chat-board">
+          <div id="feed" class="feed"></div>
+          <div id="prankCover" class="prank-cover" aria-hidden="true" hidden><span class="prank-splat">💩</span></div>
+        </div>
         <div id="revealBox" class="reveal" hidden></div>
       </div>
     </section>
@@ -305,9 +309,16 @@
     </aside>
   </main>
 
+  <div id="prankStage" class="prank-stage" aria-hidden="true"></div>
+
   <footer id="composer" hidden>
     <div id="composeLine" class="compose-line"></div>
     <p id="askStatus" class="guess-feedback" role="status" hidden></p>
+    <div id="prankNotice" class="prank-notice" hidden>
+      <span class="prank-marker" aria-hidden="true">💩</span>
+      <span id="prankStatus" role="status"></span>
+      <button id="prankWash" class="ghost" type="button">清水清洗（3 问）</button>
+    </div>
     <section id="groupAnswer" class="answer-slip" aria-label="共同答案" hidden></section>
     <p id="guessFeedback" class="guess-feedback" role="status" hidden></p>
     <div id="answerTeammates" class="answer-teammates" hidden></div>
@@ -317,6 +328,7 @@
     </div>
     <div class="subrow" id="composeActions">
       <button id="talkBtn" class="ghost">讨论</button>
+      <button id="prankOpen" class="ghost" type="button" hidden>丢大便</button>
       <button id="guessBtn" class="ghost">交答案</button>
       <button id="groupToggle" class="ghost" aria-pressed="false" hidden>邀请队友</button>
       <button id="giveUpBtn" class="ghost" title="完成一次有效推理后可用">放弃并看汤底</button>
@@ -370,6 +382,19 @@
     </section>
   </main>
 </div>
+
+<dialog id="prankDialog" aria-labelledby="prankTitle">
+  <form id="prankForm">
+    <h3 id="prankTitle">丢大便</h3>
+    <label for="prankTarget">选一位同房玩家</label>
+    <select id="prankTarget" required></select>
+    <p id="prankCost" class="hint"></p>
+    <div class="row">
+      <button id="prankThrow" class="primary" type="submit">丢出去</button>
+      <button id="prankCancel" class="ghost" type="button">取消</button>
+    </div>
+  </form>
+</dialog>
 
 <dialog id="feedbackDialog" aria-labelledby="feedbackTitle">
   <form id="feedbackForm">

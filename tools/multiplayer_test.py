@@ -258,6 +258,41 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         final_scores = {p["id"]: p["score"] for p in msg["state"]["players"]}
         assert final_scores == {id_a: 2, id_b: 2, id_owner: 0}
         print("✓ 不同玩家和同一连接均可并行提问，按答案返回顺序显示并独立记分")
+
+        await wa.send(json.dumps({"type": "prank_toggle", "enabled": True}))
+        assert "只有房主" in (await recv_until(wa, "error"))["message"]
+        await wo.send(json.dumps({"type": "prank_toggle", "enabled": True}))
+        async with asyncio.timeout(8):
+            while not (await recv_until(wa, "state"))["state"]["pranks_enabled"]:
+                pass
+        await wa.send(json.dumps({"type": "prank_throw", "target": id_b, "cost": 1}))
+        async with asyncio.timeout(8):
+            while not ((hit := await recv_until(wb, "state"))["private"]["pranks"] or {}).get("splats"):
+                pass
+        action = await recv_until(wb, "prank_action")
+        assert action == {"type": "prank_action", "round_id": hit["state"]["round_id"], "thrower": "p_a", "target": "p_b"}
+        assert hit["state"]["asks_used"] == 4
+        assert "splats" not in str(hit["state"])
+        for other in (wa, wo):
+            async with asyncio.timeout(8):
+                while (packet := await recv_until(other, "state"))["state"]["asks_used"] < 4:
+                    pass
+            assert not packet["private"]["pranks"]["splats"]
+            assert packet["state"]["history"][-1]["kind"] == "prank"
+            assert (await recv_until(other, "prank_action")) == action
+        await wb.send(json.dumps({"type": "prank_wash"}))
+        async with asyncio.timeout(8):
+            while (washed := await recv_until(wb, "state"))["state"]["asks_used"] < 7:
+                pass
+        assert washed["private"]["pranks"]["splats"] == 0
+        assert {p["id"]: p["score"] for p in washed["state"]["players"]} == final_scores
+        assert req("/api/me/profile", token=tb)[1]["profile"]["prank_hits"] == 1
+        await wo.send(json.dumps({"type": "prank_toggle", "enabled": False}))
+        async with asyncio.timeout(8):
+            while (await recv_until(wo, "state"))["state"]["pranks_enabled"]:
+                pass
+        print("✓ 房主开关、全房投掷动画、目标独有遮挡、清洗和主页累计")
+
         assert msg["private"]["reveal"] is None
         await asker.send(json.dumps({"type": "give_up"}))
         async with asyncio.timeout(8):
