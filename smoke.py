@@ -9,6 +9,7 @@ import asyncio
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -413,9 +414,17 @@ async def check_pranks() -> None:
     assert not room.pranks_enabled and room.private_state(b.id)["pranks"] is None
     room.set_pranks_enabled(True)
     for hits, spent in enumerate((1, 3, 6), 1):
-        room.throw_prank(a.id, b.id)
+        flight = room.throw_prank(a.id, b.id, power=100 if hits % 2 else 0)
         assert room.asks_used == spent and room.asks_available_for(a) == 8 - spent
         assert room.asks_available_for(b) == 8
+        assert flight.duration == (1.5 if hits % 2 else 2.4)
+        assert room.land_prank(flight) is None
+        assert room.private_state(b.id)["pranks"]["splats"] == hits - 1
+        if hits == 1:
+            assert not room.reflect_prank(b.id, flight.id)
+        with patch("server.game.time.monotonic", return_value=flight.deadline):
+            assert room.land_prank(flight)["action"] == "hit"
+            assert room.land_prank(flight) is None
         assert room.private_state(b.id)["pranks"]["splats"] == hits
         assert room.private_state(c.id)["pranks"]["splats"] == 0
     assert room.private_state(a.id)["pranks"]["throw_cost"] is None
@@ -435,17 +444,38 @@ async def check_pranks() -> None:
     with patch.object(host, "judge_guess", AsyncMock(return_value={"matched": ["f4", "f5"]})):
         await room.guess(b.id, "命中两个通关点")
     assert b.solved and b.score == 10, f"玩笑费用不能降低效率分（实际 {b.score}）"
-    room.throw_prank(c.id, a.id)
-    assert room.private_state(a.id)["pranks"]["splats"] == 1
+    flight = room.throw_prank(c.id, a.id, power=100)
+    assert room.private_state(a.id)["pranks"]["splats"] == 0
+    with patch("server.game.time.monotonic", return_value=flight.deadline - 0.25):
+        assert room.reflect_prank(a.id, flight.id)
+    with patch("server.game.time.monotonic", return_value=flight.deadline):
+        hit = room.land_prank(flight)
+    assert hit["action"] == "reflect" and hit["target_id"] == c.id
+    assert room.private_state(c.id)["pranks"]["splats"] == 1
+    assert store.player_profile(a.user_id)["prank_hits"] == 0
+    assert store.player_profile(c.user_id)["prank_hits"] == 1
+    room.slap_table(a.id)
+    with patch("server.game.time.monotonic", return_value=time.monotonic() + 1):
+        try:
+            room.slap_table(a.id)
+        except ValueError as exc:
+            assert "还在晃" in str(exc)
+        else:
+            raise AssertionError("拍桌应限制连点")
+    assert room.asks_used == 10
+    pending = room.throw_prank(c.id, a.id)
     room.set_pranks_enabled(False)
     assert room.private_state(a.id)["pranks"] is None
     room.set_pranks_enabled(True)
     assert room.private_state(a.id)["pranks"]["splats"] == 0
+    with patch("server.game.time.monotonic", return_value=pending.deadline):
+        assert room.land_prank(pending) is None
     room.end_round(a.id)
     room.start(a.id, "two_of_everything")
     assert room.private_state(a.id)["pranks"]["throw_cost"] == 1
+    assert not room.private_state(a.id)["pranks"]["shell_used"]
     assert store.player_profile(b.user_id)["prank_hits"] == 3
-    print("✓ 投掷费用、清洗、个人限额、独立计分和累计次数")
+    print("✓ 蓄力飞行、缩壳判定、拍桌冷却、投掷和清洗费用、独立计分与累计次数")
 
 
 async def check_llm() -> None:

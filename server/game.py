@@ -28,6 +28,8 @@ MAX_PLAYERS = 10
 VOTE_SECONDS = 30
 MAX_PRANK_THROWS = 3
 PRANK_WASH_COST = 3
+PRANK_REFLECT_WINDOW = 0.5
+TABLE_SLAP_COOLDOWN = 8.0
 
 
 @dataclass
@@ -65,6 +67,8 @@ class Player:
     prank_asks: int = 0
     prank_throws: int = 0
     prank_splats: int = 0
+    shell_used: bool = False
+    last_table_slap: float | None = None
     wasted: int = 0          # 没有钉住新事实、也没拿到问法分的提问次数
 
     @property
@@ -95,6 +99,26 @@ class Player:
 class Question:
     player: Player
     text: str
+
+
+@dataclass(eq=False)
+class PrankFlight:
+    id: str
+    thrower: Player
+    target: Player
+    power: int
+    duration: float
+    deadline: float
+    reflected: bool = False
+
+    def public(self) -> dict:
+        return {
+            "id": self.id, "thrower": self.thrower.name, "target": self.target.name,
+            "target_id": self.target.id, "power": self.power,
+            "duration_ms": round(self.duration * 1000),
+            "remaining_ms": max(0, round((self.deadline - time.monotonic()) * 1000)),
+            "window_ms": round(PRANK_REFLECT_WINDOW * 1000),
+        }
 
 
 @dataclass
@@ -152,6 +176,7 @@ class Room:
         self.cap = 0                  # 单人提问上限，随人数和总预算重算
         self.pranks_enabled = False
         self.prank_asks = 0
+        self.prank_flight: PrankFlight | None = None
         self.pending_questions: set[Question] = set()
         self.confirmed: set[str] = set()
         self.history: list[dict] = []
@@ -319,6 +344,7 @@ class Room:
         self.phase = "playing"
         self.asks_used = 0
         self.prank_asks = 0
+        self.prank_flight = None
         self.pending_questions.clear()
         self.confirmed.clear()
         self.history.clear()
@@ -352,6 +378,8 @@ class Room:
             p.ask_error = ""
             p.last_ask_at = p.last_guess_at = 0.0
             p.hint_asks = p.prank_asks = p.prank_throws = p.prank_splats = 0
+            p.shell_used = False
+            p.last_table_slap = None
             p.wasted = 0
         self.budget = 0
         self.cap = 0
@@ -399,6 +427,7 @@ class Room:
     def set_pranks_enabled(self, enabled: bool) -> None:
         self.pranks_enabled = enabled
         if not enabled:
+            self.prank_flight = None
             for player in (*self.players.values(), *self.departed.values()):
                 player.prank_splats = 0
 
@@ -413,11 +442,15 @@ class Room:
         self.prank_asks += cost
         self.asks_used += cost
 
-    def throw_prank(self, pid: str, target_id: str, expected_cost: int | None = None) -> dict:
+    def throw_prank(self, pid: str, target_id: str, expected_cost: int | None = None, *, power: int = 0) -> PrankFlight:
         player = self._prank_player(pid)
         if target_id == pid:
             raise ValueError("请选择其他玩家")
         target = self.active_player(target_id)
+        if self.prank_flight is not None:
+            raise ValueError("等这次投掷落地再丢")
+        if type(power) is not int or not 0 <= power <= 100:
+            raise ValueError("投掷力度须在 0 至 100 之间")
         cost = player.prank_throws + 1
         if cost > MAX_PRANK_THROWS:
             raise ValueError("每局最多丢 3 次")
@@ -425,14 +458,51 @@ class Room:
             raise ValueError("投掷费用已变化，请重新确认")
         if self.asks_available_for(player) < cost:
             raise ValueError(f"这次投掷需要 {cost} 次个人问数")
-        store.record_prank_hit(target.user_id)
         self._spend_prank_asks(player, cost)
         player.prank_throws += 1
+        duration = (2400 - 9 * power) / 1000
+        self.prank_flight = PrankFlight(uuid4().hex, player, target, power, duration, time.monotonic() + duration)
+        return self.prank_flight
+
+    def reflect_prank(self, pid: str, flight_id: str) -> bool:
+        player = self._prank_player(pid)
+        flight = self.prank_flight
+        now = time.monotonic()
+        if not flight or flight.id != flight_id or flight.target is not player or now >= flight.deadline:
+            raise ValueError("这次缩壳时机已过")
+        if player.shell_used:
+            raise ValueError("本局已经用过缩壳")
+        player.shell_used = True
+        flight.reflected = flight.deadline - now <= PRANK_REFLECT_WINDOW
+        return flight.reflected
+
+    def land_prank(self, flight: PrankFlight) -> dict | None:
+        if self.prank_flight is not flight or time.monotonic() < flight.deadline:
+            return None
+        self.prank_flight = None
+        source, target = (flight.target, flight.thrower) if flight.reflected else (flight.thrower, flight.target)
+        if self.players.get(target.id) is not target or target.finished or target.watching:
+            self._push("prank", "这次投掷落空了。")
+            return None
+        store.record_prank_hit(target.user_id)
         target.prank_splats += 1
-        return self._push(
-            "prank", f"{player.name} 丢中了 {target.name}！",
-            name=player.name, target_name=target.name,
-        )
+        if flight.reflected:
+            text = f"{source.name} 缩壳反弹，命中了 {target.name}！"
+        else:
+            text = f"{source.name} 丢中了 {target.name}！"
+        return self._push("prank", text, name=source.name, target_name=target.name, target_id=target.id,
+                          action="reflect" if flight.reflected else "hit")
+
+    def slap_table(self, pid: str) -> dict:
+        player = self.active_player(pid)
+        if self.practice:
+            raise ValueError("拍桌只在好友房间可用")
+        now = time.monotonic()
+        if player.last_table_slap is not None and now - player.last_table_slap < TABLE_SLAP_COOLDOWN:
+            raise ValueError("桌子还在晃，稍等再拍")
+        player.last_table_slap = now
+        return self._push("prank", f"{player.name} 拍了一下桌：「这逻辑我服了！」",
+                          name=player.name, action="slap")
 
     def wash_prank(self, pid: str) -> dict:
         player = self._prank_player(pid)
@@ -970,6 +1040,7 @@ class Room:
     def _reveal(self, reason: str) -> None:
         self._settle(ranked=True)
         self.phase = "revealed"
+        self.prank_flight = None
         self.pending_questions.clear()
         self.notice = reason
         self.group_answer = None
@@ -1008,6 +1079,7 @@ class Room:
         self.hint_used = []
         self.asks_used = 0
         self.prank_asks = 0
+        self.prank_flight = None
         self.budget = 0
         self.pending_questions.clear()
         self.notice = ""
@@ -1074,6 +1146,7 @@ class Room:
                     "splats": player.prank_splats,
                     "throw_cost": player.prank_throws + 1 if player.prank_throws < MAX_PRANK_THROWS else None,
                     "wash_cost": PRANK_WASH_COST,
+                    "shell_used": player.shell_used,
                 } if self.pranks_enabled and self.phase == "playing" and not player.finished else None,
                 "ask_error": player.ask_error if self.phase == "playing" else "",
                 "can_give_up": self.phase == "playing" and player.has_progress and not player.finished,
@@ -1105,6 +1178,7 @@ class Room:
             "budget": self.budget,
             "cap": self.cap,
             "pranks_enabled": self.pranks_enabled,
+            "prank_flight": self.prank_flight.public() if self.prank_flight else None,
             "board": board,
             "history": self.history[-40:],
             "notice": self.notice,

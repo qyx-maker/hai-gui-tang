@@ -23,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import auth, config, host, puzzles, store
-from .game import MAX_PLAYERS, Question, Room, SoupVote, registry
+from .game import MAX_PLAYERS, PrankFlight, Question, Room, SoupVote, registry
 from .library import HALL_PUZZLES
 
 log = logging.getLogger("haiguitang")
@@ -36,6 +36,7 @@ USER_WS: dict[int, WebSocket] = {}
 USER_ROOM: dict[int, str] = {}
 VOTE_TASKS: set[asyncio.Task] = set()
 ASK_TASKS: set[asyncio.Task] = set()
+PRANK_TASKS: set[asyncio.Task] = set()
 
 
 PW_FILE = BASE / "data" / "admin_password.txt"
@@ -99,7 +100,7 @@ async def lifespan(_: FastAPI):
     try:
         yield
     finally:
-        tasks = tuple(ASK_TASKS)
+        tasks = tuple(ASK_TASKS | PRANK_TASKS)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -986,6 +987,25 @@ async def _await_soup_vote(room: Room, vote: SoupVote) -> None:
         await broadcast(room)
 
 
+async def _await_prank(room: Room, flight: PrankFlight) -> None:
+    while (remaining := flight.deadline - time.monotonic()) > 0:
+        await asyncio.sleep(remaining)
+    if registry.get(room.id) is not room or room.prank_flight is not flight:
+        return
+    action = None
+    try:
+        hit = room.land_prank(flight)
+        if hit:
+            action = {
+                "type": "prank_action", "round_id": room.round_id, "action": hit["action"],
+                "thrower": hit["name"], "target": hit["target_name"], "target_id": hit["target_id"],
+            }
+    except Exception:  # noqa: BLE001
+        log.exception("prank landing failed room=%s", room.id)
+        room._push("prank", "这次投掷没能结算。")
+    await broadcast(room, prank_action=action)
+
+
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket, token: str = ""):
     user = auth.current(token)
@@ -1168,10 +1188,21 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     cost = msg.get("cost")
                     if type(cost) is not int:
                         raise ValueError("请确认本次投掷费用")
-                    action = room.throw_prank(pid, target_id, expected_cost=cost)
+                    flight = room.throw_prank(pid, target_id, expected_cost=cost, power=msg.get("power", 0))
+                    timer = asyncio.create_task(_await_prank(room, flight))
+                    PRANK_TASKS.add(timer)
+                    timer.add_done_callback(PRANK_TASKS.discard)
+                    await broadcast(room)
+                elif kind == "prank_reflect":
+                    flight_id = str(msg.get("flight_id") or "")
+                    reflected = room.reflect_prank(pid, flight_id)
+                    await ws.send_json({"type": "prank_defense", "round_id": room.round_id,
+                                        "flight_id": flight_id, "reflected": reflected})
+                elif kind == "table_slap":
+                    action = room.slap_table(pid)
                     await broadcast(room, prank_action={
-                        "type": "prank_action", "round_id": room.round_id,
-                        "thrower": action["name"], "target": action["target_name"], "target_id": target_id,
+                        "type": "prank_action", "round_id": room.round_id, "action": "slap",
+                        "target": action["name"],
                     })
                 elif kind == "prank_wash":
                     action = room.wash_prank(pid)

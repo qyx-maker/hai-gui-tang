@@ -371,10 +371,18 @@
   </main>
 
   <div id="prankStage" class="prank-stage" aria-hidden="true"></div>
+  <div id="prankFlightStage" class="prank-stage prank-flight-stage" aria-hidden="true"></div>
 
   <footer id="composer" hidden>
     <div id="composeLine" class="compose-line"></div>
     <p id="askStatus" class="guess-feedback" role="status" hidden></p>
+    <div id="prankDefense" class="prank-defense" hidden>
+      <div>
+        <span id="prankDefenseText" role="status"></span>
+        <div class="prank-timing" aria-hidden="true"><i></i></div>
+      </div>
+      <button id="prankReflect" class="ghost" type="button">🐢 缩壳</button>
+    </div>
     <div id="prankNotice" class="prank-notice" hidden>
       <span class="prank-marker" aria-hidden="true">💩</span>
       <span id="prankStatus" role="status"></span>
@@ -390,6 +398,7 @@
     <div class="subrow" id="composeActions">
       <button id="talkBtn" class="ghost">讨论</button>
       <button id="prankOpen" class="ghost" type="button" hidden>丢大便</button>
+      <button id="tableSlap" class="ghost" type="button" hidden>拍桌</button>
       <button id="guessBtn" class="ghost">交答案</button>
       <button id="groupToggle" class="ghost" aria-pressed="false" hidden>邀请队友</button>
       <button id="giveUpBtn" class="ghost" title="完成一次有效推理后可用">放弃并看汤底</button>
@@ -487,16 +496,8 @@
   </section>
 </dialog>
 
-<dialog id="puzzlePreview" aria-labelledby="puzzlePreviewTitle">
-  <div class="puzzle-preview-head">
-    <h3 id="puzzlePreviewTitle"></h3>
-    <form method="dialog"><button class="ghost" autofocus>关闭</button></form>
-  </div>
-  <div id="puzzlePreviewBody" class="puzzle-public-content"></div>
-</dialog>
-
 <dialog id="roomInviteDialog" aria-labelledby="roomInviteTitle">
-  <div class="puzzle-preview-head">
+  <div class="room-invite-head">
     <h3 id="roomInviteTitle">邀请朋友</h3>
     <form method="dialog"><button class="ghost" autofocus>关闭</button></form>
   </div>
@@ -514,8 +515,11 @@
     <label for="prankTarget">选一位同房玩家</label>
     <select id="prankTarget" required></select>
     <p id="prankCost" class="hint"></p>
+    <label for="prankPower">力度</label>
+    <progress id="prankPower" max="100" value="0"></progress>
+    <p class="hint">按住越久，飞得越快。</p>
     <div class="row">
-      <button id="prankThrow" class="primary" type="submit">丢出去</button>
+      <button id="prankThrow" class="primary" type="button">按住蓄力，松手投掷</button>
       <button id="prankCancel" class="ghost" type="button">取消</button>
     </div>
   </form>

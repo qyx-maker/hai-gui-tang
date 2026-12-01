@@ -82,7 +82,7 @@
       $("#roomInviteDialog").close();
       clearPrankActions();
     }
-    $("#puzzlePreview").close();
+    hidePuzzleTip();
     $("#auth").hidden = view !== "auth";
     $("#home").hidden = view !== "home";
     $("#app").hidden = view !== "game";
@@ -259,7 +259,7 @@
   }
 
   function fillPuzzleDetails(tip, p, hint) {
-    tip.replaceChildren();
+    tip.replaceChildren(el("div", "pt-title", "《" + p.title + "》"));
     const meta = el("div", "pt-meta");
     [p.series, p.tradition, p.tone, p.difficulty].filter(Boolean)
       .forEach((text) => meta.appendChild(el("span", "chip", text)));
@@ -293,7 +293,6 @@
   function showPuzzleTip(card, p, hint) {
     const tip = tipNode();
     fillPuzzleDetails(tip, p, hint);
-    tip.prepend(el("div", "pt-title", "《" + p.title + "》"));
     tip.hidden = false;
     placeTip(card);
     requestAnimationFrame(() => tip.classList.add("on"));
@@ -349,23 +348,8 @@
     return card;
   }
 
-  function withPuzzlePreview(p, card) {
-    const entry = el("div", "puzzle-entry");
-    const preview = el("button", "ghost puzzle-preview-btn", "看完整汤面");
-    preview.type = "button";
-    preview.setAttribute("aria-label", `看完整汤面 · ${p.title}`);
-    preview.onclick = () => {
-      hidePuzzleTip();
-      $("#puzzlePreviewTitle").textContent = p.title;
-      fillPuzzleDetails($("#puzzlePreviewBody"), p);
-      $("#puzzlePreview").showModal();
-    };
-    entry.append(card, preview);
-    return entry;
-  }
-
   function renderCatalog() {
-    const cards = filteredCards("hall", S.catalog?.hall || []).map((p) => withPuzzlePreview(p, puzzleCard(p)));
+    const cards = filteredCards("hall", S.catalog?.hall || []).map((p) => puzzleCard(p));
     $("#hallCatalog").replaceChildren(...(cards.length ? cards : [el("p", "hint", "没有匹配的汤。")]));
   }
 
@@ -379,7 +363,7 @@
       if (!S.token) return;
       S.catalog = result;
       $("#tutorialPuzzles").replaceChildren(...result.tutorials.map((p) =>
-        withPuzzlePreview(p, puzzleCard(p, () => enterRoom("", "", "新手练习", p.id), "单人练习"))));
+        puzzleCard(p, () => enterRoom("", "", "新手练习", p.id), "单人练习")));
       updateCatalogFilters("hall", result.hall);
       renderCatalog();
     } catch (error) {
@@ -637,9 +621,15 @@
             msg.id === recapUI.current) renderRecapContent(msg);
         break;
       case "prank_action":
-        if (S.view === "game" && S.state?.round_id === msg.round_id && S.state.pranks_enabled) {
+        if (S.view === "game" && S.state?.round_id === msg.round_id &&
+            (S.state.pranks_enabled || msg.action === "slap")) {
           prankActions.push(msg);
           if (prankTimer === null) playPrankAction();
+        }
+        break;
+      case "prank_defense":
+        if (prankFlightId === msg.flight_id && msg.round_id === S.state?.round_id) {
+          $("#prankDefenseText").textContent = msg.reflected ? "缩壳成功，准备反弹！" : "缩壳太早了！";
         }
         break;
       case "error":
@@ -698,7 +688,7 @@
     const stick = nearBottom($("#center"));
     const key = `${s.room}|${s.phase}|${s.round_id || ""}`;
     if (key !== S.lastKey) {
-      $("#puzzlePreview").close();
+      hidePuzzleTip();
       clearPrankActions();
       $("#roomRoster").open = s.phase === "lobby";
       clearTimeout(S.giveUpTimer);
@@ -878,7 +868,7 @@
       shared ? (s.vote ? "点击投给这碗汤，截止前可改票" : "点击发起投票，票数最高自动开局") : "点击直接开局");
       card.disabled = !shared && (s.host !== S.me?.id || !!s.vote);
       if (shared && s.vote) card.setAttribute("aria-pressed", String(own));
-      return withPuzzlePreview(p, card);
+      return card;
     });
     $("#puzzleList").replaceChildren(...(cards.length ? cards : [el("p", "hint", "没有匹配的汤。")]));
     renderVote(s);
@@ -986,7 +976,8 @@
     }
 
     if (item.kind === "prank") {
-      return el("div", "system prank-log", `${item.action === "wash" ? "💧" : "💩"} ${item.text}`);
+      const icon = {wash: "💧", slap: "✋", reflect: "🐢"}[item.action] || "💩";
+      return el("div", "system prank-log", `${icon} ${item.text}`);
     }
 
     if (item.kind === "system" || item.kind === "hint") {
@@ -1404,43 +1395,98 @@
 
   const prankActions = [];
   let prankTimer = null;
+  let prankFlightId = null;
+  let attemptedFlight = null;
+  let chargeStarted = null;
+  let chargeFrame;
+  let slapTimer;
 
   function clearPrankActions() {
     clearTimeout(prankTimer);
     prankTimer = null;
     prankActions.length = 0;
     $("#prankStage").replaceChildren();
+    clearPrankFlight();
+    resetPrankCharge();
+    clearTimeout(slapTimer);
+    $("#tableSlap").disabled = false;
     $("#prankCover").classList.remove("prank-cover-hit");
+  }
+
+  function clearPrankFlight() {
+    prankFlightId = null;
+    attemptedFlight = null;
+    $("#prankFlightStage").replaceChildren();
+    $("#prankDefense").hidden = true;
+  }
+
+  function prankActor(position, name, emoji, motion = "") {
+    const actor = el("div", `prank-actor prank-${position}`);
+    actor.append(el("span", motion, emoji), el("b", "", name));
+    return actor;
+  }
+
+  function renderPrankFlight(flight, info) {
+    if (!flight || flight.remaining_ms <= 0) {
+      if (prankFlightId) clearPrankFlight();
+      return;
+    }
+    if (prankFlightId !== flight.id) {
+      prankFlightId = flight.id;
+      attemptedFlight = null;
+      const elapsed = flight.duration_ms - flight.remaining_ms;
+      const scene = el("div", "prank-scene prank-incoming");
+      scene.style.setProperty("--flight-duration", `${flight.duration_ms}ms`);
+      scene.style.setProperty("--flight-delay", `${-elapsed}ms`);
+      scene.append(prankActor("thrower", flight.thrower, "✊", "prank-gesture"),
+        prankActor("target", flight.target, "🐢"), el("span", "prank-flight", "💩"),
+        el("span", "prank-trajectory-label", `力度 ${flight.power}%`));
+      $("#prankFlightStage").replaceChildren(scene);
+      const defense = $("#prankDefense");
+      defense.style.setProperty("--flight-duration", `${flight.duration_ms}ms`);
+      defense.style.setProperty("--flight-delay", `${-elapsed}ms`);
+      defense.style.setProperty("--window-start", `${100 * (1 - flight.window_ms / flight.duration_ms)}%`);
+      $("#prankDefenseText").textContent = `${flight.thrower} 朝你丢来了！指针进绿区时缩壳，每局一次。`;
+    }
+    const isTarget = flight.target_id === S.me?.id;
+    const showDefense = isTarget && info && !amWatching() && (!info.shell_used || attemptedFlight === flight.id);
+    if (showDefense && $("#prankDialog").open) $("#prankDialog").close();
+    $("#prankDefense").hidden = !showDefense;
+    $("#prankReflect").disabled = !S.roomReady || attemptedFlight === flight.id;
   }
 
   function playPrankAction() {
     const action = prankActions.shift();
     if (!action) return;
     const wash = action.action === "wash";
-    const scene = el("div", wash ? "prank-scene prank-wash-scene" : "prank-scene");
-    const target = el("div", "prank-actor prank-target");
-    target.append(el("span", "prank-recoil", wash ? "✨" : "😳"), el("b", "", action.target));
-    if (!wash) {
-      const thrower = el("div", "prank-actor prank-thrower");
-      thrower.append(el("span", "prank-gesture", "✊"), el("b", "", action.thrower));
-      scene.append(thrower, el("span", "prank-flight", "💩"));
+    const reflect = action.action === "reflect";
+    const slap = action.action === "slap";
+    const scene = el("div", `prank-scene ${slap ? "table-slap-scene" : wash ? "prank-wash-scene" : reflect ? "prank-reflect-scene" : "prank-hit-scene"}`);
+    if (slap) {
+      scene.append(el("span", "table-slap-hand", "✋"), el("div", "table-slap-board"),
+        el("strong", "table-slap-label", `${action.target}：这逻辑我服了！`));
+    } else {
+      if (!wash) scene.appendChild(prankActor(reflect ? "target" : "thrower", action.thrower, reflect ? "🐢" : "✊"));
+      if (reflect) scene.appendChild(el("span", "prank-return", "💩"));
+      scene.appendChild(prankActor(reflect ? "thrower" : "target", action.target, wash ? "✨" : "😳", "prank-recoil"));
+      const burst = el("div", "prank-burst");
+      burst.append(el("span", "", wash ? "💦" : "💥"), el("b", "", wash ? "清洗成功" : reflect ? "缩壳反弹！" : "命中"));
+      const spray = el("div", "prank-spray");
+      for (let index = 0; index < 8; index++) {
+        const drop = el("i", "prank-drop");
+        drop.style.setProperty("--angle", `${index * 45}deg`);
+        drop.style.setProperty("--distance", `${25 + index % 3 * 9}px`);
+        spray.appendChild(drop);
+      }
+      scene.append(spray, burst);
     }
-    const burst = el("div", "prank-burst");
-    burst.append(el("span", "", wash ? "💦" : "💥"), el("b", "", wash ? "清洗成功" : "命中"));
-    const spray = el("div", "prank-spray");
-    for (let index = 0; index < 8; index++) {
-      const drop = el("i", "prank-drop");
-      drop.style.setProperty("--angle", `${index * 45}deg`);
-      drop.style.setProperty("--distance", `${25 + index % 3 * 9}px`);
-      spray.appendChild(drop);
-    }
-    scene.append(target, spray, burst);
     const stage = $("#prankStage");
     const cover = $("#prankCover");
     cover.classList.remove("prank-cover-hit");
-    if (!wash && action.target_id === S.me?.id) {
+    if (!wash && !slap && action.target_id === S.me?.id) {
       void cover.offsetWidth;
       cover.classList.add("prank-cover-hit");
+      cover.classList.toggle("prank-cover-reflect", reflect);
     }
     stage.replaceChildren(scene);
     prankTimer = setTimeout(() => {
@@ -1452,16 +1498,18 @@
   }
 
   function renderPranks(s) {
-    if (!s.pranks_enabled && prankTimer !== null) clearPrankActions();
     const info = S.privateRound.pranks;
     const targets = info ? eligibleTeammates(s) : [];
     const active = info && ownSeat()?.online && !amWatching();
     const available = S.privateRound.asks_available;
     const dirty = !!info?.splats;
     const dialog = $("#prankDialog");
+    const flight = s.prank_flight;
+    renderPrankFlight(flight, info);
+    $("#tableSlap").hidden = S.room?.practice || s.phase !== "playing";
     $("#prankOpen").hidden = !active;
-    $("#prankOpen").disabled = !info?.throw_cost || available < info.throw_cost || !targets.length;
-    $("#prankOpen").title = !info?.throw_cost ? "每局最多丢 3 次" : `这次消耗 ${info.throw_cost} 问`;
+    $("#prankOpen").disabled = !info?.throw_cost || available < info.throw_cost || !targets.length || !!flight;
+    $("#prankOpen").title = flight ? "等这次投掷落地" : !info?.throw_cost ? "每局最多丢 3 次" : `这次消耗 ${info.throw_cost} 问`;
     $("#prankCover").hidden = !dirty;
     $("#feed").inert = dirty;
     $("#prankNotice").hidden = !dirty;
@@ -1482,7 +1530,8 @@
     }));
     if (targets.some((p) => p.id === previous)) select.value = previous;
     $("#prankCost").textContent = `本次消耗 ${info.throw_cost} 次个人问数，你还可用 ${available} 问。`;
-    $("#prankThrow").disabled = !targets.length || available < info.throw_cost;
+    $("#prankThrow").disabled = !targets.length || available < info.throw_cost || !!flight;
+    if ($("#prankThrow").disabled) resetPrankCharge();
   }
 
   /* ---------------- 管理面板 ---------------- */
@@ -1880,16 +1929,77 @@
     send({type: "prank_toggle", enabled: event.target.checked});
   };
   $("#prankOpen").onclick = () => {
+    resetPrankCharge();
     $("#prankDialog").showModal();
     renderPranks(S.state);
   };
   $("#prankCancel").onclick = () => $("#prankDialog").close();
-  $("#prankForm").onsubmit = (event) => {
-    event.preventDefault();
-    if ($("#prankThrow").disabled || !$("#prankTarget").value) return;
-    if (send({type: "prank_throw", target: $("#prankTarget").value, cost: S.privateRound.pranks.throw_cost})) {
+  $("#prankDialog").addEventListener("close", resetPrankCharge);
+  $("#prankForm").onsubmit = (event) => event.preventDefault();
+
+  const throwButton = $("#prankThrow");
+  const chargePower = () => Math.min(100, Math.round((performance.now() - chargeStarted) / 11));
+
+  function resetPrankCharge() {
+    cancelAnimationFrame(chargeFrame);
+    chargeStarted = null;
+    $("#prankPower").value = 0;
+  }
+
+  function updatePrankCharge() {
+    const power = chargePower();
+    $("#prankPower").value = power;
+    if (power < 100) chargeFrame = requestAnimationFrame(updatePrankCharge);
+  }
+
+  function startPrankCharge() {
+    if (chargeStarted !== null || throwButton.disabled) return;
+    chargeStarted = performance.now();
+    updatePrankCharge();
+  }
+
+  function releasePrankCharge(power) {
+    resetPrankCharge();
+    const target = $("#prankTarget").value;
+    if (throwButton.disabled || !target) return;
+    if (send({type: "prank_throw", target, cost: S.privateRound.pranks.throw_cost, power})) {
       $("#prankDialog").close();
     }
+  }
+
+  throwButton.addEventListener("pointerdown", (event) => {
+    if (!event.isPrimary || event.button !== 0) return;
+    throwButton.setPointerCapture(event.pointerId);
+    startPrankCharge();
+  });
+  throwButton.addEventListener("pointerup", (event) => {
+    if (event.isPrimary && chargeStarted !== null) releasePrankCharge(chargePower());
+  });
+  throwButton.addEventListener("lostpointercapture", resetPrankCharge);
+  throwButton.addEventListener("pointercancel", resetPrankCharge);
+  throwButton.addEventListener("blur", resetPrankCharge);
+  throwButton.addEventListener("keydown", (event) => {
+    if (event.key !== " " && event.key !== "Enter") return;
+    event.preventDefault();
+    if (!event.repeat) startPrankCharge();
+  });
+  throwButton.addEventListener("keyup", (event) => {
+    if (event.key !== " " && event.key !== "Enter") return;
+    event.preventDefault();
+    if (chargeStarted !== null) releasePrankCharge(chargePower());
+  });
+  throwButton.onclick = (event) => {
+    if (event.detail === 0) releasePrankCharge(0);
+  };
+  $("#prankReflect").onclick = () => {
+    if (!prankFlightId || !send({type: "prank_reflect", flight_id: prankFlightId})) return;
+    attemptedFlight = prankFlightId;
+    $("#prankReflect").disabled = true;
+  };
+  $("#tableSlap").onclick = () => {
+    if (!send({type: "table_slap"})) return;
+    $("#tableSlap").disabled = true;
+    slapTimer = setTimeout(() => { $("#tableSlap").disabled = false; }, 8000);
   };
   $("#prankWash").onclick = () => send({type: "prank_wash"});
 
