@@ -591,7 +591,7 @@
         S.me = { ...S.me, id: msg.player_id, name: msg.name, role: msg.role };
         break;
       case "entered":
-        S.room = { ...S.room, code: msg.room, name: msg.name, practice: !!msg.practice };
+        S.room = { ...S.room, code: msg.room, name: msg.name, practice: !!msg.practice, canAuthor: !!msg.can_author };
         S.puzzles = null;
         $("#puzzleList").replaceChildren();
         $("#roomRoster").hidden = true;
@@ -681,16 +681,15 @@
     return node.scrollHeight - node.scrollTop - node.clientHeight < threshold;
   }
 
-  function scrollDown() {
-    const c = $("#center");
-    c.scrollTop = c.scrollHeight;
-  }
-
   function render(s) {
     S.state = s;
-    const stick = nearBottom($("#center"));
+    const mobile = window.matchMedia("(max-width: 860px)").matches;
+    const scroller = $(mobile ? "#app main" : "#center");
+    const stick = nearBottom(scroller);
     const key = `${s.room}|${s.phase}|${s.round_id || ""}`;
-    if (key !== S.lastKey) {
+    const changed = key !== S.lastKey;
+    if (changed) {
+      if ($("#clueDialog").open) $("#clueDialog").close();
       hidePuzzleTip();
       clearPrankActions();
       $("#roomRoster").open = s.phase === "lobby";
@@ -722,8 +721,9 @@
       clearInterval(voteClock);
       $("#budgetTag").hidden = false;
       $("#budgetTag").textContent = "不限问数";
-      for (const id of ["lobby", "play", "composer", "recapOpen", "roundAwardsOpen", "roundResultOpen"]) $("#" + id).hidden = true;
+      for (const id of ["lobby", "play", "composer", "recapOpen", "roundAwardsOpen", "roundResultOpen", "clueOpen"]) $("#" + id).hidden = true;
       renderMechanism(s);
+      if (mobile && changed) scroller.scrollTop = 0;
       return;
     }
     if (!isLobby) clearInterval(voteClock);
@@ -745,7 +745,8 @@
     renderComposer(s);
     renderPranks(s);
     renderRecap(s);
-    if (stick && !isLobby) scrollDown();
+    if (mobile && changed && s.phase === "playing") scroller.scrollTop = 0;
+    else if (stick && !isLobby) scroller.scrollTop = scroller.scrollHeight;
   }
 
   function mechanismAction(action, extra = {}) {
@@ -753,7 +754,7 @@
   }
 
   function renderMechanism(s) {
-    const { title, surface, plates, objects, pending, outcome, reveal } = s.mechanism;
+    const { title, surface, roles, holders, objects, pending, outcome, reveal, host_name: hostName } = s.mechanism;
     const mine = S.me.id;
     const isHost = s.host === mine;
     const lobby = s.phase === "lobby";
@@ -764,14 +765,14 @@
     const feed = $("#mechanismFeed");
     if (room.dataset.scene !== experimentKey) {
       room.dataset.scene = experimentKey;
-      $("#mechanismTitle").textContent = `《${title}》`;
-      $("#mechanismSurface").replaceChildren(...surface.map((line) => el("p", "", line)));
+      $("#mechanismTitle").textContent = lobby ? "机制汤房" : `《${title}》`;
+      $("#mechanismSurface").replaceChildren(...(lobby ? [] : surface).map((line) => el("p", "", line)));
       $("#mechanismInput").value = "";
       feed.replaceChildren();
-      $("#mechanismPlates").replaceChildren(...[1, 2, 3].map((plate) => {
+      $("#mechanismPlates").replaceChildren(...roles.map(({id}) => {
         const button = el("button", "ghost");
         button.type = "button";
-        button.onclick = () => mechanismAction("plate", { plate });
+        button.onclick = () => mechanismAction("role", {role: id});
         return button;
       }));
       $("#mechanismObjects").replaceChildren(...objects.map(({id, label}) => {
@@ -782,25 +783,25 @@
       }));
     }
     $("#mechanismLobby").hidden = !lobby;
-    $("#mechanismStart").hidden = !isHost;
-    $("#mechanismStart").disabled = online < 2;
-    $("#mechanismLobbyStatus").textContent = online < 2 ? "等至少两名玩家在线。" : isHost ? "" : "等房主开局。";
+    if (lobby) renderMechanismLobby(s.mechanism.cases, isHost, online);
     $("#mechanismScene").hidden = lobby;
     $("#mechanismForm").hidden = !playing;
     $("#mechanismAbandon").hidden = !playing || !isHost;
     $("#mechanismEnding").hidden = !outcome;
     $("#mechanismReset").hidden = !isHost;
-    $("#mechanismOutcome").textContent = outcome === "solved" ? "交接完成" : "本局揭底";
+    $("#mechanismOutcome").textContent = outcome === "solved" ? "全队通关" : "本局揭底";
     $("#mechanismReveal").replaceChildren(...(reveal ? reveal.split("\n").map((line) => el("p", "", line)) : []));
 
+    $("#mechanismRoleTools").hidden = !roles.length;
+    $("#mechanismRoleTitle").textContent = s.mechanism.role_label;
     [...$("#mechanismPlates").children].forEach((button, index) => {
-      const plate = index + 1;
-      const holder = s.players.find((player) => plates[player.id] === plate);
-      button.textContent = `${plate} 号${holder ? ` · ${holder.id === mine ? "我" : holder.name}` : " · 在墙上"}`;
+      const role = roles[index];
+      const holder = s.players.find((player) => holders[player.id] === role.id);
+      button.textContent = `${role.label} · ${holder ? holder.id === mine ? "我" : holder.name : "可领取"}`;
       button.disabled = !playing || !!holder;
-      button.setAttribute("aria-pressed", String(plates[mine] === plate));
+      button.setAttribute("aria-pressed", String(holders[mine] === role.id));
     });
-    $("#mechanismReturn").disabled = !playing || !plates[mine];
+    $("#mechanismReturn").disabled = !playing || !holders[mine];
     for (const button of $("#mechanismObjects").children) button.disabled = !playing;
     $("#mechanismEvidence").replaceChildren(...objects.filter(({text}) => text).flatMap(({label, text}) => [
       el("dt", "", label), el("dd", "", text),
@@ -821,14 +822,39 @@
     while (feed.children.length > 40) feed.firstElementChild.remove();
     if (follow) feed.scrollTop = feed.scrollHeight;
     const waiting = pending.includes(mine);
-    $("#mechanismPending").textContent = waiting ? "值班员正在回应你。你仍可查看物件、换牌或讨论。" : "提交更正时，请写明你们还原的经过和选择这块牌的依据。";
+    $("#mechanismPending").textContent = waiting ? `${hostName}正在回应你。你仍可操作场景或讨论。`
+      : s.mechanism.explain_ending ? "提交结论时，写下你们的推理和依据。" : "";
+    $("#mechanismForm button[value='ask']").textContent = `对${hostName}说`;
+    $("#mechanismForm button[value='submit']").textContent = s.mechanism.ending_button;
     for (const button of $("#mechanismForm").querySelectorAll("button")) {
       button.disabled = waiting && button.value !== "talk";
     }
   }
 
-  $("#mechanismStart").onclick = () => mechanismAction("start");
-  $("#mechanismReturn").onclick = () => mechanismAction("plate", {plate: 0});
+  function renderMechanismLobby(cases, isHost, online) {
+    const select = $("#mechanismCase");
+    const selected = select.value;
+    const options = JSON.stringify(cases);
+    if (options !== select.dataset.cases) {
+      select.dataset.cases = options;
+      select.replaceChildren(...cases.map((item) => new Option(item.title, item.id)));
+      if (cases.some((item) => item.id === selected)) select.value = selected;
+    }
+    const chosen = cases.find((item) => item.id === select.value);
+    $("#mechanismCaseSummary").textContent = chosen?.summary || "";
+    $("#mechanismStart").hidden = !isHost;
+    $("#mechanismStart").disabled = !chosen || online < chosen.min_players;
+    $("#mechanismCreate").hidden = !S.room?.canAuthor;
+    $("#mechanismLobbyStatus").textContent = !isHost ? "等房主选择并开局。" :
+      chosen && online < chosen.min_players ? `等至少 ${chosen.min_players} 名玩家在线。` : "";
+  }
+
+  $("#mechanismCase").onchange = () => {
+    const state = S.state;
+    renderMechanismLobby(state.mechanism.cases, state.host === S.me.id, state.players.filter((player) => player.online).length);
+  };
+  $("#mechanismStart").onclick = () => mechanismAction("start", {case_id: $("#mechanismCase").value});
+  $("#mechanismReturn").onclick = () => mechanismAction("role", {role: null});
   $("#mechanismReset").onclick = () => mechanismAction("reset");
   $("#mechanismAbandon").onclick = () => {
     if (confirm("结束本局并向全队公开汤底？")) mechanismAction("abandon");
@@ -838,9 +864,100 @@
     const input = $("#mechanismInput");
     const text = input.value.trim();
     const action = event.submitter?.value || "ask";
-    if (!text) return toast("请填写你要说的话");
+    if (!text && (action !== "submit" || S.state.mechanism.explain_ending)) return toast("请填写你要说的话");
     if (text.length > (action === "submit" ? 650 : 400)) return toast("对话和讨论最多 400 字");
     if (mechanismAction(action, {text})) input.value = "";
+  };
+
+  const mechanismExample = {
+    id: "silent_clock", title: "停钟时的敲门声", summary: "先查钟背，再试着拨动指针。",
+    surface: ["敲门声响起时，墙上的钟已经停了十年。守门人听见声音，反而把门闩扣了起来。"],
+    intro: "守门人盯着钟面，没让你们进门。", host_name: "守门人", host_brief: "每年都来给同一个人留门，对追问很谨慎。",
+    actions: {
+      check: {label: "查看钟背", text: "钟背的字写着『把指针拨过缺口，再敲一次』。"},
+      turn: {label: "拨过缺口后再敲门", intent: "按钟背指示转动指针，再敲门确认。", requires: ["check"], text: "门后的铃簧跟着响了。守门人把手放在门闩上。"},
+    },
+    dialogue: {wait: {intent: "问他等的是谁，或者为什么不肯开门。", branches: [
+      {requires: ["turn"], lines: ["「那是她教我认人的办法。你们是来替她传话的？」"]},
+      {lines: ["「我等的人知道怎么敲。」"]},
+    ]}},
+    ending: {button: "请守门人开门", requires: ["turn"], solved: "他拨开门闩，门后还摆着两双鞋。",
+      truth: "敲门是守门人与妹妹约定的暗号。停着的钟靠拨过缺口来拉动内侧铃簧。敲门声单独出现时，他还无法确认来意。"},
+  };
+
+  async function loadMechanismDrafts(path) {
+    const {cases} = await api(path);
+    $("#mechanismSavedCases").replaceChildren(new Option("选择本房自定义机制汤", ""),
+      ...cases.map((item) => new Option(item.title, item.id)));
+  }
+
+  $("#mechanismCreate").onclick = async () => {
+    const editor = $("#mechanismEditor");
+    const code = S.room.code;
+    if (editor.dataset.room !== code) {
+      editor.dataset.room = code;
+      $("#mechanismConfig").value = "";
+      $("#mechanismIdea").value = "";
+    }
+    $("#mechanismEditorStatus").textContent = "";
+    editor.showModal();
+    try {
+      await loadMechanismDrafts(`/api/rooms/${code}/mechanisms`);
+    } catch (error) {
+      $("#mechanismEditorStatus").textContent = error.message;
+    }
+  };
+
+  $("#mechanismTemplate").onclick = () => {
+    $("#mechanismConfig").value = JSON.stringify(mechanismExample, null, 2);
+  };
+
+  $("#mechanismSavedCases").onchange = async (event) => {
+    const id = event.target.value;
+    if (!id) return;
+    try {
+      const {case: draft} = await api(`/api/rooms/${S.room.code}/mechanisms/${id}`);
+      $("#mechanismConfig").value = JSON.stringify(draft, null, 2);
+    } catch (error) {
+      $("#mechanismEditorStatus").textContent = error.message;
+    }
+  };
+
+  $("#mechanismGenerate").onclick = async (event) => {
+    const button = event.currentTarget;
+    const status = $("#mechanismEditorStatus");
+    const idea = $("#mechanismIdea").value.trim();
+    if (idea.length < 5) return void (status.textContent = "请写出至少 5 个字的玩法构想。");
+    const code = S.room.code;
+    button.disabled = true;
+    status.textContent = "正在生成草稿…";
+    try {
+      const {case: draft} = await api(`/api/rooms/${code}/mechanisms/draft`, {method: "POST", body: {idea}});
+      if ($("#mechanismEditor").dataset.room !== code) return;
+      $("#mechanismConfig").value = JSON.stringify(draft, null, 2);
+      status.textContent = "草稿已生成，可以修改后保存。";
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  };
+
+  $("#mechanismSave").onclick = async (event) => {
+    const button = event.currentTarget;
+    const status = $("#mechanismEditorStatus");
+    const path = `/api/rooms/${S.room.code}/mechanisms`;
+    button.disabled = true;
+    try {
+      const draft = JSON.parse($("#mechanismConfig").value);
+      const {saved} = await api(path, {method: "PUT", body: {cases: Array.isArray(draft) ? draft : [draft]}});
+      status.textContent = `已保存 ${saved} 碗机制汤。`;
+      await loadMechanismDrafts(path);
+    } catch (error) {
+      status.textContent = error instanceof SyntaxError ? "配置不是有效的 JSON。请检查逗号、括号和引号。" : error.message;
+    } finally {
+      button.disabled = false;
+    }
   };
 
   function renderRoundResult(s) {
@@ -1066,7 +1183,10 @@
       if (item.seq <= S.lastSeq) return;
       S.lastSeq = item.seq;
       const node = buildItem(item);
-      if (node) feed.appendChild(node);
+      if (node) {
+        node.dataset.seq = item.seq;
+        feed.appendChild(node);
+      }
     });
   }
 
@@ -1190,6 +1310,11 @@
     $("#progHint").textContent = board
       ? `已确认 ${board.confirmed.length} 条关键事实，还差 ${board.total - board.confirmed.length} 条`
       : "";
+    $("#clueOpen").hidden = !board;
+    const clues = board?.clues || [];
+    $("#clueOpen").textContent = clues.length ? `线索 ${clues.length}` : "线索";
+    renderClues($("#clueList"), s.round_id, clues);
+    if ($("#clueDialog").open) renderClues($("#clueDialogList"), s.round_id, clues);
 
     const op = $("#openers");
     op.innerHTML = "";
@@ -1244,6 +1369,48 @@
       act.appendChild(wait);
     }
   }
+
+  function renderClues(list, round, clues) {
+    const key = `${round}/${clues.map((clue) => clue.seq).join(",")}`;
+    if (list.dataset.key === key) return;
+    list.dataset.key = key;
+    const groups = [["已确认", clues.filter((clue) => clue.a !== "否")], ["已排除", clues.filter((clue) => clue.a === "否")]];
+    list.replaceChildren();
+    if (!clues.length) list.append(el("p", "hint", "高价值的问答会自动留在这里。"));
+    for (const [label, entries] of groups) {
+      if (!entries.length) continue;
+      list.append(el("h4", "", `${label} ${entries.length}`));
+      for (const clue of entries) {
+      const row = el("button", "clue-link");
+        row.type = "button";
+        row.append(badge(clue.a), el("span", "", clue.q), el("small", "", clue.name));
+        row.onclick = () => jumpToClue(clue);
+        list.append(row);
+      }
+    }
+  }
+
+  function jumpToClue(clue) {
+    if ($("#clueDialog").open) $("#clueDialog").close();
+    const feed = $("#feed");
+    let target = feed.querySelector(`[data-seq="${clue.seq}"]`);
+    if (!target) {
+      target = el("div", "item");
+      target.append(el("div", "who", clue.name), el("div", "q", clue.q), badge(clue.a));
+      if (clue.split) target.append(el("div", "split", clue.split));
+      target.dataset.seq = clue.seq;
+      const next = [...feed.children].find((node) => Number(node.dataset.seq) > clue.seq);
+      feed.insertBefore(target, next || null);
+    }
+    target.tabIndex = -1;
+    target.focus({preventScroll: true});
+    target.scrollIntoView({block: "center"});
+  }
+
+  $("#clueOpen").onclick = () => {
+    renderClues($("#clueDialogList"), S.state.round_id, S.state.board?.clues || []);
+    $("#clueDialog").showModal();
+  };
 
   function headerMode() {
     if (S.room?.practice || S.state?.mechanism) return "leave";
@@ -1702,9 +1869,32 @@
       return option;
     }));
     if (targets.some((p) => p.id === previous)) select.value = previous;
+    const choices = $("#prankTargetChoices");
+    const targetKey = JSON.stringify(targets.map(({id, name}) => [id, name]));
+    if (choices.dataset.targets !== targetKey) {
+      choices.dataset.targets = targetKey;
+      choices.replaceChildren(...targets.map(({id, name}) => {
+        const button = el("button", "ghost", name);
+        button.type = "button";
+        button.dataset.target = id;
+        button.onclick = () => {
+          select.value = id;
+          markPrankTarget();
+        };
+        return button;
+      }));
+    }
+    markPrankTarget();
     $("#prankCost").textContent = `本次消耗 ${info.throw_cost} 次个人问数，你还可用 ${available} 问。`;
     $("#prankThrow").disabled = !targets.length || available < info.throw_cost;
     if ($("#prankThrow").disabled) resetPrankCharge();
+  }
+
+  function markPrankTarget() {
+    const selected = $("#prankTarget").value;
+    for (const button of $("#prankTargetChoices").children) {
+      button.setAttribute("aria-pressed", String(button.dataset.target === selected));
+    }
   }
 
   /* ---------------- 管理面板 ---------------- */
@@ -2108,10 +2298,12 @@
     renderPranks(S.state);
   };
   $("#prankCancel").onclick = () => $("#prankDialog").close();
+  $("#prankTarget").onchange = markPrankTarget;
   $("#prankDialog").addEventListener("close", resetPrankCharge);
   $("#prankForm").onsubmit = (event) => event.preventDefault();
 
   const throwButton = $("#prankThrow");
+  throwButton.oncontextmenu = (event) => event.preventDefault();
   const chargePower = () => Math.min(100, Math.round((performance.now() - chargeStarted) / 11));
 
   function resetPrankCharge() {

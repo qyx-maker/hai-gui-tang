@@ -95,6 +95,13 @@ rooms = Table(
     Column("created_at", Float, nullable=False),
 )
 
+mechanism_cases = Table(
+    "mechanism_cases", metadata,
+    Column("room_code", String(16), primary_key=True),
+    Column("case_id", String(32), primary_key=True),
+    Column("definition", JSON, nullable=False),
+)
+
 sessions = Table(
     "sessions", metadata,
     Column("token", String(64), primary_key=True),
@@ -658,6 +665,36 @@ def check_room_password(row: dict, password: str) -> bool:
     if not row.get("pass_hash"):
         return True
     return bool(password) and verify(password, row["pass_hash"], row["pass_salt"])
+
+
+def mechanism_case_cards(code: str) -> list[dict]:
+    with engine().connect() as conn:
+        cases = conn.execute(select(mechanism_cases.c.definition).where(
+            mechanism_cases.c.room_code == code).order_by(mechanism_cases.c.case_id)).scalars().all()
+    return [{key: case[key] for key in ("id", "title", "summary", "min_players")} for case in cases]
+
+
+def get_mechanism_case(code: str, case_id: str) -> dict | None:
+    with engine().connect() as conn:
+        return conn.execute(select(mechanism_cases.c.definition).where(
+            mechanism_cases.c.room_code == code, mechanism_cases.c.case_id == case_id)).scalar_one_or_none()
+
+
+def save_mechanism_cases(code: str, definitions: list[dict]) -> None:
+    with engine().begin() as conn:
+        room_filter = (rooms.c.code == code) & (rooms.c.status != "closed") & (rooms.c.mode == "mechanism")
+        if not conn.execute(update(rooms).where(room_filter).values(name=rooms.c.name)).rowcount:
+            raise ValueError("机制汤房已经关闭")
+        current = set(conn.execute(select(mechanism_cases.c.case_id).where(mechanism_cases.c.room_code == code)).scalars())
+        if len(current.union(case["id"] for case in definitions)) > 30:
+            raise ValueError("每间机制汤房最多保存 30 碗自定义机制汤")
+        for case in definitions:
+            case_id = case["id"]
+            if case_id in current:
+                conn.execute(update(mechanism_cases).where(
+                    mechanism_cases.c.room_code == code, mechanism_cases.c.case_id == case_id).values(definition=case))
+            else:
+                conn.execute(insert(mechanism_cases).values(room_code=code, case_id=case_id, definition=case))
 
 
 # ---------------- 用量 ----------------

@@ -21,13 +21,14 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, ValidationError
 
 from . import auth, config, host, puzzles, store
 from .awards import RoundAwards, validate_awards
 from .game import MAX_PLAYERS, PrankFlight, Question, Room, SoupVote, registry
 from .library import HALL_PUZZLES
 from .mechanism import HostTurn, MechanismRoom
+from .mechanism_cases import BUILTIN_CASES, MechanismCase
 
 log = logging.getLogger("haiguitang")
 
@@ -147,6 +148,14 @@ class NewRoom(BaseModel):
 
 class CreateRoom(NewRoom):
     mode: Literal["classic", "mechanism"] = "classic"
+
+
+class MechanismDraft(BaseModel):
+    idea: str = Field(min_length=5, max_length=2000)
+
+
+class MechanismImport(BaseModel):
+    cases: list[MechanismCase] = Field(min_length=1, max_length=10)
 
 
 class NewUser(BaseModel):
@@ -692,6 +701,65 @@ async def api_rooms(req: Request):
     return {"rooms": out}
 
 
+def _mechanism_author_room(code: str, req: Request) -> tuple[dict, dict]:
+    user = cur_user(req)
+    row = _room_access(code, user, manage=True)
+    if row["mode"] != "mechanism":
+        raise HTTPException(404, "请在机制汤房创作")
+    return row, user
+
+
+@app.post("/api/rooms/{code}/mechanisms/draft")
+async def api_mechanism_draft(code: str, body: MechanismDraft, req: Request):
+    room, user = _mechanism_author_room(code, req)
+    idea = body.idea.strip()
+    if len(idea) < 5:
+        raise HTTPException(400, "请写出至少 5 个字的玩法构想")
+    try:
+        raw = await host.draft_mechanism(idea, MechanismCase.model_json_schema())
+        usage = raw.pop("_usage", None)
+        case = MechanismCase.model_validate(raw)
+    except ValidationError as exc:
+        error = exc.errors(include_context=False, include_input=False)[0]
+        raise HTTPException(422, f"草稿校验未通过，{error['msg']}。请调整构想后重试。") from None
+    except Exception:  # noqa: BLE001
+        log.warning("mechanism drafting failed for room %s", room["code"])
+        raise HTTPException(502, "模型未能完成机制汤草稿，可以手写配置或稍后重试") from None
+    if usage:
+        store.log_usage(user["id"], user["username"], room["code"], "mechanism_draft", "机制汤草稿", case.title, **usage)
+    return {"case": case.model_dump(exclude_defaults=True, exclude_none=True)}
+
+
+@app.put("/api/rooms/{code}/mechanisms")
+async def api_save_mechanisms(code: str, body: MechanismImport, req: Request):
+    room, _ = _mechanism_author_room(code, req)
+    ids = {case.id for case in body.cases}
+    if len(ids) != len(body.cases) or ids.intersection(BUILTIN_CASES):
+        raise HTTPException(400, "编号不能重复，也不能使用内置机制汤编号")
+    try:
+        store.save_mechanism_cases(room["code"], [case.model_dump() for case in body.cases])
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    if isinstance(live := registry.get(room["code"]), MechanismRoom):
+        await broadcast(live)
+    return {"saved": len(ids)}
+
+
+@app.get("/api/rooms/{code}/mechanisms")
+async def api_mechanism_drafts(code: str, req: Request):
+    room, _ = _mechanism_author_room(code, req)
+    return {"cases": store.mechanism_case_cards(room["code"])}
+
+
+@app.get("/api/rooms/{code}/mechanisms/{case_id}")
+async def api_mechanism_draft_detail(code: str, case_id: str, req: Request):
+    room, _ = _mechanism_author_room(code, req)
+    definition = store.get_mechanism_case(room["code"], case_id)
+    if definition is None:
+        raise HTTPException(404, "没有找到本房的自定义机制汤")
+    return {"case": MechanismCase.model_validate(definition).model_dump(exclude_defaults=True, exclude_none=True)}
+
+
 @app.post("/api/rooms")
 async def api_create_room(body: CreateRoom, req: Request):
     user = cur_user(req)
@@ -1007,9 +1075,12 @@ async def _mechanism_action(room: MechanismRoom, pid: str, kind: str, msg: dict)
     if msg.get("round_id") != room.round_id:
         raise ValueError("对局已更新，请在当前场景操作")
     if kind == "mechanism_start":
-        room.begin_scene(pid)
-    elif kind == "mechanism_plate":
-        room.move_plate(pid, msg.get("plate"))
+        room.begin_scene(pid, str(msg.get("case_id") or ""))
+    elif kind == "mechanism_role":
+        role = msg.get("role")
+        if role is not None and not isinstance(role, str):
+            raise ValueError("请选择场景中的身份凭证")
+        room.move_role(pid, role)
     elif kind == "mechanism_inspect":
         room.inspect(pid, str(msg.get("target") or ""))
     elif kind == "mechanism_talk":
@@ -1155,7 +1226,8 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                 CONN[code][pid] = ws
                 USER_ROOM[uid] = code
                 # 先告诉进入者"你进来了"，再广播状态，前端才知道该切到游戏视图
-                await ws.send_json({"type": "entered", "room": code, "name": row["name"]})
+                await ws.send_json({"type": "entered", "room": code, "name": row["name"],
+                                    "can_author": _manages_room(row, user)})
                 await broadcast(room)
                 continue
 

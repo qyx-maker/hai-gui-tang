@@ -466,10 +466,10 @@ class Room:
             raise ValueError(f"这次投掷需要 {cost} 次个人问数")
         self._spend_prank_asks(player, cost)
         player.prank_throws += 1
-        duration = (2400 - 9 * power) / 1000
-        window = random.uniform(0.36, 0.63)
+        duration = (3400 - 10 * power) / 1000
+        window = random.uniform(0.80, 1.20)
         launch = time.monotonic()
-        opens = launch + random.uniform(0.68, duration - window - 0.10)
+        opens = launch + random.uniform(0.90, duration - window - 0.22)
         flight = PrankFlight(uuid4().hex, player, target, power, duration, launch + duration, opens, opens + window)
         self.prank_flights[target_id] = flight
         return flight
@@ -710,6 +710,9 @@ class Room:
 
     def recap_clues(self, pid: str) -> list[dict]:
         self._recap_player(pid)
+        return self._public_clues()
+
+    def _public_clues(self) -> list[dict]:
         clues = []
         for item in self.history:
             if item["kind"] != "answer":
@@ -1178,6 +1181,7 @@ class Room:
                     opener if i in self.hint_used else "" for i, opener in enumerate(pz.get("openers") or [])
                 ],
                 "openers_shown": self.hint_used,
+                "clues": [clue for clue in self._public_clues() if clue["label"] and clue["a"] in ("是", "否", "一半对")],
             }
         return {
             "room": self.id,

@@ -311,6 +311,7 @@
     <div class="hdr-right">
       <span id="llmTag" class="pill"></span>
       <span id="budgetTag" class="pill"></span>
+      <button id="clueOpen" class="pill pillbtn" type="button" hidden>线索</button>
       <button id="roundResultOpen" class="pill pillbtn" type="button" hidden>本局结算</button>
       <button id="roundAwardsOpen" class="pill pillbtn" type="button" hidden>揭晓奖项</button>
       <button id="recapOpen" class="pill pillbtn" hidden>复盘</button>
@@ -364,30 +365,36 @@
           <h2 id="mechanismTitle" class="stitle"></h2>
           <div id="mechanismSurface"></div>
           <div id="mechanismLobby" class="mechanism-toolbar" hidden>
-            <p class="hint">2–5 人合作。不限问数，可以找角色对话、查看物证并尝试场景动作。</p>
-            <button id="mechanismStart" class="primary" type="button">进入交接大厅</button>
+            <p class="hint">2–5 人合作。不限问数，每碗汤有独立的玩法。</p>
+            <label for="mechanismCase">选择机制汤</label>
+            <select id="mechanismCase"></select>
+            <p id="mechanismCaseSummary" class="hint"></p>
+            <button id="mechanismStart" class="primary" type="button">开始机制汤</button>
+            <button id="mechanismCreate" class="ghost" type="button" hidden>创作机制汤</button>
             <p id="mechanismLobbyStatus" class="hint" role="status"></p>
           </div>
         </div>
         <div id="mechanismScene" class="mechanism-layout" hidden>
           <section class="panel mechanism-tools" aria-labelledby="mechanismObjectsTitle">
-            <h3>号码牌</h3>
-            <div id="mechanismPlates" class="mechanism-plates" aria-label="号码牌"></div>
-            <button id="mechanismReturn" class="ghost" type="button">放回号码牌</button>
-            <h3 id="mechanismObjectsTitle">查看物件</h3>
+            <div id="mechanismRoleTools" hidden>
+              <h3 id="mechanismRoleTitle"></h3>
+              <div id="mechanismPlates" class="mechanism-plates" aria-labelledby="mechanismRoleTitle"></div>
+              <button id="mechanismReturn" class="ghost" type="button">归还凭证</button>
+            </div>
+            <h3 id="mechanismObjectsTitle">场景操作</h3>
             <div id="mechanismObjects" class="mechanism-objects"></div>
             <dl id="mechanismEvidence" class="mechanism-evidence"></dl>
           </section>
           <section class="panel mechanism-dialogue" aria-labelledby="mechanismFeedTitle">
-            <h3 id="mechanismFeedTitle">交接记录</h3>
-            <div id="mechanismFeed" class="feed" role="log" aria-label="交接记录" tabindex="0"></div>
+            <h3 id="mechanismFeedTitle">场景记录</h3>
+            <div id="mechanismFeed" class="feed" role="log" aria-labelledby="mechanismFeedTitle" tabindex="0"></div>
             <form id="mechanismForm">
               <label for="mechanismInput">你想问什么，或想做什么？</label>
-              <textarea id="mechanismInput" maxlength="650" rows="2" placeholder="比如「你是谁？」或「我想看看这两张记录」"></textarea>
+              <textarea id="mechanismInput" maxlength="650" rows="2" placeholder="比如「你是谁？」或「我想看看桌上的东西」"></textarea>
               <div class="mechanism-toolbar">
-                <button class="primary" type="submit" value="ask">对值班员说</button>
+                <button class="primary" type="submit" value="ask">与角色对话</button>
                 <button class="ghost" type="submit" value="talk">和队友讨论</button>
-                <button class="ghost" type="submit" value="submit">递交取件联并请求更正</button>
+                <button class="ghost" type="submit" value="submit">提交结论</button>
               </div>
               <p id="mechanismPending" class="hint" role="status"></p>
             </form>
@@ -407,10 +414,11 @@
         <h3>积分榜</h3>
         <ol id="rank" class="rank"></ol>
       </div>
-      <div class="panel">
-        <h3>进度 <span id="progNum" class="num"></span></h3>
+      <div class="panel" id="cluePanel">
+        <h3>线索 <span id="progNum" class="num"></span></h3>
         <div class="bar"><i id="progBar"></i></div>
         <p id="progHint" class="dim"></p>
+        <div id="clueList" class="clue-list"></div>
       </div>
       <div class="panel">
         <h3>方向板</h3>
@@ -460,6 +468,34 @@
     </div>
   </footer>
 </div>
+
+<dialog id="clueDialog" class="clue-dialog" aria-labelledby="clueDialogTitle">
+  <h3 id="clueDialogTitle">本局线索</h3>
+  <div id="clueDialogList" class="clue-list"></div>
+  <form method="dialog"><button class="ghost">返回问答</button></form>
+</dialog>
+
+<dialog id="mechanismEditor" class="clue-dialog mechanism-editor" aria-labelledby="mechanismEditorTitle">
+  <h3 id="mechanismEditorTitle">创作机制汤</h3>
+  <label for="mechanismIdea">玩法构想</label>
+  <textarea id="mechanismIdea" rows="3" maxlength="2000" placeholder="玩家可以做什么？角色会在什么条件下改变说法？通关时玩家需要亲手完成什么？"></textarea>
+  <div class="mechanism-toolbar">
+    <button id="mechanismGenerate" class="primary" type="button">生成草稿</button>
+    <button id="mechanismTemplate" class="ghost" type="button">填入配置示例</button>
+  </div>
+  <div class="mechanism-toolbar">
+    <label for="mechanismSavedCases">继续编辑</label>
+    <select id="mechanismSavedCases"><option value="">选择本房自定义机制汤</option></select>
+  </div>
+  <label for="mechanismConfig">机制配置（JSON）</label>
+  <textarea id="mechanismConfig" rows="12" spellcheck="false" placeholder="可粘贴单碗配置，或粘贴含多碗机制汤的数组"></textarea>
+  <p class="hint">配置编号相同会更新本房旧稿。保存后出现在机制汤列表。</p>
+  <p id="mechanismEditorStatus" class="hint" role="status"></p>
+  <div class="mechanism-toolbar">
+    <button id="mechanismSave" class="primary" type="button">保存到本房</button>
+    <form method="dialog"><button class="ghost">关闭</button></form>
+  </div>
+</dialog>
 
 <!-- ============ 管理面板 ============ -->
 <div id="admin" class="admin" hidden>
@@ -576,8 +612,9 @@
 <dialog id="prankDialog" aria-labelledby="prankTitle">
   <form id="prankForm">
     <h3 id="prankTitle">丢大便</h3>
-    <label for="prankTarget">选一位同房玩家</label>
+    <label class="prank-target-label" for="prankTarget">选一位同房玩家</label>
     <select id="prankTarget" required></select>
+    <div id="prankTargetChoices" role="group" aria-label="选择投掷目标"></div>
     <p id="prankCost" class="hint"></p>
     <label for="prankPower">力度</label>
     <progress id="prankPower" max="100" value="0"></progress>

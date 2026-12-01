@@ -177,6 +177,8 @@ header{
 .prank-window-light{display:block;opacity:0;color:#a7ffca;font-weight:650;
   animation:prank-window var(--window-duration) var(--window-delay) steps(1,end) forwards}
 @keyframes prank-window{from{opacity:1}to{opacity:0}}
+.prank-defense button:not(:disabled){animation:prank-defense-ready var(--window-duration) var(--window-delay) steps(1,end)}
+@keyframes prank-defense-ready{0%{background:#b2e2bf;color:#13231a;border-color:#b2e2bf}}
 .prank-timing i{position:absolute;top:-2px;width:3px;height:10px;border-radius:2px;background:#fff0d7;
   animation:prank-timing var(--flight-duration) var(--flight-delay) linear both}
 @keyframes prank-timing{from{left:0}to{left:calc(100% - 3px)}}
@@ -361,7 +363,7 @@ footer{border-top:1px solid var(--line);background:rgba(13,15,19,.85);backdrop-f
   #center{overflow:visible}
   #side{order:-1;display:grid;grid-template-columns:1fr 1fr;gap:10px}
   #side .panel:nth-child(3),#side .panel:nth-child(4){display:none}
-  .surface{padding:18px}
+  #center .surface{position:static;padding:18px}
   .surface p{font-size:15px}
   .room-roster{padding:0 14px}
   header{padding:12px 14px}
@@ -498,7 +500,23 @@ footer{border-top:1px solid var(--line);background:rgba(13,15,19,.85);backdrop-f
 #feedbackForm .row,#prankForm .row{margin-top:8px}
 #feedbackForm .primary,#prankForm .primary{width:auto}
 #prankPower{width:100%;height:12px;accent-color:var(--amber)}
-#prankThrow{touch-action:none;user-select:none}
+#prankThrow{touch-action:none;user-select:none;-webkit-touch-callout:none}
+#prankTargetChoices{display:none}
+@media(max-width:860px){
+  #prankDialog{position:fixed;inset:auto 0 0;box-sizing:border-box;width:100%;max-width:none;max-height:min(320px,65dvh);
+    margin:0;padding:14px max(16px,env(safe-area-inset-right)) max(14px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));
+    border-radius:16px 16px 0 0;background:var(--panel);overscroll-behavior:contain}
+  #prankDialog::backdrop{background:rgba(4,6,9,.23)}
+  #prankTitle{margin:0;font-size:17px}
+  #prankTarget,.prank-target-label{display:none}
+  #prankTargetChoices{display:flex;gap:8px;overflow-x:auto;padding:2px;scrollbar-width:thin}
+  #prankTargetChoices button{flex:0 0 auto;min-height:42px}
+  #prankTargetChoices button[aria-pressed="true"]{color:var(--amber);border-color:var(--amber);background:var(--panel2)}
+  #prankForm .row{margin-top:1px;flex-wrap:nowrap}
+  #prankThrow{flex:1;min-height:48px}
+  #prankCancel{min-height:44px}
+  #prankReflect{min-height:48px;padding-inline:16px}
+}
 #feedbackForm .msg{margin:0}
 #adminFeedbackMsg{margin:0 0 8px}
 #adminFeedbackMsg:empty{display:none}
@@ -722,4 +740,35 @@ select:focus{border-color:var(--amber)}
 @media(max-width:700px){
   .mechanism-layout{grid-template-columns:minmax(0,1fr)}
   #mechanismFeed{max-height:260px}
+}
+
+#clueOpen{display:none}
+.clue-list{display:grid;gap:6px;max-height:270px;overflow:auto}
+.clue-list h4{color:var(--amber);font-size:12px;font-weight:600;margin:8px 0 0}
+.clue-link{display:grid;grid-template-columns:auto 1fr;align-items:baseline;gap:3px 8px;text-align:left;padding:7px 5px;width:100%;border-bottom:1px solid var(--line);border-radius:0}
+.clue-link span{overflow-wrap:anywhere}
+.clue-link small{grid-column:2;color:var(--dim)}
+#cluePanel .clue-list{margin-top:12px}
+#feed .item:focus{outline:2px solid var(--amber);outline-offset:-2px}
+.clue-dialog{width:min(92vw,490px);padding:18px;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:14px}
+.clue-dialog::backdrop{background:#080b11a8}
+.clue-dialog h3{margin:0 0 10px}
+.clue-dialog .clue-list{max-height:min(55vh,510px)}
+.clue-dialog form{margin-top:12px}
+@media(max-width:860px){
+  #clueOpen{display:inline-flex}
+  #clueList{display:none}
+}
+
+#mechanismLobby{display:grid;grid-template-columns:max-content minmax(150px,1fr);align-items:center;max-width:560px}
+#mechanismLobby p{grid-column:1/-1}
+#mechanismRoleTools{margin-bottom:16px}
+.mechanism-editor{width:min(92vw,650px);max-height:85vh;overflow:auto}
+.mechanism-editor label{display:block;margin:10px 0 5px;font-size:13px;color:var(--dim)}
+.mechanism-editor textarea{width:100%;max-height:none;resize:vertical}
+#mechanismConfig{font-family:ui-monospace,"SF Mono",monospace;font-size:13px;line-height:1.55}
+.mechanism-editor .mechanism-toolbar{margin:8px 0}
+.mechanism-editor form{margin:0}
+@media(max-width:440px){
+  #mechanismLobby{grid-template-columns:minmax(0,1fr)}
 }

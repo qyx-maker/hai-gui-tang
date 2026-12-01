@@ -421,7 +421,7 @@ async def check_pranks() -> None:
         flight = room.throw_prank(a.id, b.id, power=100 if hits % 2 else 0)
         assert room.asks_used == spent and room.asks_available_for(a) == 8 - spent
         assert room.asks_available_for(b) == 8
-        assert flight.duration == (1.5 if hits % 2 else 2.4)
+        assert flight.duration == (2.4 if hits % 2 else 3.4)
         assert room.land_prank(flight) is None
         assert room.private_state(b.id)["pranks"]["splats"] == hits - 1
         if hits == 1:
@@ -449,6 +449,9 @@ async def check_pranks() -> None:
         await room.guess(b.id, "命中两个通关点")
     assert b.solved and b.score == 10, f"玩笑费用不能降低效率分（实际 {b.score}）"
     flight = room.throw_prank(c.id, a.id, power=100)
+    assert flight.public()["duration_ms"] == 2400
+    assert 800 <= flight.public()["window_ms"] <= 1200
+    assert flight.public()["opens_ms"] >= 900 and flight.deadline - flight.closes_at >= 0.21
     assert room.private_state(a.id)["pranks"]["splats"] == 0
     with patch("server.game.time.monotonic", return_value=(flight.opens_at + flight.closes_at) / 2):
         assert room.reflect_prank(a.id, flight.id) == "reflected"
@@ -689,11 +692,11 @@ async def check_mechanism_room() -> None:
     b = room.join(602, "乙")
     room.begin_scene(a.id)
     assert room.snapshot()["mechanism"]["reveal"] == ""
-    room.move_plate(a.id, 1)
-    room.move_plate(b.id, 2)
+    room.move_role(a.id, "plate1")
+    room.move_role(b.id, "plate2")
     first = room.begin_turn(a.id, "外婆发车前到了吗？")
     second = room.begin_turn(b.id, "外婆发车前到了吗？")
-    room.move_plate(a.id, 3)
+    room.move_role(a.id, "plate3")
     reply = {"kind": "claim", "key": "arrival", "negated": False, "variant": 0}
     with patch.object(host, "mechanism_intent", new=AsyncMock(return_value=reply)):
         await asyncio.gather(room.answer_turn(first), room.answer_turn(second))
@@ -709,8 +712,25 @@ async def check_mechanism_room() -> None:
     assert room.snapshot()["mechanism"]["reveal"]
     assert (a.score, b.score, room.asks_used) == (0, 0, 0)
     room.reset_scene(a.id)
-    assert not room.snapshot()["mechanism"]["plates"] and not room.history
-    print("✓ 机制房角色答复随发问时的牌，合作更正、全队揭底与重开")
+    assert not room.snapshot()["mechanism"]["holders"] and not room.history
+
+    room.begin_scene(a.id, "low_tide")
+    assert not room.snapshot()["mechanism"]["roles"]
+    room.inspect(a.id, "present")
+    assert "present" not in room.evidence
+    room.inspect(a.id, "logbook")
+    room.inspect(b.id, "sketch")
+    room.inspect(b.id, "token")
+    before = room.begin_turn(a.id, "她把信送到了吗？")
+    room.inspect(b.id, "present")
+    after = room.begin_turn(b.id, "她把信送到了吗？")
+    verdict = {"kind": "claim", "key": "sent", "negated": False, "variant": 0}
+    with patch.object(host, "mechanism_intent", new=AsyncMock(return_value=verdict)):
+        await asyncio.gather(room.answer_turn(before), room.answer_turn(after))
+    assert [item["text"] for item in room.history if item.get("name") == "守灯人"][-2:] == ["「不是。」", "「是。」"]
+    assert room.begin_turn(a.id, "", submit=True) is None
+    assert room.snapshot()["mechanism"]["outcome"] == "solved"
+    print("✓ 机制房可切换场景，持牌答复和无牌动作均能独立通关")
 
 
 async def main() -> None:
