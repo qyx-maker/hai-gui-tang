@@ -60,6 +60,7 @@ PUZZLES = [
         "flavor": "本格",
         "difficulty": "浅",
         "per_player": 8,
+        "warnings": ["死亡"],
         "surface": [
             "我在这个家住了十一年。",
             "以前会有两串脚步声。轻的那个人总先摸我的头、再开灯。后来只剩重的那串，次序却没变。",
@@ -99,6 +100,7 @@ PUZZLES = [
         "flavor": "本格",
         "difficulty": "中",
         "per_player": 12,
+        "warnings": ["死亡"],
         "surface": [
             "我妈买东西从来都是两份。米、油、牙膏、拖鞋、毛巾，一样两份。",
             "我小时候以为另一份是留给我的，可那双鞋我从来没穿过——尺码一直没变过。",
@@ -178,6 +180,7 @@ PUZZLES = [
         "flavor": "红汤 · 本格",
         "difficulty": "中",
         "per_player": 12,
+        "warnings": ["死亡"],
         "surface": [
             "房东带我去看一套还没腾出来的房，说签约的女租客出差了，她的同住人帮忙带看。",
             "男人说她刚吃过早饭。我看见一把完全干透的牙刷，厨房垃圾桶下叠着三层塑料袋。",
@@ -215,6 +218,7 @@ PUZZLES = [
         "flavor": "清汤 · 本格 · 深",
         "difficulty": "深",
         "per_player": 18,
+        "warnings": ["死亡"],
         "surface": [
             "客厅柜子上有一只玻璃杯，每天都有人擦。",
             "擦它的是我。早上七点出门前擦一遍，晚上回来再擦一遍。",
@@ -301,4 +305,5 @@ def public_card(p: dict) -> dict:
         "series": series,
         "tone": tone,
         "tradition": "变格" if series == "变格推理" else ("本格" if p.get("source", "builtin") == "builtin" else None),
+        "warnings": list(p.get("warnings") or []),
     }

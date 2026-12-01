@@ -118,6 +118,11 @@ header{
 .puzzle-tip .pt-title{font-family:"Songti SC",serif;font-size:18px;letter-spacing:.05em}
 .puzzle-tip .pt-meta{margin-top:9px;display:flex;gap:6px;flex-wrap:wrap}
 .puzzle-tip .pt-type{margin-top:8px;font-size:11.5px;color:var(--dim);letter-spacing:.02em}
+.puzzle-tip .pt-warn{margin-top:9px;font-size:11.5px;line-height:1.55;color:var(--red)}
+
+/* 内容提示：死亡 / 超自然 */
+.pcard-warn{margin-top:8px;display:flex;gap:6px;flex-wrap:wrap}
+.pcard-warn span{font-size:11px;color:var(--red);border:1px solid rgba(217,115,107,.45);border-radius:999px;padding:1px 8px}
 .puzzle-tip .pt-line{margin:11px 0 0;font-size:13px;line-height:1.7;color:var(--text)}
 .puzzle-tip .pt-hint{margin-top:13px;padding-top:9px;border-top:1px dashed var(--line);font-size:11.5px;color:var(--dim)}
 @media (hover:none){.puzzle-tip{display:none !important}}

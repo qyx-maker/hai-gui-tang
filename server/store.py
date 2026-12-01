@@ -161,6 +161,7 @@ puzzles = Table(
     Column("owner_id", Integer),  # NULL = 内置汤；有值 = 谁加的自定义汤
     Column("room_code", String(16), index=True),
     Column("series", String(32)),
+    Column("warnings", JSON),   # 内容提示：死亡 / 超自然
     Column("source", String(16), nullable=False, default="builtin"),  # builtin | custom
     Column("created_at", Float, nullable=False),
 )
@@ -239,6 +240,7 @@ def _migrate(eng) -> None:
             ("direction", "TEXT"),
             ("twist", "TEXT"),
             ("hidden_info", "TEXT"),
+            ("warnings", "JSON"),
         ],
     )
     _add(
@@ -738,7 +740,7 @@ def seed_puzzles(items: list[dict], *, refresh_existing: bool = False) -> int:
             content = {
                 **{key: p.get(key) for key in ("title", "type", "flavor", "difficulty", "surface",
                                                "truth", "core", "facts", "series")},
-                **{key: p.get(key) or [] for key in ("forbidden", "openers", "keystones", "accepted", "reject")},
+                **{key: p.get(key) or [] for key in ("forbidden", "openers", "keystones", "accepted", "reject", "warnings")},
                 "per_player": int(p.get("per_player") or 5),
             }
             current = existing.get(p["id"])

@@ -233,6 +233,10 @@
     if (p.per_player) meta.appendChild(el("span", "chip", `基准 ${p.per_player} 问`));
     tip.appendChild(meta);
     if (p.type) tip.appendChild(el("div", "pt-type", "类型 · " + p.type));
+    const warns = warningLabels(p);
+    if (warns.length) {
+      tip.appendChild(el("div", "pt-warn", `⚠ ${warns.join("、")}，带小孩或胆子小的建议换一碗。`));
+    }
     const lines = Array.isArray(p.surface) ? p.surface : String(p.surface || "").split("\n");
     lines.filter((line) => String(line).trim())
       .forEach((line) => tip.appendChild(el("p", "pt-line", line)));
@@ -288,11 +292,23 @@
   window.addEventListener("scroll", hidePuzzleTip, true);
   window.addEventListener("resize", hidePuzzleTip);
 
+  const WARN_LABEL = { "死亡": "含死亡情节", "超自然": "含超自然内容" };
+
+  function warningLabels(p) {
+    return (p.warnings || []).map((w) => WARN_LABEL[w] || w);
+  }
+
   function puzzleCard(p, click, detail = "", tipHint = "") {
     const card = el(click ? "button" : "article", "pcard");
     card.appendChild(el("div", "t", p.title));
     const tags = [...(p.series === "新手教程" ? [p.series] : [p.tradition, p.tone]), p.difficulty, `基准 ${p.per_player} 问`];
     card.appendChild(el("div", "meta", tags.filter(Boolean).join(" · ")));
+    const warns = warningLabels(p);
+    if (warns.length) {
+      const line = el("div", "pcard-warn");
+      warns.forEach((text) => line.appendChild(el("span", "", "⚠ " + text)));
+      card.appendChild(line);
+    }
     card.appendChild(el("div", "line", [].concat(p.surface || []).join(" ")));
     if (detail) card.appendChild(el("span", "puzzle-action", detail));
     if (click) card.onclick = click;
