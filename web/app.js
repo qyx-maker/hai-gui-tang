@@ -206,7 +206,89 @@
     return cards.filter((p) => selected.every(([field, value]) => !value || p[field] === value));
   }
 
-  function puzzleCard(p, click, detail = "") {
+  /* ---------------- 汤卡详情浮层 ----------------
+     鼠标悬停 / 键盘聚焦卡片时显示完整汤面和元信息。
+     只读 public_card 的公开字段，汤底永远不会进入浮层。 */
+
+  let tipTimer = 0;
+
+  function tipNode() {
+    let tip = $("#puzzleTip");
+    if (!tip) {
+      tip = el("div", "puzzle-tip");
+      tip.id = "puzzleTip";
+      tip.setAttribute("role", "tooltip");
+      tip.hidden = true;
+      document.body.appendChild(tip);
+    }
+    return tip;
+  }
+
+  function fillTip(tip, p, hint) {
+    tip.replaceChildren();
+    tip.appendChild(el("div", "pt-title", "《" + p.title + "》"));
+    const meta = el("div", "pt-meta");
+    [p.series, p.tradition, p.tone, p.difficulty].filter(Boolean)
+      .forEach((text) => meta.appendChild(el("span", "chip", text)));
+    if (p.per_player) meta.appendChild(el("span", "chip", `每人 ${p.per_player} 问`));
+    tip.appendChild(meta);
+    if (p.type) tip.appendChild(el("div", "pt-type", "类型 · " + p.type));
+    const lines = Array.isArray(p.surface) ? p.surface : String(p.surface || "").split("\n");
+    lines.filter((line) => String(line).trim())
+      .forEach((line) => tip.appendChild(el("p", "pt-line", line)));
+    if (hint) tip.appendChild(el("div", "pt-hint", hint));
+  }
+
+  function placeTip(card) {
+    const tip = tipNode();
+    const gap = 12;
+    const r = card.getBoundingClientRect();
+    const w = tip.offsetWidth;
+    const h = tip.offsetHeight;
+    let left = r.right + gap;
+    if (left + w > window.innerWidth - gap) left = r.left - w - gap;
+    if (left < gap) left = Math.max(gap, (window.innerWidth - w) / 2);
+    let top = r.top;
+    if (top + h > window.innerHeight - gap) top = Math.max(gap, window.innerHeight - h - gap);
+    tip.style.left = Math.round(left) + "px";
+    tip.style.top = Math.round(top) + "px";
+  }
+
+  function showPuzzleTip(card, p, hint) {
+    const tip = tipNode();
+    fillTip(tip, p, hint);
+    tip.hidden = false;
+    placeTip(card);
+    requestAnimationFrame(() => tip.classList.add("on"));
+  }
+
+  function hidePuzzleTip() {
+    clearTimeout(tipTimer);
+    const tip = $("#puzzleTip");
+    if (tip) {
+      tip.classList.remove("on");
+      tip.hidden = true;
+    }
+  }
+
+  function bindPuzzleTip(card, p, hint) {
+    card.addEventListener("mouseenter", () => {
+      clearTimeout(tipTimer);
+      tipTimer = setTimeout(() => showPuzzleTip(card, p, hint), 160);
+    });
+    card.addEventListener("mouseleave", hidePuzzleTip);
+    card.addEventListener("focus", () => showPuzzleTip(card, p, hint));
+    card.addEventListener("blur", hidePuzzleTip);
+    card.addEventListener("click", hidePuzzleTip);
+    card.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") hidePuzzleTip();
+    });
+  }
+
+  window.addEventListener("scroll", hidePuzzleTip, true);
+  window.addEventListener("resize", hidePuzzleTip);
+
+  function puzzleCard(p, click, detail = "", tipHint = "") {
     const card = el(click ? "button" : "article", "pcard");
     card.appendChild(el("div", "t", p.title));
     const tags = [...(p.series === "新手教程" ? [p.series] : [p.tradition, p.tone]), p.difficulty, `每人 ${p.per_player} 问`];
@@ -214,6 +296,9 @@
     card.appendChild(el("div", "line", [].concat(p.surface || []).join(" ")));
     if (detail) card.appendChild(el("span", "puzzle-action", detail));
     if (click) card.onclick = click;
+    // 鼠标悬停（或键盘聚焦）时给完整汤面和元信息，不包含汤底。
+    if (!click) card.tabIndex = 0;
+    bindPuzzleTip(card, p, tipHint || (click ? "点击开始" : "想玩这碗？先建房或进房，再在房间里选它"));
     return card;
   }
 
@@ -581,7 +666,8 @@
       const card = puzzleCard(p, () => {
         if (shared) send({type: "vote_soup", puzzle_id: p.id});
         else send({type: "start", puzzle_id: p.id});
-      }, shared ? s.vote ? `${own ? "已投 · " : ""}${count} 票` : "发起投票" : "房主直接开局");
+      }, shared ? s.vote ? `${own ? "已投 · " : ""}${count} 票` : "发起投票" : "房主直接开局",
+      shared ? (s.vote ? "点击投给这碗汤，截止前可改票" : "点击发起投票，票数最高自动开局") : "点击直接开局");
       card.disabled = !shared && (s.host !== S.me?.id || !!s.vote);
       if (shared && s.vote) card.setAttribute("aria-pressed", String(own));
       return card;
