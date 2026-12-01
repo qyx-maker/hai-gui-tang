@@ -541,7 +541,11 @@ async def check_private_completion() -> None:
         await room.guess(d.id, "最后一位的私密答案")
     assert room.phase == "revealed" and "最后一位的私密答案" not in str(room.snapshot())
     assert all(store.player_profile(p.user_id)["rank_rounds"] == 1 for p in (a, b, c, d))
+    result = room.private_state(a.id)["round_result"]
+    assert result["status"] == "ranked" and result["total"] == sum(result["breakdown"].values())
+    assert "round_result" not in room.snapshot()
     room.end_round(b.id)
+    assert room.private_state(a.id)["round_result"] == result
     assert store.player_profile(a.user_id)["rank_rounds"] == 1
     assert store.player_profile(a.user_id)["rank"]["name"] == "定段中"
     replay = Room("completion-replay")
@@ -551,6 +555,7 @@ async def check_private_completion() -> None:
     with patch.object(host, "judge_guess", AsyncMock(return_value={"matched": ["f4", "f5"]})):
         await replay.guess(again.id, "答对已看过的汤")
     assert again.solved and store.player_profile(a.user_id)["rank_rounds"] == 1
+    assert replay.private_state(again.id)["round_result"]["status"] == "replay"
     assert store.player_profile(a.user_id)["rounds"] == 1
     print("✓ 个人与组队通关、汤底私发、旁观禁言、结算及跨房复玩防刷")
 
@@ -596,10 +601,11 @@ def check_rank_placement() -> None:
     for _ in range(4):
         store.record_round(uid, 6, rank_score=9)
     assert store.player_profile(uid)["rank"]["remaining_rounds"] == 1
-    store.record_round(uid, 6, rank_score=9)
+    settlement = store.record_round(uid, 6, rank_score=9)["rank"]
     profile = store.player_profile(uid)
     assert profile["rounds"] == 6 and profile["best"] == 36
     assert profile["rank_rounds"] == 5 and profile["rank_avg"] == 9 and profile["rank"]["name"] == "苏卡达"
+    assert settlement == {"before": "定段中", "current": profile["rank"], "avg": 9}
     print("✓ 旧战绩保留，五局贡献定段，单局贡献最高 20 分")
 
 

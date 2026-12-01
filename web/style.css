@@ -85,7 +85,10 @@ header{
 .room-roster summary::marker{color:var(--amber)}
 .room-roster summary:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
 .room-roster-count{margin-left:8px;font-size:12px;color:var(--dim)}
+.room-connection{margin:0;padding:8px 16px;background:var(--panel2);color:var(--amber);
+  border-bottom:1px solid var(--line);font-size:13px}
 .room-roster ul{display:flex;flex-wrap:wrap;gap:6px 8px;list-style:none;margin:0;padding:0 0 10px;max-height:104px;overflow:auto}
+#roomInvite{margin:0 8px 9px 0;min-height:36px}
 .room-member{display:flex;align-items:center;gap:6px;padding:3px 9px;border:1px solid var(--line);border-radius:10px;background:var(--panel2);font-size:12px;max-width:100%}
 .room-member::before{content:"";width:6px;height:6px;flex:none;border-radius:50%;background:var(--green)}
 .room-member.offline::before{background:var(--dim)}
@@ -106,6 +109,12 @@ header{
 .chip.amber{color:var(--amber);border-color:rgba(217,160,91,.28)}
 .pcard .line{margin-top:10px;font-size:12.5px;color:var(--dim);line-height:1.6;
   display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.puzzle-entry{display:flex;flex-direction:column;min-width:0;background:var(--panel);
+  border:1px solid var(--line);border-radius:var(--radius)}
+.puzzle-entry:focus-within,.puzzle-entry:hover{border-color:var(--amber)}
+.puzzle-entry .pcard{flex:1;border:0;transform:none}
+.puzzle-entry .puzzle-preview-btn{align-self:stretch;min-height:40px;margin:0 12px 10px;
+  text-align:left;color:var(--amber)}
 
 /* 汤卡悬停详情：完整汤面 + 元信息，不含汤底 */
 .puzzle-tip{
@@ -116,14 +125,15 @@ header{
 }
 .puzzle-tip.on{opacity:1;transform:none}
 .puzzle-tip .pt-title{font-family:"Songti SC",serif;font-size:18px;letter-spacing:.05em}
-.puzzle-tip .pt-meta{margin-top:9px;display:flex;gap:6px;flex-wrap:wrap}
-.puzzle-tip .pt-type{margin-top:8px;font-size:11.5px;color:var(--dim);letter-spacing:.02em}
-.puzzle-tip .pt-warn{margin-top:9px;font-size:11.5px;line-height:1.55;color:var(--red)}
+:is(.puzzle-tip,.puzzle-public-content) .pt-meta{margin-top:9px;display:flex;gap:6px;flex-wrap:wrap}
+:is(.puzzle-tip,.puzzle-public-content) .pt-type{margin-top:8px;font-size:12px;color:var(--dim)}
+:is(.puzzle-tip,.puzzle-public-content) .pt-warn{margin-top:9px;font-size:12px;line-height:1.55;color:var(--red)}
 
 /* 内容提示：死亡 / 超自然 */
 .pcard-warn{margin-top:8px;display:flex;gap:6px;flex-wrap:wrap}
 .pcard-warn span{font-size:11px;color:var(--red);border:1px solid rgba(217,115,107,.45);border-radius:999px;padding:1px 8px}
 .puzzle-tip .pt-line{margin:11px 0 0;font-size:13px;line-height:1.7;color:var(--text)}
+.puzzle-public-content .pt-line{margin:14px 0 0;line-height:1.8;overflow-wrap:anywhere}
 .puzzle-tip .pt-hint{margin-top:13px;padding-top:9px;border-top:1px dashed var(--line);font-size:11.5px;color:var(--dim)}
 @media (hover:none){.puzzle-tip{display:none !important}}
 
@@ -140,6 +150,14 @@ header{
 .surface .stitle{font-family:"Songti SC",serif;font-size:20px;letter-spacing:.1em;margin-bottom:14px;color:var(--amber)}
 .surface p{margin:0 0 7px;font-size:15.5px;line-height:1.85;color:#ddd8ce}
 .surface p:last-child{margin-bottom:0}
+.round-result{margin:16px 0;padding:18px;border:1px solid var(--line);
+  border-top:2px solid var(--amber);border-radius:var(--radius);background:var(--panel)}
+.round-result h3{font-size:21px}
+.round-result p{margin:6px 0}
+.round-result-label,.round-result-split{font-size:13px;color:var(--dim)}
+.round-result-total{display:block;margin-top:12px;color:var(--amber);font-size:22px}
+.round-result-rank{font-weight:650;color:var(--text)}
+.round-result .primary{width:auto;margin-top:12px;padding:9px 17px}
 
 /* ---------- feed ---------- */
 .feed{display:flex;flex-direction:column;gap:12px;padding:14px 0 8px}
@@ -149,6 +167,7 @@ header{
   background:radial-gradient(ellipse at 28% 26%,#86502a 0 8%,transparent 9%),
     radial-gradient(ellipse at 77% 58%,#694129 0 11%,transparent 12%),#35241b}
 .prank-splat{display:inline-block;margin:15px;font-size:clamp(44px,10vw,78px);line-height:1.15}
+.prank-cover-hit .prank-splat{animation:prank-splat-hit 450ms 750ms both}
 .prank-setting{display:flex;align-items:center;gap:8px;padding:0 12px 10px;color:var(--dim);font-size:13px}
 .prank-setting input{width:auto;accent-color:var(--amber)}
 .prank-notice{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;
@@ -174,8 +193,14 @@ header{
   color:#ffc87a;animation:prank-burst 1250ms ease-out both}
 .prank-burst span{display:block;font-size:43px;line-height:1}
 .prank-burst b{display:block;margin-top:2px;font-size:14px;text-shadow:0 1px 4px #20140c}
-.prank-burst::before{content:"";position:absolute;left:43%;top:20%;width:7px;height:7px;
-  border-radius:50%;background:#b37244;box-shadow:-28px -10px #e2a05c,22px -15px #b37244,31px 10px #e2a05c,-25px 14px #b37244}
+.prank-spray{position:absolute;left:82%;top:49%;z-index:2}
+.prank-drop{position:absolute;width:8px;height:6px;border-radius:75% 40% 60% 50%;
+  background:#e5a66b;animation:prank-spray 440ms 760ms ease-out both}
+.prank-wash-scene{border-color:#426881;background:#142531}
+.prank-wash-scene .prank-target{right:34%}
+.prank-wash-scene :is(.prank-burst,.prank-spray){left:50%;top:39%}
+.prank-wash-scene .prank-burst{color:#a7e0ff;animation:prank-water 1000ms 85ms both}
+.prank-wash-scene .prank-drop{background:#9deaff;animation-delay:205ms}
 @keyframes prank-scene{from{opacity:0} 8%,88%{opacity:1} to{opacity:0}}
 @keyframes prank-throw{
   0%,22%,100%{transform:none} 15%{transform:translateX(-17px) rotate(-29deg)}
@@ -198,9 +223,25 @@ header{
   68%{opacity:1;transform:translate(-50%,-50%) scale(1.25)}
   90%,100%{opacity:1;transform:translate(-50%,-50%) scale(1)}
 }
+@keyframes prank-spray{
+  from{opacity:0;transform:rotate(var(--angle)) translateX(3px) scale(.5)}
+  22%{opacity:1}
+  to{opacity:0;transform:rotate(var(--angle)) translateX(var(--distance)) rotate(40deg) scale(.7)}
+}
+@keyframes prank-splat-hit{
+  0%,100%{transform:none}
+  32%{transform:rotate(-15deg) scale(1.35,.8)}
+  65%{transform:rotate(9deg) scale(.92,1.12)}
+}
+@keyframes prank-water{
+  0%{opacity:0;transform:translate(-50%,-110%) scale(.7)}
+  27%{opacity:1;transform:translate(-50%,-50%) scale(1.13)}
+  80%,100%{opacity:1;transform:translate(-50%,-50%)}
+}
 @media(prefers-reduced-motion:reduce){
-  .prank-scene,.prank-gesture,.prank-recoil,.prank-burst{animation:none}
-  .prank-flight{display:none}
+  .prank-scene,.prank-gesture,.prank-recoil,.prank-burst,.prank-wash-scene .prank-burst,
+  .prank-cover-hit .prank-splat{animation:none}
+  .prank-flight,.prank-spray{display:none}
   .prank-burst{top:22%;transform:translate(-50%,-50%) scale(.8)}
 }
 .item{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px;
@@ -393,10 +434,16 @@ footer{border-top:1px solid var(--line);background:rgba(13,15,19,.85);backdrop-f
 .modal .msg{margin:0;min-height:0}
 
 /* ==================== 玩家反馈 ==================== */
-#feedbackDialog,#prankDialog,#recapDialog{width:min(440px,calc(100% - 28px));max-height:calc(100dvh - 28px);
+#feedbackDialog,#prankDialog,#recapDialog,#puzzlePreview,#roomInviteDialog{width:min(440px,calc(100% - 28px));max-height:calc(100dvh - 28px);
   margin:auto;padding:22px;color:var(--text);background:var(--panel);
   border:1px solid var(--line);border-radius:16px}
-#feedbackDialog::backdrop,#prankDialog::backdrop,#recapDialog::backdrop{background:rgba(0,0,0,.62)}
+#feedbackDialog::backdrop,#prankDialog::backdrop,#recapDialog::backdrop,#puzzlePreview::backdrop,#roomInviteDialog::backdrop{background:rgba(0,0,0,.62)}
+#puzzlePreview{width:min(560px,calc(100% - 28px))}
+.puzzle-preview-head{display:flex;align-items:start;justify-content:space-between;gap:12px}
+.puzzle-preview-head h3{margin:0;font:22px/1.35 "Songti SC",serif;overflow-wrap:anywhere}
+.puzzle-preview-head button{min-height:40px;white-space:nowrap}
+#roomInviteDialog label{display:block;margin-top:14px;font-size:13px}
+#roomInviteLink{width:100%;margin:6px 0 12px}
 #recapDialog{width:min(610px,calc(100% - 28px))}
 .recap-heading{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
 #recapDraft,#recapRead{display:grid;gap:9px}

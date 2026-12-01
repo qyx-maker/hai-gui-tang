@@ -1171,11 +1171,14 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     action = room.throw_prank(pid, target_id, expected_cost=cost)
                     await broadcast(room, prank_action={
                         "type": "prank_action", "round_id": room.round_id,
-                        "thrower": action["name"], "target": action["target_name"],
+                        "thrower": action["name"], "target": action["target_name"], "target_id": target_id,
                     })
                 elif kind == "prank_wash":
-                    room.wash_prank(pid)
-                    await broadcast(room)
+                    action = room.wash_prank(pid)
+                    await broadcast(room, prank_action={
+                        "type": "prank_action", "round_id": room.round_id,
+                        "action": "wash", "target": action["name"], "target_id": pid,
+                    })
                 elif kind in ("give_up", "reveal"):
                     room.give_up(pid)
                     await broadcast(room)

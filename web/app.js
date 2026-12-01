@@ -13,6 +13,7 @@
     token: localStorage.getItem("hgt.token") || "",
     me: null,
     ws: null,
+    roomReady: false,
     state: null,
     room: null,
     view: "auth",
@@ -59,18 +60,29 @@
   }
 
   function send(obj) {
-    if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify(obj));
+    if (!S.roomReady || S.ws?.readyState !== WebSocket.OPEN) {
+      if (!S.leaving) toast("房间连接未就绪，请稍后再试");
+      return false;
+    }
+    S.ws.send(JSON.stringify(obj));
+    return true;
   }
 
   /* ---------------- 视图 ---------------- */
 
   function show(view) {
     S.view = view;
+    if (view === "auth" || view === "home") {
+      S.privateRound = {};
+      renderRoundResult();
+    }
     if (view !== "game") {
       $("#prankDialog").close();
       $("#recapDialog").close();
+      $("#roomInviteDialog").close();
       clearPrankActions();
     }
+    $("#puzzlePreview").close();
     $("#auth").hidden = view !== "auth";
     $("#home").hidden = view !== "home";
     $("#app").hidden = view !== "game";
@@ -193,8 +205,17 @@
     $("#whoTag").textContent = S.me.username + (S.me.role === "admin" ? " · 管理员" : "");
     $("#adminBtn").hidden = S.me.role !== "admin";
     $("#refreshBtn").hidden = S.me.role !== "admin";
+    const url = new URL(location.href);
+    const code = url.searchParams.get("room");
+    const invited = /^[a-z0-9]{6}$/.test(code);
+    if (invited) {
+      url.searchParams.delete("room");
+      history.replaceState(null, "", url);
+    }
     show("home");
-    await showHomeMode(mode);
+    const loading = showHomeMode(invited ? "hall" : mode);
+    if (invited) openPwd(null, code);
+    await loading;
   }
 
   const catalogFilters = [
@@ -237,9 +258,8 @@
     return tip;
   }
 
-  function fillTip(tip, p, hint) {
+  function fillPuzzleDetails(tip, p, hint) {
     tip.replaceChildren();
-    tip.appendChild(el("div", "pt-title", "《" + p.title + "》"));
     const meta = el("div", "pt-meta");
     [p.series, p.tradition, p.tone, p.difficulty].filter(Boolean)
       .forEach((text) => meta.appendChild(el("span", "chip", text)));
@@ -247,7 +267,7 @@
     tip.appendChild(meta);
     if (p.type) tip.appendChild(el("div", "pt-type", "类型 · " + p.type));
     if (isMature(p)) {
-      tip.appendChild(el("div", "pt-warn", "⚠ 本汤题材偏重，可能引起不适；带小孩或胆子小的建议换一碗。"));
+      tip.appendChild(el("div", "pt-warn", "⚠ 题材偏重，可按同桌偏好换题。"));
     }
     const lines = Array.isArray(p.surface) ? p.surface : String(p.surface || "").split("\n");
     lines.filter((line) => String(line).trim())
@@ -272,7 +292,8 @@
 
   function showPuzzleTip(card, p, hint) {
     const tip = tipNode();
-    fillTip(tip, p, hint);
+    fillPuzzleDetails(tip, p, hint);
+    tip.prepend(el("div", "pt-title", "《" + p.title + "》"));
     tip.hidden = false;
     placeTip(card);
     requestAnimationFrame(() => tip.classList.add("on"));
@@ -328,8 +349,23 @@
     return card;
   }
 
+  function withPuzzlePreview(p, card) {
+    const entry = el("div", "puzzle-entry");
+    const preview = el("button", "ghost puzzle-preview-btn", "看完整汤面");
+    preview.type = "button";
+    preview.setAttribute("aria-label", `看完整汤面 · ${p.title}`);
+    preview.onclick = () => {
+      hidePuzzleTip();
+      $("#puzzlePreviewTitle").textContent = p.title;
+      fillPuzzleDetails($("#puzzlePreviewBody"), p);
+      $("#puzzlePreview").showModal();
+    };
+    entry.append(card, preview);
+    return entry;
+  }
+
   function renderCatalog() {
-    const cards = filteredCards("hall", S.catalog?.hall || []).map((p) => puzzleCard(p));
+    const cards = filteredCards("hall", S.catalog?.hall || []).map((p) => withPuzzlePreview(p, puzzleCard(p)));
     $("#hallCatalog").replaceChildren(...(cards.length ? cards : [el("p", "hint", "没有匹配的汤。")]));
   }
 
@@ -343,7 +379,7 @@
       if (!S.token) return;
       S.catalog = result;
       $("#tutorialPuzzles").replaceChildren(...result.tutorials.map((p) =>
-        puzzleCard(p, () => enterRoom("", "", "新手练习", p.id), "单人练习")));
+        withPuzzlePreview(p, puzzleCard(p, () => enterRoom("", "", "新手练习", p.id), "单人练习"))));
       updateCatalogFilters("hall", result.hall);
       renderCatalog();
     } catch (error) {
@@ -443,18 +479,39 @@
     }
   }
 
-  function openPwd(r = null) {
+  function openPwd(r = null, code = "") {
     S.pendingRoom = r;
     $("#pwdTitle").textContent = r ? r.name : "加入房间";
     $("#pwdDesc").textContent = r ? "这个房间设有口令。" : "";
     $("#joinCode").hidden = !!r;
-    $("#joinCode").value = "";
+    $("#joinCode").value = code;
     $("#pwdInput").value = "";
     $("#pwdMsg").textContent = "";
     $("#pwdGo").disabled = false;
     $("#pwdModal").hidden = false;
-    (r ? $("#pwdInput") : $("#joinCode")).focus();
+    (r || code ? $("#pwdInput") : $("#joinCode")).focus();
   }
+
+  $("#roomInvite").onclick = () => {
+    const url = new URL("/", location.href);
+    url.searchParams.set("room", S.room.code);
+    $("#roomInviteLink").value = url.href;
+    $("#roomInviteStatus").textContent = "";
+    $("#roomInviteDialog").showModal();
+  };
+
+  $("#roomInviteCopy").onclick = async () => {
+    const link = $("#roomInviteLink");
+    const status = $("#roomInviteStatus");
+    try {
+      await navigator.clipboard.writeText(link.value);
+      status.textContent = "已复制";
+    } catch {
+      link.focus();
+      link.select();
+      status.textContent = "链接已选中，可手动复制";
+    }
+  };
 
   function submitPwd() {
     const r = S.pendingRoom;
@@ -473,6 +530,8 @@
   /* ---------------- WebSocket ---------------- */
 
   function closeWs() {
+    S.roomReady = false;
+    $("#roomConnection").hidden = true;
     if (S.ws) {
       S.ws.onclose = null;
       S.ws.onmessage = null;
@@ -485,8 +544,9 @@
     }
   }
 
-  function enterRoom(code, password, name, tutorialId = null) {
+  function enterRoom(code, password, name, tutorialId = null, reconnecting = false) {
     closeWs();
+    $("#roomConnection").hidden = !reconnecting;
     S.room = { code, password, name, tutorialId };
     S.leaving = false;
     const proto = location.protocol === "https:" ? "wss" : "ws";
@@ -494,7 +554,9 @@
       `${proto}://${location.host}/ws?token=${encodeURIComponent(S.token)}`
     );
     S.ws = ws;
-    ws.onopen = () => send(tutorialId ? { type: "tutorial", puzzle_id: tutorialId } : { type: "enter", room: code, password });
+    ws.onopen = () => ws.send(JSON.stringify(
+      tutorialId ? { type: "tutorial", puzzle_id: tutorialId } : { type: "enter", room: code, password }
+    ));
     ws.onmessage = (ev) => {
       if (S.ws !== ws) return;
       let msg;
@@ -503,32 +565,41 @@
       } catch {
         return;
       }
-      onWs(msg);
+      onWs(msg, reconnecting);
     };
-    ws.onclose = () => {
+    ws.onclose = (event) => {
       if (S.ws !== ws) return;
       S.ws = null;
+      S.roomReady = false;
       if (!$("#pwdModal").hidden) {
         $("#pwdGo").disabled = false;
         $("#pwdMsg").textContent = "连接中断，请重试";
       }
       const inRoom = () => S.view === "game" || (S.view === "creator" && S.creatorRoom?.back === "game");
       if (inRoom() && S.room?.practice) {
+        toast("练习连接中断，可以重新开始单人练习");
         enterHome("tutorial");
         return;
       }
+      if (inRoom() && event.code === 4002) {
+        toast("此账号已在另一处打开房间");
+        enterHome();
+        return;
+      }
       if (inRoom() && S.room && !S.leaving) {
-        toast("连接断开，2 秒后重连…");
+        $("#roomConnection").hidden = false;
+        if (S.state) renderComposer(S.state);
+        const room = S.room;
         setTimeout(() => {
-          if (inRoom() && S.room && !S.ws) {
-            enterRoom(S.room.code, S.room.password, S.room.name);
+          if (inRoom() && S.room === room && !S.ws && !S.leaving) {
+            enterRoom(room.code, room.password, room.name, null, true);
           }
         }, 2000);
       }
     };
   }
 
-  function onWs(msg) {
+  function onWs(msg, reconnecting) {
     switch (msg.type) {
       case "hello":
         S.me = { ...S.me, id: msg.player_id, name: msg.name, role: msg.role };
@@ -538,13 +609,17 @@
         S.puzzles = null;
         $("#puzzleList").replaceChildren();
         $("#roomRoster").hidden = true;
-        $("#pzSearch").value = "";
-        for (const [suffix] of catalogFilters) $(`#lobby${suffix}`).value = "";
+        if (!reconnecting) {
+          $("#pzSearch").value = "";
+          for (const [suffix] of catalogFilters) $(`#lobby${suffix}`).value = "";
+        }
         $("#roomTag").textContent = " " + msg.name;
         $("#pwdModal").hidden = true;
         if (S.view !== "creator") show("game");
         break;
       case "state":
+        S.roomReady = true;
+        $("#roomConnection").hidden = true;
         if (msg.puzzles_changed) S.puzzles = null;
         S.privateRound = msg.private || {};
         render(msg.state);
@@ -562,12 +637,17 @@
             msg.id === recapUI.current) renderRecapContent(msg);
         break;
       case "prank_action":
-        if (S.view === "game" && S.state?.round_id === msg.round_id) {
+        if (S.view === "game" && S.state?.round_id === msg.round_id && S.state.pranks_enabled) {
           prankActions.push(msg);
           if (prankTimer === null) playPrankAction();
         }
         break;
       case "error":
+        if (reconnecting && !S.roomReady) {
+          toast("未能回到房间。" + msg.message);
+          enterHome();
+          break;
+        }
         if ($("#recapDialog").open) {
           const error = $("#recapError");
           error.textContent = msg.message;
@@ -618,6 +698,7 @@
     const stick = nearBottom($("#center"));
     const key = `${s.room}|${s.phase}|${s.round_id || ""}`;
     if (key !== S.lastKey) {
+      $("#puzzlePreview").close();
       clearPrankActions();
       $("#roomRoster").open = s.phase === "lobby";
       clearTimeout(S.giveUpTimer);
@@ -654,12 +735,79 @@
       renderReveal();
     }
 
+    renderRoundResult(s);
     renderSide(s);
     renderComposer(s);
     renderPranks(s);
     renderRecap(s);
-    if (stick) scrollDown();
+    if (stick && !isLobby) scrollDown();
   }
+
+  function renderRoundResult(s) {
+    const result = S.privateRound.round_result;
+    const box = $("#roundResult");
+    const body = $("#roundResultBody");
+    $("#roundResultOpen").hidden = !result;
+    box.hidden = !result;
+    if (!result) {
+      if (body.dataset.roundId) {
+        body.replaceChildren();
+        delete body.dataset.roundId;
+      }
+      return;
+    }
+    const inLobby = s.phase === "lobby";
+    const parent = $(inLobby ? "#lobby" : "#play");
+    if (box.parentElement !== parent) {
+      if (inLobby) {
+        parent.prepend(box);
+        $("#center").scrollTop = 0;
+      } else {
+        parent.appendChild(box);
+      }
+    }
+    if (body.dataset.roundId !== result.round_id) {
+      body.dataset.roundId = result.round_id;
+      body.replaceChildren(el("p", "round-result-label",
+        `《${result.title}》 · ${result.solved ? "已通关 · " : ""}局内 ${result.score} 分`));
+      if (result.status === "ranked") {
+        const { current, before, avg } = result.rank;
+        const advancement = before === current.name ? current.name : `${before} → ${current.name}`;
+        const progress = current.remaining_rounds
+          ? `${current.note}，还差 ${current.remaining_rounds} 局完成定段。`
+          : current.next
+            ? `场均 ${avg}，达到 ${current.next.at} 升为「${current.next.name}」。`
+            : `场均 ${avg}，已达最高段位。`;
+        body.append(
+          el("strong", "round-result-total", `排位贡献 ${result.total} / 20`),
+          el("p", "round-result-split", [
+            `必解点 ${result.breakdown.discovery}`, `问法 ${result.breakdown.quality}`,
+            `讨论 ${result.breakdown.talk}`, `完赛 ${result.breakdown.completion}`,
+          ].join(" · ")),
+          el("p", "round-result-rank", advancement),
+          el("p", "round-result-label", progress),
+        );
+      } else {
+        const reasons = {
+          gave_up: "本局已放弃，排位场次保持不变。",
+          replay: "已知汤底或作者复玩，本次只计局内积分。",
+          no_contribution: "本局没有有效推理贡献，排位场次保持不变。",
+          ended_early: "房主提前结束，本局只记普通战绩。",
+          unavailable: "暂时无法确认战绩是否保存，可在个人主页查看。",
+        };
+        body.appendChild(el("p", "round-result-label", reasons[result.status]));
+      }
+    }
+    const isHost = S.me?.id === s.host;
+    $("#roundResultNext").hidden = inLobby || !isHost;
+    $("#roundResultWait").hidden = inLobby || isHost;
+  }
+
+  $("#roundResultOpen").onclick = () => {
+    $("#roundResult").scrollIntoView({block: "center"});
+    $("#roundResultTitle").focus({preventScroll: true});
+  };
+  $("#roundResultNext").onclick = () => send({type: "end"});
 
   function renderRoomRoster(s) {
     const roster = $("#roomRoster");
@@ -730,7 +878,7 @@
       shared ? (s.vote ? "点击投给这碗汤，截止前可改票" : "点击发起投票，票数最高自动开局") : "点击直接开局");
       card.disabled = !shared && (s.host !== S.me?.id || !!s.vote);
       if (shared && s.vote) card.setAttribute("aria-pressed", String(own));
-      return card;
+      return withPuzzlePreview(p, card);
     });
     $("#puzzleList").replaceChildren(...(cards.length ? cards : [el("p", "hint", "没有匹配的汤。")]));
     renderVote(s);
@@ -838,7 +986,7 @@
     }
 
     if (item.kind === "prank") {
-      return el("div", "system prank-log", `💩 ${item.text}`);
+      return el("div", "system prank-log", `${item.action === "wash" ? "💧" : "💩"} ${item.text}`);
     }
 
     if (item.kind === "system" || item.kind === "hint") {
@@ -933,11 +1081,11 @@
         const back = el("button", "", "返回新手教程");
         back.onclick = () => send({type: "leave"});
         act.appendChild(back);
-      } else if (isHost) {
-        const again = el("button", "", "再来一碗 · 回大厅");
+      } else if (isHost && !S.privateRound.round_result) {
+        const again = el("button", "", "选下一碗");
         again.onclick = () => send({ type: "end" });
         act.appendChild(again);
-      } else {
+      } else if (!S.privateRound.round_result) {
         const wait = el("button", "", "等房主开下一碗");
         wait.disabled = true;
         act.appendChild(wait);
@@ -1052,7 +1200,7 @@
       line.appendChild(el("b", "", "讨论区。"));
       line.appendChild(document.createTextNode("讨论不耗问数。觉得哪句有价值，点它右上角的「值得一判」。"));
       $("#askInput").disabled = false;
-      $("#askBtn").disabled = false;
+      $("#askBtn").disabled = !S.roomReady;
       $("#askInput").placeholder = "说说你的思路，比如「这两条线索可能是一回事」";
       $("#askBtn").textContent = "讨论";
       $("#guessBtn").textContent = "交答案";
@@ -1065,14 +1213,14 @@
     if (guessing) {
       line.textContent = "答案只交给主持人；共同作答时，受邀队友可以先确认。";
     } else if (available > 0) {
-      line.textContent = `可直接提问，${s.pranks_enabled ? "你" : "全场"}还可提交 ${available} 问。`;
+      line.textContent = `你还可提交 ${available} 问。`;
     } else {
       line.textContent = s.asks_pending ? "剩余问数正在判定。你也可以先讨论或交答案。" : "提问次数已用完，可以讨论或交答案。";
     }
 
     const canSend = guessing || available > 0;
     $("#askInput").disabled = !canSend;
-    $("#askBtn").disabled = !canSend;
+    $("#askBtn").disabled = !canSend || !S.roomReady;
     $("#askInput").placeholder =
       S.composeMode === "guess"
         ? "写下你认为能解释汤面的关键推理"
@@ -1262,29 +1410,49 @@
     prankTimer = null;
     prankActions.length = 0;
     $("#prankStage").replaceChildren();
+    $("#prankCover").classList.remove("prank-cover-hit");
   }
 
   function playPrankAction() {
     const action = prankActions.shift();
     if (!action) return;
-    const scene = el("div", "prank-scene");
-    const thrower = el("div", "prank-actor prank-thrower");
-    thrower.append(el("span", "prank-gesture", "✊"), el("b", "", action.thrower));
+    const wash = action.action === "wash";
+    const scene = el("div", wash ? "prank-scene prank-wash-scene" : "prank-scene");
     const target = el("div", "prank-actor prank-target");
-    target.append(el("span", "prank-recoil", "😳"), el("b", "", action.target));
+    target.append(el("span", "prank-recoil", wash ? "✨" : "😳"), el("b", "", action.target));
+    if (!wash) {
+      const thrower = el("div", "prank-actor prank-thrower");
+      thrower.append(el("span", "prank-gesture", "✊"), el("b", "", action.thrower));
+      scene.append(thrower, el("span", "prank-flight", "💩"));
+    }
     const burst = el("div", "prank-burst");
-    burst.append(el("span", "", "💥"), el("b", "", "命中"));
-    scene.append(thrower, target, el("span", "prank-flight", "💩"), burst);
+    burst.append(el("span", "", wash ? "💦" : "💥"), el("b", "", wash ? "清洗成功" : "命中"));
+    const spray = el("div", "prank-spray");
+    for (let index = 0; index < 8; index++) {
+      const drop = el("i", "prank-drop");
+      drop.style.setProperty("--angle", `${index * 45}deg`);
+      drop.style.setProperty("--distance", `${25 + index % 3 * 9}px`);
+      spray.appendChild(drop);
+    }
+    scene.append(target, spray, burst);
     const stage = $("#prankStage");
+    const cover = $("#prankCover");
+    cover.classList.remove("prank-cover-hit");
+    if (!wash && action.target_id === S.me?.id) {
+      void cover.offsetWidth;
+      cover.classList.add("prank-cover-hit");
+    }
     stage.replaceChildren(scene);
     prankTimer = setTimeout(() => {
       stage.replaceChildren();
+      cover.classList.remove("prank-cover-hit");
       prankTimer = null;
       playPrankAction();
     }, 1250);
   }
 
   function renderPranks(s) {
+    if (!s.pranks_enabled && prankTimer !== null) clearPrankActions();
     const info = S.privateRound.pranks;
     const targets = info ? eligibleTeammates(s) : [];
     const active = info && ownSeat()?.online && !amWatching();
@@ -1675,6 +1843,7 @@
     };
   }
   $("#recapStart").onclick = () => {
+    if (!send({type: "recap_prepare"})) return;
     recapUI.clues = null;
     $("#recapDraft").reset();
     $("#recapPeopleList").replaceChildren();
@@ -1682,22 +1851,21 @@
     $("#recapPickList").replaceChildren();
     recapPanel("draft");
     renderRecapDraft();
-    send({type: "recap_prepare"});
   };
   $("#recapDraft").onchange = renderRecapDraft;
   $("#recapDraft").onsubmit = (event) => {
     event.preventDefault();
     if ($("#recapSubmit").disabled) return;
     $("#recapError").hidden = true;
-    recapUI.creating = (S.privateRound.recaps || []).find((recap) => recap.mine)?.id || "";
-    renderRecapDraft();
-    send({
+    if (!send({
       type: "recap_create",
       round_id: S.state.round_id,
       everyone: $("#recapScope").value === "everyone",
       invitees: recapChecked("#recapPeopleList"),
       selected: $("#recapMode").value === "custom" ? recapChecked("#recapPickList").map(Number) : null,
-    });
+    })) return;
+    recapUI.creating = (S.privateRound.recaps || []).find((recap) => recap.mine)?.id || "";
+    renderRecapDraft();
   };
   $("#recapMessageForm").onsubmit = (event) => {
     event.preventDefault();
@@ -1705,7 +1873,7 @@
     const text = input.value.trim();
     if (!text || $("#recapSend").disabled) return;
     $("#recapError").hidden = true;
-    send({type: "recap_message", id: recapUI.current, text});
+    if (!send({type: "recap_message", id: recapUI.current, text})) return;
     input.value = "";
   };
   $("#prankEnabled").onchange = (event) => {
@@ -1719,8 +1887,9 @@
   $("#prankForm").onsubmit = (event) => {
     event.preventDefault();
     if ($("#prankThrow").disabled || !$("#prankTarget").value) return;
-    send({type: "prank_throw", target: $("#prankTarget").value, cost: S.privateRound.pranks.throw_cost});
-    $("#prankDialog").close();
+    if (send({type: "prank_throw", target: $("#prankTarget").value, cost: S.privateRound.pranks.throw_cost})) {
+      $("#prankDialog").close();
+    }
   };
   $("#prankWash").onclick = () => send({type: "prank_wash"});
 
@@ -1940,10 +2109,10 @@
     if (S.composeMode === "guess" && S.groupMode && eligibleTeammates(S.state).length) {
       const teammates = eligibleTeammates(S.state).map((p) => p.id).filter((id) => S.teammates.has(id));
       if (!teammates.length) return toast("选至少一位共同作答的队友");
-      send({ type: "group_answer", text, teammates });
+      if (!send({ type: "group_answer", text, teammates })) return;
     } else {
       if (S.composeMode === "guess" && S.groupMode) return toast("当前没有可邀请的队友");
-      send({ type: S.composeMode === "guess" ? "guess" : S.composeMode === "talk" ? "talk" : "ask", text });
+      if (!send({ type: S.composeMode === "guess" ? "guess" : S.composeMode === "talk" ? "talk" : "ask", text })) return;
     }
     input.value = "";
     input.style.height = "auto";
@@ -1952,7 +2121,7 @@
 
   $("#askBtn").onclick = submitAsk;
   $("#askInput").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       submitAsk();
     }

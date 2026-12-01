@@ -9,7 +9,7 @@ from uuid import uuid4
 from dataclasses import dataclass, field
 
 from . import host, puzzles, store
-from .ranks import contribution_score
+from .ranks import contribution_breakdown
 
 log = logging.getLogger("haiguitang")
 
@@ -165,6 +165,7 @@ class Room:
         self.broadcast_lock = asyncio.Lock()
         self.touched = time.time()
         self.settled = False
+        self.round_results: dict[str, dict] = {}
         self.group_answer: GroupAnswer | None = None
         self.recaps: dict[str, Recap] = {}
         self.ranked_keys: set[str] = set()
@@ -358,6 +359,7 @@ class Room:
         self.started_at = time.time()
         self.notice = ""
         self.settled = False
+        self.round_results.clear()
         self._push("system", f"本局《{puzzle['title']}》开始 · {puzzle['difficulty']}汤 · 全场 {self.budget} 问，每人最多 {self.cap} 问")
         self._push("system", "所有玩家都可以随时提问，主持人分别作答与记分。也可以在讨论区商量，点「值得一判」再计讨论分。")
         return self.snapshot()
@@ -432,7 +434,7 @@ class Room:
             name=player.name, target_name=target.name,
         )
 
-    def wash_prank(self, pid: str) -> None:
+    def wash_prank(self, pid: str) -> dict:
         player = self._prank_player(pid)
         if not player.prank_splats:
             raise ValueError("聊天框现在是干净的")
@@ -440,6 +442,7 @@ class Room:
             raise ValueError(f"清水清洗需要 {PRANK_WASH_COST} 次个人问数")
         self._spend_prank_asks(player, PRANK_WASH_COST)
         player.prank_splats = 0
+        return self._push("prank", f"{player.name} 冲干净了聊天框。", name=player.name, action="wash")
 
     def _cancel_questions(self, player: Player) -> None:
         self.pending_questions.difference_update([q for q in self.pending_questions if q.player is player])
@@ -935,20 +938,32 @@ class Room:
 
         keys = puzzles.completion_keys(self.puzzle)
         for p in (*self.players.values(), *self.departed.values()):
-            if p.asks <= 0 and p.score <= 0 and not p.ranked_facts:
-                continue
+            result = {
+                "round_id": self.round_id, "title": self.puzzle["title"], "score": p.score,
+                "solved": p.solved, "status": "unavailable",
+            }
+            self.round_results[p.id] = result
             try:
-                if p.gave_up or p.replay or self._already_knows(p):
+                if p.gave_up:
+                    result["status"] = "gave_up"
                     continue
-                store.record_round(
-                    p.user_id,
-                    p.score,
-                    p.best_q if p.best >= 2 else "",
-                    weight,
-                    rank_score=contribution_score(
-                        len(p.ranked_facts), len(keys), p.question_quality, p.talk_score, p.completion_bonus,
-                    ) if ranked or p.solved else None,
+                if p.replay or self._already_knows(p):
+                    result["status"] = "replay"
+                    continue
+                if p.asks <= 0 and p.score <= 0 and not p.ranked_facts:
+                    result["status"] = "no_contribution"
+                    continue
+                breakdown = contribution_breakdown(
+                    len(p.ranked_facts), len(keys), p.question_quality, p.talk_score, p.completion_bonus,
+                ) if ranked or p.solved else None
+                rank_score = sum(breakdown.values()) if breakdown is not None else None
+                saved = store.record_round(
+                    p.user_id, p.score, p.best_q if p.best >= 2 else "", weight, rank_score=rank_score,
                 )
+                if saved.get("rank"):
+                    result.update(status="ranked", breakdown=breakdown, total=rank_score, rank=saved["rank"])
+                elif saved:
+                    result["status"] = "ended_early"
             except Exception:  # noqa: BLE001
                 log.exception("record_round failed user=%s room=%s", p.user_id, self.id)
 
@@ -1052,7 +1067,7 @@ class Room:
                      "revision": recap.revision, "mine": owner == pid}
                     for owner, recap in self.recaps.items() if pid in recap.members
                 ],
-                "reveal": reveal, "replay": player.replay,
+                "reveal": reveal, "replay": player.replay, "round_result": self.round_results.get(pid),
                 "pending_asks": self._pending_for(player),
                 "asks_available": self.asks_available_for(player),
                 "pranks": {

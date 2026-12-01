@@ -383,10 +383,22 @@ def record_round(
         if q:
             hl = [q[:160]] + hl[:11]
         values = dict(rounds_played=rounds, total_score=total, best_round=best, highlights=hl)
+        rank = None
         if rank_score is not None:
-            values.update(rank_rounds=int(row[4] or 0) + 1, rank_total=int(row[5] or 0) + rank_score)
+            from .ranks import rank_of
+
+            previous_rounds, previous_total = int(row[4] or 0), int(row[5] or 0)
+            previous_avg = previous_total / previous_rounds if previous_rounds else 0
+            new_rounds, new_total = previous_rounds + 1, previous_total + rank_score
+            new_avg = new_total / new_rounds
+            values.update(rank_rounds=new_rounds, rank_total=new_total)
+            rank = {
+                "before": rank_of(previous_avg, previous_rounds)["name"],
+                "current": rank_of(new_avg, new_rounds),
+                "avg": round(new_avg, 2),
+            }
         c.execute(update(users).where(users.c.id == user_id).values(**values))
-    return {"gained": gained, "weight": weight}
+    return {"gained": gained, "weight": weight, "rank": rank}
 
 
 def player_profile(user_id: int) -> dict:

@@ -14,10 +14,14 @@ RANKS = [
 ]
 
 
-def contribution_score(keys: int, total_keys: int, quality: int, talk: int, completion: int) -> int:
+def contribution_breakdown(keys: int, total_keys: int, quality: int, talk: int, completion: int) -> dict[str, int]:
     """单局排位贡献：通关点 10、问法 5、讨论 2、完赛 3，合计最高 20。"""
     discovery = round(10 * min(keys, total_keys) / total_keys) if total_keys else 0
-    return discovery + min(quality, 5) + min(talk, 2) + min(completion, 3)
+    return {"discovery": discovery, "quality": min(quality, 5), "talk": min(talk, 2), "completion": min(completion, 3)}
+
+
+def contribution_score(keys: int, total_keys: int, quality: int, talk: int, completion: int) -> int:
+    return sum(contribution_breakdown(keys, total_keys, quality, talk, completion).values())
 
 
 def rank_of(avg: float, rounds: int) -> dict:

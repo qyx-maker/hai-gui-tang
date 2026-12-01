@@ -301,15 +301,18 @@
     <div class="hdr-right">
       <span id="llmTag" class="pill"></span>
       <span id="budgetTag" class="pill"></span>
+      <button id="roundResultOpen" class="pill pillbtn" type="button" hidden>本局结算</button>
       <button id="recapOpen" class="pill pillbtn" hidden>复盘</button>
       <button id="gameFeedbackBtn" class="pill pillbtn">反馈</button>
       <button id="leaveBtn" class="pill pillbtn">离开房间</button>
     </div>
   </header>
 
+  <p id="roomConnection" class="room-connection" role="status" hidden>连接中断，正在重连。你可以继续编辑草稿。</p>
   <details id="roomRoster" class="room-roster" hidden>
     <summary>房间成员 <span id="roomOnlineCount" class="room-roster-count" role="status"></span></summary>
     <ul id="roomMembers" aria-label="房间成员"></ul>
+    <button id="roomInvite" class="ghost" type="button">邀请朋友</button>
     <label id="prankSetting" class="prank-setting" hidden><input id="prankEnabled" type="checkbox"> 开启丢大便</label>
   </details>
 
@@ -337,6 +340,12 @@
           <div id="prankCover" class="prank-cover" aria-hidden="true" hidden><span class="prank-splat">💩</span></div>
         </div>
         <div id="revealBox" class="reveal" hidden></div>
+        <section id="roundResult" class="round-result" aria-labelledby="roundResultTitle" hidden>
+          <h3 id="roundResultTitle" tabindex="-1">本局结算</h3>
+          <div id="roundResultBody"></div>
+          <button id="roundResultNext" class="primary" type="button" hidden>选下一碗</button>
+          <p id="roundResultWait" class="hint" hidden>等房主带大家回到选汤页。</p>
+        </section>
       </div>
     </section>
 
@@ -476,6 +485,27 @@
       <button id="recapSend" class="primary" type="submit">发送</button>
     </form>
   </section>
+</dialog>
+
+<dialog id="puzzlePreview" aria-labelledby="puzzlePreviewTitle">
+  <div class="puzzle-preview-head">
+    <h3 id="puzzlePreviewTitle"></h3>
+    <form method="dialog"><button class="ghost" autofocus>关闭</button></form>
+  </div>
+  <div id="puzzlePreviewBody" class="puzzle-public-content"></div>
+</dialog>
+
+<dialog id="roomInviteDialog" aria-labelledby="roomInviteTitle">
+  <div class="puzzle-preview-head">
+    <h3 id="roomInviteTitle">邀请朋友</h3>
+    <form method="dialog"><button class="ghost" autofocus>关闭</button></form>
+  </div>
+  <label for="roomInviteLink">房间邀请链接</label>
+  <input id="roomInviteLink" readonly>
+  <div class="row">
+    <button id="roomInviteCopy" class="ghost" type="button">复制链接</button>
+    <span id="roomInviteStatus" class="dim small" role="status"></span>
+  </div>
 </dialog>
 
 <dialog id="prankDialog" aria-labelledby="prankTitle">
