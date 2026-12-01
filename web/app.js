@@ -233,9 +233,8 @@
     if (p.per_player) meta.appendChild(el("span", "chip", `基准 ${p.per_player} 问`));
     tip.appendChild(meta);
     if (p.type) tip.appendChild(el("div", "pt-type", "类型 · " + p.type));
-    const warns = warningLabels(p);
-    if (warns.length) {
-      tip.appendChild(el("div", "pt-warn", `⚠ ${warns.join("、")}，带小孩或胆子小的建议换一碗。`));
+    if (isMature(p)) {
+      tip.appendChild(el("div", "pt-warn", "⚠ 本汤题材偏重，可能引起不适；带小孩或胆子小的建议换一碗。"));
     }
     const lines = Array.isArray(p.surface) ? p.surface : String(p.surface || "").split("\n");
     lines.filter((line) => String(line).trim())
@@ -292,10 +291,9 @@
   window.addEventListener("scroll", hidePuzzleTip, true);
   window.addEventListener("resize", hidePuzzleTip);
 
-  const WARN_LABEL = { "死亡": "含死亡情节", "超自然": "含超自然内容" };
-
-  function warningLabels(p) {
-    return (p.warnings || []).map((w) => WARN_LABEL[w] || w);
+  // 只公开「题材偏重」，不在界面点名死亡或超自然——那是谜底的一部分。
+  function isMature(p) {
+    return !!p.mature;
   }
 
   function puzzleCard(p, click, detail = "", tipHint = "") {
@@ -303,10 +301,9 @@
     card.appendChild(el("div", "t", p.title));
     const tags = [...(p.series === "新手教程" ? [p.series] : [p.tradition, p.tone]), p.difficulty, `基准 ${p.per_player} 问`];
     card.appendChild(el("div", "meta", tags.filter(Boolean).join(" · ")));
-    const warns = warningLabels(p);
-    if (warns.length) {
+    if (isMature(p)) {
       const line = el("div", "pcard-warn");
-      warns.forEach((text) => line.appendChild(el("span", "", "⚠ " + text)));
+      line.appendChild(el("span", "", "⚠ 题材偏重"));
       card.appendChild(line);
     }
     card.appendChild(el("div", "line", [].concat(p.surface || []).join(" ")));

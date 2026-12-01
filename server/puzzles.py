@@ -289,12 +289,16 @@ def is_tutorial(p: dict) -> bool:
     return p.get("source", "builtin") == "builtin" and series_of(p) == "新手教程"
 
 
-def public_card(p: dict) -> dict:
-    """给前端/玩家的可见信息，绝不含汤底。"""
+def public_card(p: dict, *, for_admin: bool = False) -> dict:
+    """给前端/玩家的可见信息，绝不含汤底。
+
+    内容提示只公开「题材偏重」这个布尔值，不在接口里点名死亡或超自然——
+    那本身就是谜底的一部分。管理员接口用 for_admin=True 拿完整标记。
+    """
     flavor = p.get("flavor") or ""
     tone = next((tone for tone in ("黑汤", "红汤", "清汤") if tone in flavor), "清汤")
     series = series_of(p)
-    return {
+    card = {
         "id": p["id"],
         "title": p["title"],
         "type": p["type"],
@@ -305,5 +309,10 @@ def public_card(p: dict) -> dict:
         "series": series,
         "tone": tone,
         "tradition": "变格" if series == "变格推理" else ("本格" if p.get("source", "builtin") == "builtin" else None),
-        "warnings": list(p.get("warnings") or []),
     }
+    warnings = list(p.get("warnings") or [])
+    if for_admin:
+        card["warnings"] = warnings
+    else:
+        card["mature"] = bool(warnings)
+    return card

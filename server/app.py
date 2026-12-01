@@ -229,7 +229,7 @@ async def api_puzzle_catalog(req: Request):
 @app.get("/api/admin/puzzles")
 async def api_admin_puzzles(req: Request):
     admin_user(req)
-    return {"puzzles": [puzzles.public_card(p) for p in store.list_puzzles() if p["source"] == "builtin"]}
+    return {"puzzles": [puzzles.public_card(p, for_admin=True) for p in store.list_puzzles() if p["source"] == "builtin"]}
 
 
 def _puzzle_cards(user: dict, room: dict | None = None) -> dict:
