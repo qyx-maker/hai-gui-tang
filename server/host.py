@@ -239,6 +239,7 @@ async def draft_mechanism(idea: str, schema: dict) -> dict:
         """创作一碗用于多人房间的原创机制海龟汤。以玩家能重复验证的特别玩法为核心，再写悬念、动机、证据和反转。
 主持人作为当事人或有立场的角色，对提问、出示物证和现场操作作出不同回应。物证、角色回答和结束条件不能互相矛盾。
 只用附带 JSON Schema 支持的字段。至少设计一项玩家亲手完成的动作，并把它写入 ending.requires。至少有两条可公开核对的线索。
+分工取证可将部分 actions 标记 private，玩家分享后才满足全房前置条件。若使用 ending.timeline，按实际发生顺序写 2–8 步，label 只写可供排列的事件，详解写入 reveal，source 对应一项支撑证物。不要同时使用 criteria。
 无身份玩法允许 roles 留空。对话的具体条件分支要排在通用分支前。作者可以直接将这份草稿导入，避免任何程序代码、额外 JSON 字段或说明文字。
 只输出单个 JSON 对象。""",
         {"idea": idea, "schema": schema}, tokens=3500, timeout=60,

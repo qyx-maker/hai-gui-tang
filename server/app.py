@@ -1113,6 +1113,13 @@ async def _mechanism_action(room: MechanismRoom, pid: str, kind: str, msg: dict)
         room.move_role(pid, role)
     elif kind == "mechanism_inspect":
         room.inspect(pid, str(msg.get("target") or ""))
+    elif kind == "mechanism_share":
+        room.share_evidence(pid, str(msg.get("target") or ""))
+    elif kind == "mechanism_timeline":
+        order = msg.get("order")
+        if not isinstance(order, list) or len(order) > 8 or not all(isinstance(key, str) for key in order):
+            raise ValueError("请提交这一局的事件顺序")
+        room.submit_timeline(pid, order)
     elif kind == "mechanism_talk":
         room.discuss(pid, str(msg.get("text") or ""), msg.get("reply_to"), msg.get("surface_quote"))
     elif kind == "mechanism_follow":

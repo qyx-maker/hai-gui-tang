@@ -207,6 +207,7 @@ class Room:
         self.settled = False
         self.round_results: dict[str, dict] = {}
         self.round_awards: RoundAwards | None = None
+        self.full_review: dict | None = None
         self.group_answer: GroupAnswer | None = None
         self.recaps: dict[str, Recap] = {}
         self.ranked_keys: set[str] = set()
@@ -419,6 +420,8 @@ class Room:
         self.notice = ""
         self.settled = False
         self.round_results.clear()
+        self.round_awards = None
+        self.full_review = None
         self._push("system", f"本局《{puzzle['title']}》开始 · {puzzle['difficulty']}汤 · 全场 {self.budget} 问，每人最多 {self.cap} 问")
         self._push("system", "所有玩家都可以随时提问，主持人分别作答与记分。也可以在讨论区商量，点「值得一判」再计讨论分。")
         return self.snapshot()
@@ -1240,6 +1243,23 @@ class Room:
 
     def _reveal(self, reason: str) -> None:
         self._settle(ranked=True)
+        if not self.practice:
+            first_hits = {}
+            exclusions = []
+            for item in self.history:
+                if item["kind"] != "answer":
+                    continue
+                credit = {"name": item["name"], "detail": f"{item['q']} · {item['a']}"}
+                for key in self.answer_evidence.get(item["seq"], set()):
+                    first_hits.setdefault(key, credit)
+                if item["a"] == "否" and item["score"] >= 2 and len(exclusions) < 4:
+                    exclusions.append(credit)
+            self.full_review = {
+                "story": [{"text": line} for line in self.puzzle["truth"].splitlines() if line.strip()],
+                "clues": [{"text": fact["text"], **first_hits[fact["id"]]} for fact in self.puzzle["facts"]
+                          if fact["id"] in first_hits],
+                "exclusions": exclusions,
+            }
         self.phase = "revealed"
         self.prank_flights.clear()
         self.pending_questions.clear()
@@ -1346,6 +1366,7 @@ class Room:
                     for owner, recap in self.recaps.items() if pid in recap.members
                 ],
                 "reveal": reveal, "replay": player.replay, "round_result": self.round_results.get(pid),
+                "round_review": self.full_review if reveal and self.phase == "revealed" else None,
                 "pending_asks": self._pending_for(player),
                 "asks_available": self.asks_available_for(player),
                 "pranks": {

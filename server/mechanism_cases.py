@@ -31,6 +31,7 @@ class Action(Rule):
     text: Line
     intent: Line | None = None
     locked: Line = "条件还没满足。试着先看看现场。"
+    private: bool = Field(default=False, strict=True)
 
 
 class Branch(Rule):
@@ -57,10 +58,19 @@ class Criterion(BaseModel):
     feedback: Line
 
 
+class TimelineStep(BaseModel):
+    model_config = Rule.model_config
+    id: Key
+    label: Label
+    reveal: Line
+    source: Key | None = None
+
+
 class Ending(Rule):
     button: Label = "提交结论"
     blocked: Line = "眼下的条件还不够。"
     criteria: dict[Key, Criterion] = Field(default_factory=dict, max_length=6)
+    timeline: list[TimelineStep] = Field(default_factory=list, max_length=8)
     solved: Line
     truth: Paragraph
 
@@ -85,6 +95,14 @@ class MechanismCase(BaseModel):
 
     @model_validator(mode="after")
     def check_rules(self) -> MechanismCase:
+        timeline = self.ending.timeline
+        if timeline:
+            if len(timeline) < 2 or len({step.id for step in timeline}) != len(timeline):
+                raise ValueError("时间线至少两步，每个步骤编号必须唯一")
+            if self.ending.criteria:
+                raise ValueError("时间线通关和文本核对只能选一种")
+            if any(step.source is not None and step.source not in self.actions for step in timeline):
+                raise ValueError("时间线引用了不存在的场景动作")
         rules = [*self.actions.values(), self.ending]
         rules.extend(branch for dialogue in self.dialogue.values() for branch in dialogue.branches)
         for rule in rules:
@@ -107,7 +125,7 @@ class MechanismCase(BaseModel):
             raise ValueError(f"动作存在循环依赖：{'、'.join(sorted(blocked))}")
         if not (self.actions or self.claims or self.dialogue):
             raise ValueError("至少设计一个可操作的动作、事实提问或角色对话")
-        if not (self.ending.requires or self.ending.criteria or self.ending.role):
+        if not (self.ending.requires or self.ending.criteria or self.ending.role or timeline):
             raise ValueError("结局至少要求一次操作、一种身份或一条推理")
         return self
 
@@ -176,7 +194,7 @@ THIRD_WINDOW = MechanismCase.model_validate({'id': 'third_window',
 LOW_TIDE = MechanismCase(
     id="low_tide",
     title="退潮前的灯",
-    summary="中黑 · 对照观测记录，用旧信物改变守灯人的态度",
+    summary="中黑 · 分头取证、出示信物、还原离岸时间线",
     surface=[
         "退潮那天，姐姐把两盏灯都熄了。等了她十年的守灯人听见这句话，反倒把窗边的空椅子向里挪了一寸。",
         "你们受托来取当年的一封信。守灯人从门缝里说：「她把我留下的信还回来了。你们要的那封，从来没送到这里。」",
@@ -186,9 +204,11 @@ LOW_TIDE = MechanismCase(
     host_name="守灯人",
     host_brief="守灯人误以为姐姐拒绝了他的邀约。见到铜牌和他当年的约定后，他才辨认出信封是原来的那封。",
     actions={
-        "logbook": Action(label="翻看值班簿", text="当年只剩一条路能走。两盏灯都熄，表示走背风堤的白石路。"),
-        "sketch": Action(label="看旧草图", text="草图画着两只信封。一只压杯子留在灯塔，一只带走，并各用半块铜牌认领。"),
-        "token": Action(label="取桌上的铜牌", text="铜牌折成半块，刻了灯塔窗边空椅子的轮廓。"),
+        "logbook": Action(label="翻看值班簿", private=True,
+                          text="退潮前，姐姐和守灯人约定两盏灯都熄就是走白石路。当晚记录先写「旧杯已压稳」，末行才写「双灯熄」。"),
+        "sketch": Action(label="看旧草图", private=True,
+                         text="草图画着两只信封。一只压杯子留在灯塔，一只带走，并各用半块铜牌认领。杯底画着用来辨认的凹槽。"),
+        "token": Action(label="取桌上的铜牌", private=True, text="铜牌折成半块，刻了灯塔窗边空椅子的轮廓。"),
         "present": Action(label="把铜牌与杯下信封对照", intent="拿已找到的半块铜牌比对杯下的信封或交给守灯人辨认",
                           requires=["sketch", "token"], text="铜牌恰好扣进杯底的凹槽。守灯人移开杯子，信封上的磕口与草图一致。",
                           locked="守灯人护住杯子。你们需要先知道辨认信封的约定，并找到约定里的信物。"),
@@ -206,10 +226,18 @@ LOW_TIDE = MechanismCase(
             Branch(lines=["「涨水时这边风大。她以前总坐这里。」"]),
         ]),
     },
-    ending=Ending(button="请守灯人读信", requires=["logbook", "present"],
+    ending=Ending(button="交给守灯人核对", requires=["logbook", "present"],
                   blocked="守灯人还不知道为何该打开它。先查当晚的灯号和那封信的来历。",
                   solved="守灯人把空椅子拉到桌前，自己站着读完了整封信。",
-                  truth="两盏灯都熄，是姐姐告诉守灯人自己按约定走了白石路。她把信放在杯子底下，留下半块铜牌作证。守灯人把灯灭误记成她背弃约定，也把信封误认成当年退回的旧信。"),
+                  truth="两人先约定用熄灯表示改走白石路。姐姐把信压在杯底，留下半块铜牌作证，才熄掉两盏灯离开。守灯人把灯灭误记成她背弃约定，也把信封误认成当年退回的旧信。",
+                  timeline=[
+                      TimelineStep(id="signal", label="两人约定灯号", source="logbook",
+                                   reveal="退潮前，两人约定两盏灯都熄就改走背风堤的白石路。"),
+                      TimelineStep(id="letter", label="信封压在杯下", source="present",
+                                   reveal="姐姐把自己的信压在杯底，留下半块铜牌供守灯人认领。"),
+                      TimelineStep(id="departure", label="两盏灯熄灭", source="logbook",
+                                   reveal="她熄掉两盏灯才离开，守灯人多年后才弄清楚她赴了约。"),
+                  ]),
 )
 
 BUILTIN_CASES = {case.id: case for case in (THIRD_WINDOW, LOW_TIDE)}

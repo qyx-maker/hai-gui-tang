@@ -95,6 +95,7 @@
       $("#recapDialog").close();
       $("#roomInviteDialog").close();
       $("#roundAwardsDialog").close();
+      $("#roundReviewDialog").close();
       clearPrankActions();
     }
     if (view !== "home") setHomeMenu(false);
@@ -938,6 +939,7 @@
       $("#roomSideDialog").close();
       setRoomMenu(false);
       $("#nextRoundDialog").close();
+      $("#roundReviewDialog").close();
       if ($("#clueDialog").open) $("#clueDialog").close();
       if ($("#starterDialog").open) $("#starterDialog").close();
       hidePuzzleTip();
@@ -969,6 +971,7 @@
     renderHeaderBtn();
     renderRoomRoster(s);
     renderNextRound(s);
+    renderRoundReview(s);
 
     const isLobby = s.phase === "lobby";
     $("#surfaceOpen").hidden = isLobby || !(s.mechanism || s.card);
@@ -985,9 +988,13 @@
       clearInterval(voteClock);
       $("#budgetTag").hidden = false;
       $("#budgetTag").textContent = "不限问数";
-      for (const id of ["lobby", "play", "composer", "recapOpen", "roundAwardsOpen", "roundResultOpen", "clueOpen"]) $("#" + id).hidden = true;
+      for (const id of ["lobby", "play", "composer", "recapOpen", "roundResultOpen", "clueOpen"]) $("#" + id).hidden = true;
+      renderRoundAwards(s.round_awards);
       renderMechanism(s);
-      if (mobile && changed && s.phase !== "revealed") roomScroller().scrollTop = 0;
+      if (mobile && changed) {
+        if (s.phase === "revealed") $("#mechanismEnding").scrollIntoView({block: "nearest"});
+        else roomScroller().scrollTop = 0;
+      }
       return;
     }
     if (!isLobby) clearInterval(voteClock);
@@ -1063,8 +1070,37 @@
     return send({ type: `mechanism_${action}`, round_id: S.state.round_id, ...extra });
   }
 
+  let sceneTimeline = [];
+
+  function renderSceneTimeline(playing) {
+    const section = $("#mechanismTimeline");
+    section.hidden = !playing || !sceneTimeline.length;
+    if (section.hidden) return;
+    $("#mechanismTimelineList").replaceChildren(...sceneTimeline.map((step, index) => {
+      const row = el("li", "");
+      row.append(el("span", "", step.label));
+      for (const [offset, label] of [[-1, "上移"], [1, "下移"]]) {
+        const button = el("button", "ghost", label);
+        const destination = index + offset;
+        button.type = "button";
+        button.setAttribute("aria-label", `${label}「${step.label}」`);
+        button.disabled = destination < 0 || destination >= sceneTimeline.length;
+        button.onclick = () => {
+          [sceneTimeline[index], sceneTimeline[destination]] = [sceneTimeline[destination], sceneTimeline[index]];
+          renderSceneTimeline(true);
+          const controls = $("#mechanismTimelineList").children[destination].querySelectorAll("button:not(:disabled)");
+          controls[0]?.focus();
+        };
+        row.append(button);
+      }
+      return row;
+    }));
+  }
+
+  $("#mechanismTimelineSubmit").onclick = () => mechanismAction("timeline", {order: sceneTimeline.map((step) => step.id)});
+
   function renderMechanism(s) {
-    const { title, surface, roles, holders, objects, pending, outcome, reveal, host_name: hostName } = s.mechanism;
+    const { title, surface, roles, holders, objects, pending, outcome, reveal, timeline = [], host_name: hostName } = s.mechanism;
     const mine = S.me.id;
     const isHost = s.host === mine;
     const lobby = s.phase === "lobby";
@@ -1076,6 +1112,8 @@
     const changed = room.dataset.scene !== experimentKey;
     if (changed) {
       room.dataset.scene = experimentKey;
+      sceneTimeline = timeline.slice();
+      renderSceneTimeline(playing);
       $("#mechanismTitle").textContent = lobby ? "机制汤房" : `《${title}》`;
       $("#mechanismSurface").replaceChildren(...(lobby ? [] : surface.map(surfaceFragment)));
       $("#mechanismInput").value = "";
@@ -1098,6 +1136,7 @@
     room.dataset.phase = s.phase;
     $("#mechanismLobby").hidden = !lobby;
     if (lobby) renderMechanismLobby(s.mechanism.cases, isHost, online);
+    if (!playing) $("#mechanismTimeline").hidden = true;
     $("#mechanismScene").hidden = lobby;
     $("#mechanismForm").hidden = !playing;
     $("#mechanismComposer").hidden = !playing || !compactRoom.matches;
@@ -1117,7 +1156,25 @@
       button.setAttribute("aria-pressed", String(holders[mine] === role.id));
     });
     $("#mechanismReturn").disabled = !playing || !holders[mine];
-    for (const button of $("#mechanismObjects").children) button.disabled = !playing;
+    const findings = S.privateRound.mechanism_evidence || [];
+    const found = new Set(findings.map((item) => item.id));
+    [...$("#mechanismObjects").children].forEach((button, index) => {
+      button.disabled = !playing || !!objects[index].text || found.has(objects[index].id);
+    });
+    const findingsList = $("#mechanismFindings");
+    const findingsKey = JSON.stringify([playing, findings]);
+    if (findingsList.dataset.key !== findingsKey) {
+      findingsList.dataset.key = findingsKey;
+      $("#mechanismPrivateEvidence").hidden = !playing || !findings.length;
+      findingsList.replaceChildren(...findings.map((finding) => {
+        const card = el("article", "mechanism-finding");
+        const share = el("button", "ghost", "分享给队友");
+        share.type = "button";
+        share.onclick = () => mechanismAction("share", {target: finding.id});
+        card.append(el("strong", "", finding.label), el("p", "", finding.text), share);
+        return card;
+      }));
+    }
     $("#mechanismEvidence").replaceChildren(...objects.filter(({text}) => text).flatMap(({label, text}) => [
       el("dt", "", label), el("dd", "", text),
     ]));
@@ -1148,6 +1205,8 @@
       : s.mechanism.explain_ending ? "提交结论时，写下你们的推理和依据。" : "";
     $("#mechanismForm button[value='ask']").textContent = `对${hostName}说`;
     $("#mechanismForm button[value='submit']").textContent = s.mechanism.ending_button;
+    $("#mechanismForm button[value='submit']").hidden = !!timeline.length;
+    $("#mechanismTimelineSubmit").textContent = s.mechanism.ending_button;
     for (const button of $("#mechanismForm").querySelectorAll('button[type="submit"]')) {
       button.disabled = waiting && button.value !== "talk";
     }
@@ -1161,6 +1220,7 @@
       const heading = el("div", "top");
       heading.append(el("b", "who", target ? `${item.name} → ${target.name}` : item.name));
       if (item.activity) heading.append(el("span", "hint", item.activity));
+      if (item.finder_name) heading.append(el("span", "hint", `${item.finder_name} 公开证物`));
       entry.append(heading);
     }
     if (item.reply) entry.append(quotedClue(item.reply));
@@ -1403,6 +1463,54 @@
     $("#roundResultTitle").focus({preventScroll: true});
   };
   $("#roundResultNext").onclick = () => send({type: "end"});
+
+  let roundReviewIndex = 0;
+
+  function renderRoundReview(state) {
+    const review = S.privateRound.round_review;
+    $("#roundReviewOpen").hidden = !review;
+    if (!review || !$("#roundReviewDialog").open) return;
+    const pages = [
+      ...review.story.map((entry) => ["故事经过", entry]),
+      ...review.clues.map((entry) => ["关键发现", entry]),
+      ...review.exclusions.map((entry) => ["排除的方向", {text: entry.detail, name: entry.name}]),
+    ];
+    const [heading, entry] = pages[roundReviewIndex];
+    $("#roundReviewTitle").textContent = `${heading} · ${state.mechanism?.title || state.card.title}`;
+    const step = $("#roundReviewStep");
+    const key = `${state.round_id}:${roundReviewIndex}`;
+    if (step.dataset.key !== key) {
+      step.dataset.key = key;
+      step.replaceChildren(el("p", "", entry.text));
+      if (entry.name) step.append(el("p", "hint", `${entry.name}${entry.detail ? ` · ${entry.detail}` : ""}`));
+      $("#roundReviewDialog").scrollTop = 0;
+    }
+    $("#roundReviewCount").textContent = `${roundReviewIndex + 1} / ${pages.length}`;
+    $("#roundReviewPrev").disabled = roundReviewIndex === 0;
+    $("#roundReviewNext").disabled = roundReviewIndex === pages.length - 1;
+    $("#roundReviewAwards").hidden = !state.round_awards;
+    $("#roundReviewVote").hidden = $("#nextRoundOpen").hidden;
+  }
+
+  function openRoundReview() {
+    if (!S.privateRound.round_review) return;
+    roundReviewIndex = 0;
+    $("#roundReviewDialog").showModal();
+    renderRoundReview(S.state);
+  }
+
+  $("#roundReviewOpen").onclick = openRoundReview;
+  $("#mechanismReviewOpen").onclick = openRoundReview;
+  $("#roundReviewPrev").onclick = () => { roundReviewIndex--; renderRoundReview(S.state); };
+  $("#roundReviewNext").onclick = () => { roundReviewIndex++; renderRoundReview(S.state); };
+  $("#roundReviewAwards").onclick = () => {
+    $("#roundReviewDialog").close();
+    $("#roundAwardsOpen").click();
+  };
+  $("#roundReviewVote").onclick = () => {
+    $("#roundReviewDialog").close();
+    $("#nextRoundOpen").click();
+  };
 
   let awardRoundId = null;
   let revealedAwards = 0;

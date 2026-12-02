@@ -328,6 +328,7 @@
         <button id="roomRefresh" class="pill pillbtn" type="button">刷新房间</button>
         <button id="nextRoundOpen" class="pill pillbtn" type="button" hidden>再来一局</button>
         <button id="roundResultOpen" class="pill pillbtn" type="button" hidden>本局结算</button>
+        <button id="roundReviewOpen" class="pill pillbtn" type="button" hidden>结局回看</button>
         <button id="roundAwardsOpen" class="pill pillbtn" type="button" hidden>揭晓奖项</button>
         <button id="recapOpen" class="pill pillbtn" hidden>复盘</button>
         <button id="gameFeedbackBtn" class="pill pillbtn">反馈</button>
@@ -398,7 +399,17 @@
             </div>
             <h3 id="mechanismObjectsTitle">场景操作</h3>
             <div id="mechanismObjects" class="mechanism-objects"></div>
+            <section id="mechanismPrivateEvidence" class="mechanism-findings" aria-labelledby="mechanismPrivateTitle" hidden>
+              <h3 id="mechanismPrivateTitle">我的证物</h3>
+              <div id="mechanismFindings"></div>
+            </section>
             <dl id="mechanismEvidence" class="mechanism-evidence"></dl>
+            <section id="mechanismTimeline" class="mechanism-findings" aria-labelledby="mechanismTimelineTitle" hidden>
+              <h3 id="mechanismTimelineTitle">还原时间线</h3>
+              <p class="hint">按事件实际发生的顺序排列。</p>
+              <ol id="mechanismTimelineList" class="mechanism-timeline"></ol>
+              <button id="mechanismTimelineSubmit" class="ghost" type="button"></button>
+            </section>
           </section>
           <section class="panel mechanism-dialogue" aria-labelledby="mechanismFeedTitle">
             <h3 id="mechanismFeedTitle">场景记录</h3>
@@ -430,6 +441,7 @@
         <section id="mechanismEnding" class="reveal" hidden>
           <h3 id="mechanismOutcome"></h3>
           <div id="mechanismReveal"></div>
+          <button id="mechanismReviewOpen" class="ghost" type="button">结局回看</button>
           <button id="mechanismReset" class="ghost" type="button">回到准备页</button>
         </section>
       </section>
@@ -539,6 +551,21 @@
   <p id="nextRoundStatus" class="hint" role="status">正在选汤…</p>
   <div id="nextRoundChoices" class="next-round-choices"></div>
   <form method="dialog"><button class="ghost">回到结算</button></form>
+</dialog>
+
+<dialog id="roundReviewDialog" class="clue-dialog" aria-labelledby="roundReviewTitle">
+  <h3 id="roundReviewTitle">结局回看</h3>
+  <div id="roundReviewStep" aria-live="polite"></div>
+  <div class="round-review-nav">
+    <button id="roundReviewPrev" class="ghost" type="button">上一段</button>
+    <span id="roundReviewCount" class="hint"></span>
+    <button id="roundReviewNext" class="ghost" type="button">下一段</button>
+  </div>
+  <div class="round-review-nav">
+    <button id="roundReviewAwards" class="ghost" type="button" hidden>揭晓奖项</button>
+    <button id="roundReviewVote" class="ghost" type="button" hidden>投下一碗</button>
+    <form method="dialog"><button class="ghost">关闭</button></form>
+  </div>
 </dialog>
 
 <dialog id="starterDialog" class="clue-dialog" aria-labelledby="starterTitle">

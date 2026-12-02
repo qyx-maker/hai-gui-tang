@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import logging
+import random
 import time
 import uuid
 from dataclasses import dataclass
 from hashlib import sha256
 
 from . import host, store
+from .awards import RoundAwards, award_events
 from .game import Room
 from .mechanism_cases import BUILTIN_CASES, THIRD_WINDOW, MechanismCase, available_rule
 
@@ -36,6 +38,9 @@ class MechanismRoom(Room):
         self.roles: dict[str, str] = {}
         self.case = THIRD_WINDOW
         self.evidence: set[str] = set()
+        self.private_evidence: dict[str, set[str]] = {}
+        self.evidence_credit: dict[str, dict] = {}
+        self.timeline_order: list[str] = []
         self.turns: dict[str, HostTurn] = {}
         self.last_request: dict[str, float] = {}
         self.review_turns: dict[int, HostTurn] = {}
@@ -88,6 +93,11 @@ class MechanismRoom(Room):
         self.case = case
         self.phase = "playing"
         self.round_id = uuid.uuid4().hex
+        solution = [step.id for step in case.ending.timeline]
+        self.timeline_order = solution.copy()
+        random.shuffle(self.timeline_order)
+        if solution and self.timeline_order == solution:
+            self.timeline_order = solution[1:] + solution[:1]
         self._push("system", case.intro)
 
     def reset_scene(self, pid: str) -> None:
@@ -106,6 +116,11 @@ class MechanismRoom(Room):
         self.seq = 0
         self.roles.clear()
         self.evidence.clear()
+        self.private_evidence.clear()
+        self.evidence_credit.clear()
+        self.timeline_order.clear()
+        self.full_review = None
+        self.round_awards = None
         self.turns.clear()
         self.last_request.clear()
         self.outcome = ""
@@ -133,8 +148,39 @@ class MechanismRoom(Room):
         if not available_rule(action, self.evidence, self.roles.get(pid)):
             self._push("mechanism_line", action.locked, name=self.case.host_name, to=pid, reply=reply)
             return
+        if target in self.evidence:
+            return
+        if action.private:
+            self.private_evidence.setdefault(pid, set()).add(target)
+        else:
+            self._publish_evidence(pid, target, reply=reply)
+
+    def share_evidence(self, pid: str, target: str) -> None:
+        self.active_player(pid)
+        if target not in self.private_evidence.get(pid, set()):
+            raise ValueError("请先查看这份证物")
+        if target not in self.evidence:
+            self._publish_evidence(pid, target)
+
+    def _publish_evidence(self, pid: str, target: str, *, reply: dict | None = None) -> None:
+        action = self.case.actions[target]
+        player = self.players[pid]
         self.evidence.add(target)
-        self._push("mechanism_line", action.text, name=f"场记 · {action.label}", reply=reply)
+        self.evidence_credit[target] = {"name": player.name, "detail": action.label}
+        self._push("mechanism_line", action.text, name=f"场记 · {action.label}", reply=reply,
+                   evidence_id=target, finder_pid=pid, finder_name=player.name)
+
+    def submit_timeline(self, pid: str, order: list[str]) -> None:
+        self.active_player(pid)
+        ending = self.case.ending
+        solution = [step.id for step in ending.timeline]
+        if not solution or len(order) != len(solution) or set(order) != set(solution):
+            raise ValueError("请把这一局的事件卡各放一次")
+        if not available_rule(ending, self.evidence, self.roles.get(pid)):
+            raise ValueError(ending.blocked)
+        if order != solution:
+            raise ValueError("事件的先后还有一处没对上，再核对已经共享的证物。")
+        self._finish("solved")
 
     def _room_surface(self) -> list[str]:
         return self.case.surface
@@ -153,6 +199,8 @@ class MechanismRoom(Room):
         player = self.active_player(pid)
         role = self.roles.get(pid)
         ending = self.case.ending
+        if submit and ending.timeline:
+            raise ValueError("请在场景的时间线里排列事件并提交")
         text = text.strip()
         limit = 650 if submit else 400
         if (not text and (not submit or ending.criteria)) or len(text) > limit:
@@ -305,6 +353,24 @@ class MechanismRoom(Room):
         self.phase = "revealed"
         self.outcome = outcome
         self.turns.clear()
+        ending = self.case.ending
+        relevant = set(ending.requires)
+        relevant.update(step.source for step in ending.timeline if step.source)
+        pending = list(relevant)
+        while pending:
+            for dependency in self.case.actions[pending.pop()].requires:
+                if dependency not in relevant:
+                    relevant.add(dependency)
+                    pending.append(dependency)
+        events = award_events(self.history, relevant_evidence=relevant)
+        self.round_awards = RoundAwards(self.round_id, self.case.title, events,
+                                        status="queued" if events else "complete")
+        self.full_review = {
+            "story": [{"text": step.reveal, **self.evidence_credit.get(step.source, {})} for step in ending.timeline]
+                     or [{"text": line} for line in ending.truth.splitlines() if line.strip()],
+            "clues": [{"text": self.case.actions[key].text, **credit} for key, credit in self.evidence_credit.items()],
+            "exclusions": [],
+        }
         if outcome == "solved":
             self._push("mechanism_line", self.case.ending.solved, name="场记")
 
@@ -312,9 +378,21 @@ class MechanismRoom(Room):
         store.record_puzzle_reveals(self.case_history_key(self.case.id), viewers, self.round_id)
         self.reveal_viewers.update(viewers)
 
+    def private_state(self, pid: str) -> dict:
+        state = super().private_state(pid)
+        state["mechanism_evidence"] = [
+            {"id": key, "label": action.label, "text": action.text}
+            for key, action in self.case.actions.items()
+            if key in self.private_evidence.get(pid, set()) and key not in self.evidence
+        ]
+        if self.phase == "revealed":
+            state["round_review"] = self.full_review
+        return state
+
     def snapshot(self) -> dict:
         state = super().snapshot()
         case = self.case
+        labels = {step.id: step.label for step in case.ending.timeline}
         state["mechanism"] = {
             "cases": self.list_cases() if self.phase == "lobby" else [],
             "title": case.title,
@@ -325,6 +403,8 @@ class MechanismRoom(Room):
             "holders": dict(self.roles),
             "objects": [{"id": key, "label": action.label, "text": action.text if key in self.evidence else ""}
                         for key, action in case.actions.items()],
+            "timeline": [{"id": key, "label": labels[key]} for key in self.timeline_order]
+                        if self.phase == "playing" else [],
             "ending_button": case.ending.button,
             "explain_ending": bool(case.ending.criteria),
             "pending": list(self.turns),

@@ -8,6 +8,7 @@ CATEGORIES = {
     "negative": ("一声「否」救全桌", "得到否定后排除了值得怀疑的主要方向。", {"answer"}),
     "assist": ("最佳拼汤搭子", "把不同玩家的线索串成了有效推理。", {"talk"}),
     "prediction": ("龟龟预言家", "较早提出、后来被公开问答证实的具体猜想。", {"talk", "answer"}),
+    "evidence": ("关键取证奖", "向队友公开一项推动机制通关的证物。", {"evidence"}),
     "shell": ("龟壳名场面", "确实反弹成功并命中原投掷者。", {"reflect"}),
 }
 
@@ -24,8 +25,8 @@ class RoundAwards:
         return {"round_id": self.round_id, "title": self.title, "status": self.status, "awards": self.awards}
 
 
-def award_events(history: list[dict]) -> list[dict]:
-    questions, discussions, rebounds = [], [], []
+def award_events(history: list[dict], *, relevant_evidence: set[str] | None = None) -> list[dict]:
+    questions, discussions, rebounds, evidence = [], [], [], []
     for item in history:
         kind = item["kind"]
         if kind == "answer" and (item.get("score", 0) > 0 or item.get("new_facts")):
@@ -44,9 +45,14 @@ def award_events(history: list[dict]) -> list[dict]:
                 "seq": item["seq"], "pid": item["pid"], "name": item["name"],
                 "kind": "reflect", "text": item["text"],
             })
+        elif kind == "mechanism_line" and relevant_evidence and item.get("evidence_id") in relevant_evidence:
+            evidence.append({
+                "seq": item["seq"], "pid": item["finder_pid"], "name": item["finder_name"],
+                "kind": "evidence", "text": item["text"],
+            })
     questions.sort(key=lambda item: (-item["facts"], -item["score"], item["seq"]))
     discussions.sort(key=lambda item: (-item["score"], item["seq"]))
-    return sorted(questions[:20] + discussions[:12] + rebounds[:4], key=lambda item: item["seq"])
+    return sorted(questions[:20] + discussions[:12] + rebounds[:4] + evidence[:12], key=lambda item: item["seq"])
 
 
 def validate_awards(events: list[dict], nominations: list) -> list[dict]:

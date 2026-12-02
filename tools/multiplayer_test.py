@@ -360,7 +360,8 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         async with asyncio.timeout(8):
             while not (msg := await recv_until(asker, "state"))["private"]["reveal"]:
                 pass
-        assert msg["state"]["phase"] == "playing" and "reveal" not in msg["state"]
+        assert msg["state"]["phase"] == "playing" and msg["private"]["round_review"] is None
+        assert "reveal" not in msg["state"]
 
         await solver.send(json.dumps({"type": "guess", "text": "这是私下提交的完整答案"}))
         async with asyncio.timeout(8):
@@ -376,6 +377,13 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
             while (msg := await recv_until(spectator, "state"))["state"]["phase"] != "revealed":
                 assert msg["private"]["reveal"] is None
         assert "reveal" not in msg["state"] and msg["private"]["reveal"] is None
+        assert msg["private"]["round_review"] is None and "round_review" not in msg["state"]
+        async with asyncio.timeout(8):
+            while not (summary := await recv_until(solver, "state"))["private"]["round_review"]:
+                pass
+        review = summary["private"]["round_review"]
+        assert review["story"] and any(entry["name"] == ADMIN for entry in review["clues"]), review
+        assert "私下提交的完整答案" not in str(review)
         print("✓ 放弃者和通关者各自看到汤底，旁观者在结算后仍不收到汤底")
 
         await wo.send(json.dumps({"type": "end"}))
