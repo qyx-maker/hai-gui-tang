@@ -1342,7 +1342,12 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                 has_reference = kind in ("ask", "talk") and (msg.get("reply_to") is not None or msg.get("surface_quote") is not None)
                 if (kind == "clue_follow" or has_reference) and msg.get("round_id") != room.round_id:
                     raise ValueError("对局已切换，请重新选择线索")
-                if kind in ("review_answer", "next_suggest", "next_vote"):
+                if kind == "table_presence":
+                    if not isinstance(msg.get("present"), bool):
+                        raise ValueError("请选择进入或离开推理桌")
+                    room.set_table_presence(pid, msg.get("round_id"), msg["present"])
+                    await broadcast(room)
+                elif kind in ("review_answer", "next_suggest", "next_vote"):
                     if msg.get("round_id") != room.round_id:
                         raise ValueError("对局已更新，请重新选择")
                     if kind == "review_answer":
@@ -1402,34 +1407,6 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     await broadcast(room)
                 elif kind == "group_answer_reply":
                     await room.reply_group_answer(pid, str(msg.get("id") or ""), msg.get("accept") is True)
-                    await broadcast(room)
-                elif kind == "recap_prepare":
-                    clues = room.recap_clues(pid)
-                    await ws.send_json({"type": "recap_draft", "round_id": room.round_id, "clues": clues})
-                elif kind == "recap_create":
-                    everyone, invitees, selected = msg.get("everyone"), msg.get("invitees"), msg.get("selected")
-                    if msg.get("round_id") != room.round_id:
-                        raise ValueError("对局已切换，请重新选择复盘内容")
-                    if not isinstance(everyone, bool) or not isinstance(invitees, list) or len(invitees) > MAX_PLAYERS or any(
-                        not isinstance(member, str) for member in invitees
-                    ):
-                        raise ValueError("请选择有效的复盘对象")
-                    if selected is not None and (
-                        not isinstance(selected, list) or len(selected) > room.budget or any(type(seq) is not int for seq in selected)
-                    ):
-                        raise ValueError("请选择有效的问答")
-                    room.create_recap(pid, everyone, invitees, selected)
-                    await broadcast(room)
-                elif kind == "recap_reply":
-                    if not isinstance(msg.get("accept"), bool):
-                        raise ValueError("请选择接受或拒绝")
-                    room.reply_recap(pid, str(msg.get("id") or ""), msg["accept"])
-                    await broadcast(room)
-                elif kind == "recap_read":
-                    content = room.recap_content(pid, str(msg.get("id") or ""))
-                    await ws.send_json({"type": "recap_content", "round_id": room.round_id, **content})
-                elif kind == "recap_message":
-                    room.message_recap(pid, str(msg.get("id") or ""), str(msg.get("text") or ""))
                     await broadcast(room)
                 elif kind == "hint":
                     cost = msg.get("cost", store.DEFAULT_HINT_COST)

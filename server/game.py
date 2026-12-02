@@ -6,6 +6,7 @@ import logging
 import random
 import time
 from collections import Counter
+from unicodedata import normalize
 from uuid import uuid4
 from dataclasses import dataclass, field
 
@@ -32,6 +33,10 @@ MAX_PRANK_THROWS = 3
 PRANK_WASH_COST = 3
 PRANK_INPUT_LOCK = 60.0
 TABLE_SLAP_COOLDOWN = 8.0
+
+
+def table_question_key(text: str) -> str:
+    return "".join(char for char in normalize("NFKC", text).casefold() if char.isalnum())
 
 
 @dataclass
@@ -143,17 +148,6 @@ class GroupAnswer:
 
 
 @dataclass
-class Recap:
-    id: str
-    author: str
-    members: dict[str, str]
-    clues: list[dict]
-    messages: list[dict] = field(default_factory=list)
-    last_message: dict[str, float] = field(default_factory=dict)
-    revision: int = 0
-
-
-@dataclass
 class SoupVote:
     id: str
     electorate: set[str]
@@ -209,7 +203,7 @@ class Room:
         self.round_awards: RoundAwards | None = None
         self.full_review: dict | None = None
         self.group_answer: GroupAnswer | None = None
-        self.recaps: dict[str, Recap] = {}
+        self.table_members: set[str] = set()
         self.ranked_keys: set[str] = set()
         self.departed: dict[str, Player] = {}
 
@@ -273,6 +267,7 @@ class Room:
 
     def leave(self, pid: str, hard: bool = False) -> None:
         """hard=False 只是掉线（保留座位等重连）；hard=True 是主动退出，彻底移除。"""
+        self.table_members.discard(pid)
         p = self.players.get(pid)
         if not p:
             return
@@ -282,9 +277,6 @@ class Room:
 
         if hard:
             self._cancel_questions(p)
-            for recap in self.recaps.values():
-                if recap.members.pop(pid, None) is not None:
-                    recap.revision += 1
             self.players.pop(pid, None)
             if pid in self.order:
                 self.order.remove(pid)
@@ -383,7 +375,7 @@ class Room:
         self.talk_log.clear()
         self.judged_talk.clear()
         self.group_answer = None
-        self.recaps.clear()
+        self.table_members.clear()
         self.ranked_keys.clear()
         self.departed.clear()
         for chat_color, p in enumerate(self.players.values()):
@@ -867,28 +859,11 @@ class Room:
             player = self.players.get(item["pid"]) or self.departed.get(item["pid"])
             if player and not player.finished:
                 player.personal_facts.update(facts)
-        clues = {clue["seq"]: clue for clue in self._public_clues()}
-        for recap in self.recaps.values():
-            updated = [clues.get(clue["seq"], clue) for clue in recap.clues]
-            if updated != recap.clues:
-                recap.clues = updated
-                recap.revision += 1
-
     def _pending_group(self) -> GroupAnswer | None:
         proposal = self.group_answer
         if proposal and proposal.expires_at <= time.time():
             self.group_answer = None
         return self.group_answer
-
-    def _recap_player(self, pid: str) -> Player:
-        player = self.players.get(pid)
-        if self.practice or self.phase not in ("playing", "revealed") or not player or not player.online:
-            raise ValueError("请在多人对局中打开复盘")
-        return player
-
-    def recap_clues(self, pid: str) -> list[dict]:
-        self._recap_player(pid)
-        return self._public_clues()
 
     def _public_clues(self) -> list[dict]:
         clues = []
@@ -900,68 +875,42 @@ class Room:
                 label = "已确认关键线索" if item["a"] != "否" else "关键排除线索"
             elif item["score"] >= 2:
                 label = {"是": "高分确认线索", "否": "高分排除线索"}.get(item["a"], "")
-            clues.append({key: item[key] for key in ("seq", "name", "q", "a", "split", "score")} | {
+            clues.append({key: item[key] for key in ("seq", "pid", "name", "q", "a", "split", "score")} | {
                 "chat_color": item.get("chat_color"),
                 "label": label,
                 "priority": 0 if item.get("new_facts") else 1 if label else 2,
+                "repeat": item.get("repeat", False),
             })
         return clues
 
-    def create_recap(self, pid: str, everyone: bool, invitees: list[str], selected: list[int] | None) -> None:
-        author = self._recap_player(pid)
-        online = {p.id for p in self.players.values() if p.online and p.id != pid}
-        members = online if everyone else set(invitees)
-        if not members:
-            raise ValueError("至少邀请一位在线玩家")
-        if not members <= online:
-            raise ValueError("只能邀请本房间在线的其他玩家")
-        clues = self.recap_clues(pid)
-        if selected is None:
-            clues = [clue for clue in clues if clue["label"]]
+    def set_table_presence(self, pid: str, round_id: str, present: bool) -> None:
+        player = self.players.get(pid)
+        if self.practice or not player or not player.online or not self.round_id or self.round_id != round_id:
+            raise ValueError("只能在当前多人对局进入推理桌")
+        if present:
+            self.table_members.add(pid)
         else:
-            ids = set(selected)
-            if not ids <= {clue["seq"] for clue in clues}:
-                raise ValueError("选中的问答已失效，只能选择本局公开问答")
-            clues = [clue for clue in clues if clue["seq"] in ids]
-        if not clues:
-            raise ValueError("请先选择至少一条问答")
-        clues.sort(key=lambda clue: clue["priority"])
-        self.recaps[pid] = Recap(uuid4().hex, author.name, {pid: "joined", **dict.fromkeys(members, "invited")}, clues)
+            self.table_members.discard(pid)
 
-    def _recap_for(self, pid: str, recap_id: str, status: str) -> Recap:
-        self._recap_player(pid)
-        for recap in self.recaps.values():
-            if recap.id == recap_id and recap.members.get(pid) == status:
-                return recap
-        raise ValueError("该复盘已失效或你没有权限")
-
-    def reply_recap(self, pid: str, recap_id: str, accept: bool) -> None:
-        recap = self._recap_for(pid, recap_id, "invited")
-        if accept:
-            recap.members[pid] = "joined"
-        else:
-            recap.members.pop(pid)
-        recap.revision += 1
-
-    def recap_content(self, pid: str, recap_id: str) -> dict:
-        recap = self._recap_for(pid, recap_id, "joined")
-        return {"id": recap.id, "author": recap.author, "revision": recap.revision,
-                "clues": recap.clues, "messages": recap.messages.copy(),
-                "participants": [player.name for player in self.players.values() if recap.members.get(player.id) == "joined"]}
-
-    def message_recap(self, pid: str, recap_id: str, text: str) -> None:
-        recap = self._recap_for(pid, recap_id, "joined")
-        self._require_clean_input(self.players[pid])
-        text = text.strip()
-        if not 1 <= len(text) <= 200:
-            raise ValueError("请填写 1–200 字的复盘发言")
-        now = time.monotonic()
-        if now - recap.last_message.get(pid, 0.0) < RATE_LIMIT_TALK:
-            raise ValueError("慢一点，刚提交过一条复盘发言")
-        recap.last_message[pid] = now
-        recap.messages.append({"name": self.players[pid].name, "text": text})
-        recap.messages = recap.messages[-50:]
-        recap.revision += 1
+    def table_cards(self) -> dict[str, list[dict]]:
+        cards = {"confirmed": [], "excluded": [], "pending": []}
+        by_question = {}
+        for clue in self._public_clues():
+            answer = clue["a"]
+            if answer not in ("是", "否", "一半对") or clue["repeat"]:
+                continue
+            section = "pending"
+            if clue["label"] and answer != "一半对":
+                section = "confirmed" if answer == "是" else "excluded"
+            question = table_question_key(clue["q"])
+            if not question:
+                continue
+            previous = by_question.get(question)
+            if previous is None or section != "pending" or previous[0] == "pending":
+                by_question[question] = (section, clue)
+        for section, clue in sorted(by_question.values(), key=lambda entry: entry[1]["seq"]):
+            cards[section].append(clue)
+        return cards
 
     def _cancel_group_for(self, pid: str) -> None:
         if self.group_answer and pid in self.group_answer.members:
@@ -1298,7 +1247,7 @@ class Room:
         self.puzzle = None
         self.round_id = None
         self.group_answer = None
-        self.recaps.clear()
+        self.table_members.clear()
         self.departed.clear()
         self.confirmed.clear()
         self.hint_used = []
@@ -1360,11 +1309,6 @@ class Room:
         if self.puzzle and player.finished:
             reveal = {"truth": self.puzzle["truth"], "core": self.puzzle["core"]}
         return {"guess_feedback": player.guess_feedback, "group_answer": group,
-                "recaps": [
-                    {"id": recap.id, "author": recap.author, "status": recap.members[pid],
-                     "revision": recap.revision, "mine": owner == pid}
-                    for owner, recap in self.recaps.items() if pid in recap.members
-                ],
                 "reveal": reveal, "replay": player.replay, "round_result": self.round_results.get(pid),
                 "round_review": self.full_review if reveal and self.phase == "revealed" else None,
                 "pending_asks": self._pending_for(player),
@@ -1413,6 +1357,8 @@ class Room:
             "prank_flights": [flight.public() for flight in self.prank_flights.values()],
             "round_awards": self.round_awards.public() if self.round_awards else None,
             "board": board,
+            "table": {"members": [pid for pid in self.order if pid in self.table_members],
+                      "cards": self.table_cards()} if self.table_members else None,
             "history": self.history[-40:],
             "notice": self.notice,
             "vote": self.vote.public() if self.vote else None,

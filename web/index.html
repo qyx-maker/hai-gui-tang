@@ -317,7 +317,7 @@
     <div class="brand"><span class="room-brand">海龟汤</span><span id="mobileRoundTitle" hidden></span><span id="roomTag" class="roomtag"></span></div>
     <div class="hdr-right">
       <button id="surfaceOpen" class="pill pillbtn" type="button" aria-haspopup="dialog" hidden>汤面</button>
-      <button id="clueOpen" class="pill pillbtn" type="button" hidden>线索</button>
+      <button id="tableToggle" class="pill pillbtn table-switch" type="button" aria-pressed="false" aria-controls="deductionRoom" hidden>推理桌</button>
       <button id="roomMenuOpen" class="pill pillbtn" type="button" aria-expanded="false" aria-controls="roomMenu">更多</button>
       <div id="roomMenu" class="compact-menu">
         <div class="room-status">
@@ -325,12 +325,12 @@
           <span id="budgetTag" class="pill"></span>
         </div>
         <button id="roomSideOpen" class="pill pillbtn" type="button" aria-haspopup="dialog" hidden>积分榜</button>
+        <button id="clueOpen" class="pill pillbtn" type="button" hidden>线索</button>
         <button id="roomRefresh" class="pill pillbtn" type="button">刷新房间</button>
         <button id="nextRoundOpen" class="pill pillbtn" type="button" hidden>再来一局</button>
         <button id="roundResultOpen" class="pill pillbtn" type="button" hidden>本局结算</button>
         <button id="roundReviewOpen" class="pill pillbtn" type="button" hidden>结局回看</button>
         <button id="roundAwardsOpen" class="pill pillbtn" type="button" hidden>揭晓奖项</button>
-        <button id="recapOpen" class="pill pillbtn" hidden>复盘</button>
         <button id="gameFeedbackBtn" class="pill pillbtn">反馈</button>
         <button id="leaveBtn" class="pill pillbtn">离开房间</button>
       </div>
@@ -364,7 +364,7 @@
 
       <div id="play" hidden>
         <div id="surface" class="surface"></div>
-        <div class="chat-board">
+        <div id="chatHome" class="chat-board">
           <div id="feed" class="feed"></div>
         </div>
         <div id="revealBox" class="reveal" hidden></div>
@@ -413,7 +413,7 @@
           </section>
           <section class="panel mechanism-dialogue" aria-labelledby="mechanismFeedTitle">
             <h3 id="mechanismFeedTitle">场景记录</h3>
-            <div id="mechanismFeed" class="feed" role="log" aria-labelledby="mechanismFeedTitle" tabindex="0"></div>
+            <div id="mechanismFeedHome"><div id="mechanismFeed" class="feed" role="log" aria-label="场景记录" tabindex="0"></div></div>
             <div id="mechanismFormHome">
             <form id="mechanismForm">
               <div id="mechanismReplyDraft" class="reply-draft" hidden>
@@ -444,6 +444,34 @@
           <button id="mechanismReviewOpen" class="ghost" type="button">结局回看</button>
           <button id="mechanismReset" class="ghost" type="button">回到准备页</button>
         </section>
+      </section>
+    </section>
+
+    <section id="deductionRoom" aria-label="推理桌" hidden>
+      <div id="tableScene" class="table-scene">
+        <div class="table-lamp" aria-hidden="true"><i></i></div>
+        <div class="table-host">
+          <span class="table-figure" aria-hidden="true"></span>
+          <span id="tableHostName">主持人</span>
+        </div>
+        <div class="table-surface" aria-hidden="true"></div>
+        <div class="table-papers" aria-label="桌上的线索卡">
+          <button class="table-paper" data-table-card="confirmed" type="button" aria-expanded="false" aria-controls="tableReadCard"><strong>已确认</strong><span></span></button>
+          <button class="table-paper" data-table-card="excluded" type="button" aria-expanded="false" aria-controls="tableReadCard"><strong>已排除</strong><span></span></button>
+          <button class="table-paper" data-table-card="pending" type="button" aria-expanded="false" aria-controls="tableReadCard"><strong>待验证</strong><span></span></button>
+        </div>
+        <ul id="tableSeats" class="table-seats" aria-label="桌边玩家"></ul>
+        <section id="tableReadCard" class="table-read-card" aria-labelledby="tableReadTitle" hidden>
+          <div class="table-read-heading">
+            <h3 id="tableReadTitle" tabindex="-1"></h3>
+            <button id="tablePutDown" class="ghost" type="button">放回桌上</button>
+          </div>
+          <ul id="tableReadList" class="table-read-list"></ul>
+        </section>
+      </div>
+      <section class="table-chat" aria-labelledby="tableChatTitle">
+        <h3 id="tableChatTitle">实时聊天</h3>
+        <div id="tableChatLog" tabindex="0"></div>
       </section>
     </section>
 
@@ -652,50 +680,6 @@
     </section>
   </main>
 </div>
-
-<dialog id="recapDialog" aria-labelledby="recapTitle">
-  <div class="recap-heading">
-    <h3 id="recapTitle">局内复盘</h3>
-    <button id="recapClose" class="ghost" type="button">关闭</button>
-  </div>
-  <p id="recapError" class="msg bad" role="alert" hidden></p>
-  <section id="recapHome">
-    <ul id="recapList" class="recap-choices"></ul>
-    <button id="recapStart" class="primary" type="button">发起复盘</button>
-  </section>
-  <form id="recapDraft" hidden>
-    <label for="recapScope">邀请谁</label>
-    <select id="recapScope">
-      <option value="picked">指定玩家</option>
-      <option value="everyone">全体在线成员</option>
-    </select>
-    <fieldset id="recapPeople"><legend>选择玩家</legend><div id="recapPeopleList"></div></fieldset>
-    <label for="recapMode">选择问答</label>
-    <select id="recapMode">
-      <option value="auto">自动挑选关键线索</option>
-      <option value="custom">自定义勾选</option>
-    </select>
-    <p id="recapDraftStatus" class="hint" role="status"></p>
-    <fieldset id="recapPick" hidden><legend>本局公开问答</legend><div id="recapPickList"></div></fieldset>
-    <div class="row">
-      <button id="recapSubmit" class="primary" type="submit">发送复盘邀请</button>
-      <button class="ghost recap-back" type="button">返回</button>
-    </div>
-  </form>
-  <section id="recapRead" hidden>
-    <button class="ghost recap-back" type="button">返回复盘列表</button>
-    <p id="recapParticipants" class="hint"></p>
-    <h4>复盘线索</h4>
-    <ul id="recapClues" class="recap-choices"></ul>
-    <h4>复盘讨论</h4>
-    <ol id="recapMessages" class="recap-choices"></ol>
-    <p id="recapInputLocked" class="hint" hidden>输入框被糊住了，清洗后才能发言。</p>
-    <form id="recapMessageForm" class="row">
-      <input id="recapMessage" maxlength="200" aria-label="复盘发言" placeholder="说说这些线索怎么串起来">
-      <button id="recapSend" class="primary" type="submit">发送</button>
-    </form>
-  </section>
-</dialog>
 
 <dialog id="roomInviteDialog" aria-labelledby="roomInviteTitle">
   <div class="room-invite-head">

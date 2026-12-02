@@ -10,7 +10,7 @@ from hashlib import sha256
 
 from . import host, store
 from .awards import RoundAwards, award_events
-from .game import Room
+from .game import Room, table_question_key
 from .mechanism_cases import BUILTIN_CASES, THIRD_WINDOW, MechanismCase, available_rule
 
 log = logging.getLogger("haiguitang")
@@ -116,6 +116,7 @@ class MechanismRoom(Room):
         self.seq = 0
         self.roles.clear()
         self.evidence.clear()
+        self.table_members.clear()
         self.private_evidence.clear()
         self.evidence_credit.clear()
         self.timeline_order.clear()
@@ -388,6 +389,15 @@ class MechanismRoom(Room):
         if self.phase == "revealed":
             state["round_review"] = self.full_review
         return state
+
+    def table_cards(self) -> dict[str, list[dict]]:
+        confirmed, pending = [], {}
+        for item in self.history:
+            if item.get("evidence_id"):
+                confirmed.append({**item, "name": item["finder_name"]})
+            elif item.get("asked_by") and (key := table_question_key(item["text"])):
+                pending[key] = item
+        return {"confirmed": confirmed, "excluded": [], "pending": list(pending.values())}
 
     def snapshot(self) -> dict:
         state = super().snapshot()

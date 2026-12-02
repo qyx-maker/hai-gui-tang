@@ -528,10 +528,10 @@ footer{border-top:1px solid var(--line);background:rgba(13,15,19,.85);backdrop-f
 .modal .msg{margin:0;min-height:0}
 
 /* ==================== 玩家反馈 ==================== */
-#feedbackDialog,#prankDialog,#recapDialog,#roomInviteDialog,#roundAwardsDialog{width:min(440px,calc(100% - 28px));max-height:calc(100dvh - 28px);
+#feedbackDialog,#prankDialog,#roomInviteDialog,#roundAwardsDialog{width:min(440px,calc(100% - 28px));max-height:calc(100dvh - 28px);
   margin:auto;padding:22px;color:var(--text);background:var(--panel);
   border:1px solid var(--line);border-radius:16px}
-#feedbackDialog::backdrop,#prankDialog::backdrop,#recapDialog::backdrop,#roomInviteDialog::backdrop,#roundAwardsDialog::backdrop{background:rgba(0,0,0,.62)}
+#feedbackDialog::backdrop,#prankDialog::backdrop,#roomInviteDialog::backdrop,#roundAwardsDialog::backdrop{background:rgba(0,0,0,.62)}
 .room-invite-head{display:flex;align-items:start;justify-content:space-between;gap:12px}
 .room-invite-head h3{margin:0;font:22px/1.35 "Songti SC",serif;overflow-wrap:anywhere}
 .room-invite-head button{min-height:40px;white-space:nowrap}
@@ -544,26 +544,6 @@ footer{border-top:1px solid var(--line);background:rgba(13,15,19,.85);backdrop-f
 .award-card h4{color:var(--amber)}
 .award-card blockquote{margin:5px 0;color:var(--text)}
 .award-card p{font-size:13px;color:var(--dim)}
-#recapDialog{width:min(610px,calc(100% - 28px))}
-.recap-heading{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
-#recapDraft,#recapRead{display:grid;gap:9px}
-#recapDialog .primary{width:auto;white-space:nowrap}
-#recapDialog fieldset{border:1px solid var(--line);border-radius:10px;margin:0;padding:8px 10px;min-width:0}
-#recapDialog legend,#recapDialog label,#recapDialog h4{font-size:13px}
-#recapDialog h4{margin:4px 0}
-.recap-choices{list-style:none;margin:0 0 8px;padding:0;overflow:auto;max-height:32dvh}
-.recap-choices>li,.recap-choice{padding:8px 2px;overflow-wrap:anywhere}
-.recap-choices>li+li,.recap-choice+.recap-choice{border-top:1px solid var(--line)}
-.recap-choice{display:flex;align-items:flex-start;gap:10px}
-.recap-choice input{width:auto;margin-top:5px;accent-color:var(--amber)}
-.recap-entry{display:block}
-.recap-entry b{color:var(--amber);margin-right:8px}
-.recap-entry small{color:var(--dim)}
-.recap-invite{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
-.recap-invite strong{margin-right:auto}
-#recapPickList{max-height:32dvh;overflow:auto}
-#recapMessageForm{display:flex;flex-wrap:nowrap}
-#recapMessage{min-width:0}
 #feedbackForm,#prankForm{display:grid;gap:8px}
 #feedbackForm label,#prankForm label{font-size:13px;margin-top:5px}
 #feedbackForm textarea{max-height:none;resize:vertical}
@@ -906,4 +886,102 @@ select:focus{border-color:var(--amber)}
 @media(max-width:860px){
   .next-round-card{min-height:58px}
   .review-button,.prank-notice #prankWash{min-height:38px}
+}
+
+/* 推理桌是房间视图，聊天仍使用同一个消息流。 */
+.table-switch{color:var(--amber);border-color:#76563f}
+.table-switch[aria-pressed="true"]{background:var(--panel2);color:var(--text)}
+#app.table-mode #surfaceOpen{display:inline-flex;align-items:center}
+#app.table-mode main{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);min-height:0;overflow:hidden}
+#app.table-mode main>:is(#center,#side){display:none}
+#deductionRoom{display:grid;grid-template-columns:minmax(0,1fr) minmax(265px,32%);gap:12px;min-height:0}
+.table-scene{position:relative;isolation:isolate;min-width:0;min-height:0;overflow:hidden;border:1px solid #43372a;
+  border-radius:16px;background:radial-gradient(ellipse at 47% 40%,#392c22 0%,#1e1818 38%,#0c0b10 76%);color:#eee0ce}
+.table-scene::before{content:"";position:absolute;inset:21% 0 0;
+  background:radial-gradient(ellipse at 47% 52%,#d4a06128,transparent 67%);pointer-events:none}
+.table-lamp{position:absolute;z-index:2;top:0;left:48%;width:18%;height:100%;pointer-events:none}
+.table-lamp::before{content:"";position:absolute;top:0;left:50%;width:2px;height:9%;background:#79634e}
+.table-lamp::after{content:"";position:absolute;top:8%;left:25%;width:50%;height:6%;background:#100e10;
+  border-radius:70% 70% 36% 36%;border-bottom:3px solid #f4cd8b;box-shadow:0 8px 26px #f2bc6870}
+.table-lamp i{position:absolute;top:12%;left:-142%;width:384%;height:70%;
+  clip-path:polygon(45% 0,55% 0,100% 100%,0 100%);background:linear-gradient(#f0b96636,#e8a95609 80%,transparent)}
+.table-surface{position:absolute;z-index:1;inset:31% 6% 17%;border-radius:49% 49% 46% 46%;
+  background:radial-gradient(ellipse at 45% 34%,#835937,#60412b 52%,#30221d 100%);border:1px solid #ab764e;
+  box-shadow:inset 0 0 24px #150d0b7a,inset 0 0 0 6px #9a674125,0 9px 0 #301c14,0 14px 23px #050407;}
+.table-host{position:absolute;z-index:3;right:13%;top:10%;display:grid;justify-items:center;gap:4px;
+  color:#ead6bc;font-size:12px;text-shadow:0 2px 5px #000}
+.table-figure{position:relative;display:block;width:38px;height:58px;filter:drop-shadow(0 0 3px #caa27735)}
+.table-figure::before,.table-figure::after{content:"";position:absolute;left:50%;transform:translateX(-50%);
+  background:#100f13;box-shadow:inset 0 1px 1px #b89b73aa}
+.table-figure::before{top:0;width:44%;height:33%;border-radius:50%}
+.table-figure::after{width:92%;height:62%;bottom:0;border-radius:45% 45% 18% 18%}
+.table-papers{position:absolute;z-index:4;top:45%;left:15%;right:15%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9%}
+.table-paper{--paper:#e8dabd;--ink:#392f26;display:grid;gap:5px;align-content:center;justify-items:center;min-width:0;min-height:68px;
+  padding:8px 3px;background:linear-gradient(154deg,#fff5da55,transparent),var(--paper);
+  color:var(--ink);border:1px solid #f3e1bb;border-radius:4px;box-shadow:0 5px 8px #130d0abf;-webkit-tap-highlight-color:transparent;
+  transform:perspective(330px) rotateX(27deg) rotateZ(-6deg);transition:transform .18s,opacity .18s}
+.table-paper:nth-child(2){transform:perspective(330px) rotateX(27deg);--paper:#e9cbbe}
+.table-paper:nth-child(3){transform:perspective(330px) rotateX(27deg) rotateZ(6deg);--paper:#e7d5a6}
+.table-paper strong{font-family:"Songti SC","Noto Serif SC",serif;font-size:16px;white-space:nowrap}
+.table-paper span{font-size:12px;color:#544237}
+.table-paper:hover,.table-paper:focus-visible{outline:2px solid #f9db9a;outline-offset:3px;transform:translateY(-4px)}
+.table-paper[aria-expanded="true"]{opacity:.3}
+.table-seats{position:absolute;z-index:5;inset:0;list-style:none;margin:0;padding:0;pointer-events:none}
+.table-seat{position:absolute;left:var(--seat-x);bottom:calc(4% + var(--seat-rise));transform:translateX(-50%);
+  isolation:isolate;display:grid;justify-items:center;gap:2px;width:clamp(28px,var(--seat-width),92px);
+  color:#efdfcc;text-shadow:0 2px 4px #000;font-size:11px}
+.table-seat::before{content:"";position:absolute;z-index:-1;bottom:14px;width:38px;height:22px;border:1px solid #96745455;
+  border-radius:10px 10px 5px 5px;background:#201713;box-shadow:0 4px 11px #0009}
+.table-seat>span:last-child{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.table-seat .table-figure{height:42px;width:35px}
+.table-seat .table-figure::after{height:59%;border-radius:48% 48% 25% 25%;box-shadow:inset 0 1px 1px #c4a27b}
+.table-read-card{position:absolute;z-index:8;inset:12% 10% 9%;display:flex;flex-direction:column;min-height:0;
+  transform-origin:top left;overflow:hidden;border:1px solid #e8c89b;border-radius:9px;color:#30251f;
+  background:#f0e3ca;box-shadow:0 20px 65px #050405cc;padding:clamp(9px,2.4vw,19px)}
+.table-read-card[data-tone="excluded"]{background:#eedbd0}
+.table-read-card[data-tone="pending"]{background:#efe2bd}
+.table-read-heading{display:flex;align-items:center;justify-content:space-between;gap:6px;border-bottom:1px solid #9d836582;padding-bottom:7px}
+.table-read-heading h3{font-size:19px}
+.table-read-heading .ghost,.table-clue .ghost{color:#4f382a;border-color:#9d8365;white-space:nowrap}
+.table-read-list{min-height:0;overflow:auto;overscroll-behavior:contain;list-style:none;padding:0;margin:4px 0 0}
+.table-clue{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 8px;align-items:center;padding:7px 0;
+  border-bottom:1px solid #9d836544}
+.table-clue p{grid-column:1/-1;margin:0;line-height:1.45;overflow-wrap:anywhere}
+.table-clue small,.table-clue-empty{color:#665043;overflow-wrap:anywhere}
+.table-clue-empty{padding:10px 0}
+.table-chat{display:grid;grid-template-rows:auto minmax(0,1fr);min-width:0;min-height:0;padding:9px 10px 0;
+  border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+.table-chat h3{font:600 12px/1.4 -apple-system,BlinkMacSystemFont,sans-serif;color:var(--dim);margin:0 0 5px}
+#tableChatLog{min-height:0;overflow:auto;overscroll-behavior:contain}
+#tableChatLog .feed{padding:0 0 7px;gap:8px}
+#tableChatLog #mechanismFeed{min-height:0;max-height:none;overflow:visible}
+#tableChatLog .item{padding:8px 10px}
+@media(max-width:860px){
+  #app.table-mode main{padding-top:6px;padding-bottom:6px}
+  #deductionRoom{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(123px,54%) minmax(0,1fr);gap:6px}
+  #app.room-keyboard #deductionRoom{grid-template-rows:minmax(83px,42%) minmax(0,1fr)}
+  #app.table-mode.room-keyboard #readingTools{visibility:hidden}
+  .table-scene{border-radius:12px}
+  .table-host{top:7%;right:10%;font-size:10px}
+  .table-figure{width:28px;height:42px}
+  .table-seat .table-figure{height:26px;width:24px}
+  .table-seat::before{width:26px;height:14px}
+  .table-seat{font-size:10px}
+  .table-paper{min-height:46px;gap:1px;padding-block:4px}
+  .table-paper strong{font-size:14px}
+  .table-paper span{font-size:10px}
+  .table-read-card{inset:6% 5%;padding-block:7px}
+  .table-read-heading h3{font-size:16px}
+  .table-read-heading .ghost,.table-clue .ghost{min-height:32px;padding-inline:7px}
+  .table-clue{font-size:13px}
+  .table-chat{padding:5px 7px 0}
+  .room-keyboard .table-chat h3{display:none}
+  .room-keyboard .table-chat{grid-template-rows:minmax(0,1fr)}
+  .room-keyboard .table-paper{min-height:34px;padding-block:2px}
+  .room-keyboard .table-paper strong{font-size:12px}
+  .room-keyboard .table-host .table-figure{width:21px;height:26px}
+  .room-keyboard .table-seat .table-figure{height:18px;width:20px}
+}
+@media(prefers-reduced-motion:reduce){
+  .table-paper{transition:none}
 }

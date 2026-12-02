@@ -27,6 +27,8 @@
     surfaceQuote: null,
     mechanismMode: "ask",
     readingReturn: null,
+    tableOpen: false,
+    tableRound: null,
     newMessages: 0,
     privateRound: {},
     groupMode: false,
@@ -86,13 +88,13 @@
       renderRoundResult();
     }
     if (view !== "game") {
+      if (S.tableOpen) setTableMode(false);
       setRoomMenu(false);
       $("#roomSideDialog").close();
       $("#nextRoundDialog").close();
       $("#clueDialog").close();
       $("#starterDialog").close();
       $("#prankDialog").close();
-      $("#recapDialog").close();
       $("#roomInviteDialog").close();
       $("#roundAwardsDialog").close();
       $("#roundReviewDialog").close();
@@ -706,24 +708,16 @@
         if (!restoring && S.view !== "creator") show("game");
         break;
       case "state":
+        if (!S.roomReady && S.tableOpen && S.tableRound === msg.state.round_id) {
+          S.roomReady = true;
+          send({type: "table_presence", round_id: S.tableRound, present: true});
+        }
         S.roomReady = true;
         $("#roomConnection").hidden = true;
         if (msg.puzzles_changed) S.puzzles = null;
         S.privateRound = msg.private || {};
         if (restoring && S.view === "boot") show("game");
         render(msg.state);
-        break;
-      case "recap_draft":
-        if ($("#recapDialog").open && recapUI.mode === "draft" && msg.round_id === S.state?.round_id) {
-          recapUI.clues = msg.clues.sort((a, b) => a.priority - b.priority || a.seq - b.seq);
-          $("#recapPickList").replaceChildren(...recapUI.clues.map((clue) =>
-            recapChoice(clue.seq, recapClue(clue), !!clue.label)));
-          renderRecapDraft();
-        }
-        break;
-      case "recap_content":
-        if ($("#recapDialog").open && recapUI.mode === "read" && msg.round_id === S.state?.round_id &&
-            msg.id === recapUI.current) renderRecapContent(msg);
         break;
       case "prank_action":
         if (S.view === "game" && S.state?.round_id === msg.round_id &&
@@ -745,14 +739,6 @@
           toast("未能回到房间。" + msg.message);
           enterHome();
           if (requestPassword) openPwd(null, code);
-          break;
-        }
-        if ($("#recapDialog").open) {
-          const error = $("#recapError");
-          error.textContent = msg.message;
-          error.hidden = false;
-          recapUI.creating = null;
-          if (recapUI.mode === "draft") renderRecapDraft();
           break;
         }
         if (!$("#pwdModal").hidden) {
@@ -817,9 +803,9 @@
     setRoomMenu(false);
     $("#roomSideDialog").close();
     $(compactRoom.matches ? "#roomSideBody" : "#app main").append($("#side"));
-    $(compactRoom.matches ? "#mechanismComposer" : "#mechanismFormHome").append($("#mechanismForm"));
+    $(compactRoom.matches || S.tableOpen ? "#mechanismComposer" : "#mechanismFormHome").append($("#mechanismForm"));
     $("#mechanismInput").placeholder = compactRoom.matches ? "输入你想说的话" : "比如「你是谁？」或「我想看看桌上的东西」";
-    $("#mechanismComposer").hidden = !compactRoom.matches || !S.state?.mechanism || S.state.phase !== "playing";
+    $("#mechanismComposer").hidden = !(compactRoom.matches || S.tableOpen) || !S.state?.mechanism || S.state.phase !== "playing";
     updateRoomViewport();
   }
 
@@ -846,7 +832,7 @@
     viewportWidth = window.innerWidth;
     const keyboard = typing && Math.max(restingHeight, window.innerHeight) - height > 100;
     const top = keyboard ? Math.max(0, Math.round(roomViewport?.offsetTop || 0)) : 0;
-    const scroller = roomScroller();
+    const scroller = chatScroller();
     const follow = !S.readingReturn && nearBottom(scroller, 48);
     app.style.setProperty("--room-height", `${height}px`);
     app.style.setProperty("--room-top", `${top}px`);
@@ -882,8 +868,157 @@
   }
 
   function chatScroller() {
+    if (S.tableOpen) return $("#tableChatLog");
     return S.state?.mechanism && !compactRoom.matches ? $("#mechanismFeed") : roomScroller();
   }
+
+  const tablePapers = [...document.querySelectorAll("[data-table-card]")];
+  const tablePaperByType = new Map(tablePapers.map((paper) => [paper.dataset.tableCard, paper]));
+  let tableCard = null;
+  let tableCardMotion = null;
+
+  function chatAnchor(feed, scroller) {
+    if (nearBottom(scroller, 48)) return {latest: true};
+    const edge = scroller.getBoundingClientRect().top;
+    const item = [...feed.children].find((node) => node.getBoundingClientRect().bottom > edge);
+    return {item, offset: item ? item.getBoundingClientRect().top - edge : 0};
+  }
+
+  function setTableMode(open, notify = true) {
+    if (open === S.tableOpen) return;
+    const round = open ? S.state?.round_id : S.tableRound;
+    if (notify && S.roomReady && round && !send({type: "table_presence", round_id: round, present: open}) && open) return;
+    if (open && (!round || !S.roomReady)) return;
+    const mechanism = open ? !!S.state?.mechanism : !!$("#tableChatLog #mechanismFeed");
+    const feed = $(mechanism ? "#mechanismFeed" : "#feed");
+    const previousScroller = chatScroller();
+    const anchor = chatAnchor(feed, previousScroller);
+    S.tableOpen = open;
+    S.tableRound = open ? round : null;
+    S.readingReturn = null;
+    renderReadingTools();
+    $("#app").classList.toggle("table-mode", open);
+    $("#deductionRoom").hidden = !open;
+    const toggle = $("#tableToggle");
+    toggle.setAttribute("aria-pressed", String(open));
+    toggle.textContent = open ? "回到聊天" : "推理桌";
+    $(open ? "#tableChatLog" : mechanism ? "#mechanismFeedHome" : "#chatHome").append(feed);
+    if (mechanism) layoutRoomPanels();
+    if (!open) putDownTableCard(false);
+    if (open) renderDeductionRoom(S.state);
+    const scroller = chatScroller();
+    if (anchor.latest) scroller.scrollTop = scroller.scrollHeight;
+    else if (anchor.item) {
+      scroller.scrollTop += anchor.item.getBoundingClientRect().top - scroller.getBoundingClientRect().top - anchor.offset;
+    }
+  }
+
+  function animateTableCard(paper, holding) {
+    const card = $("#tableReadCard");
+    tableCardMotion?.cancel();
+    tableCardMotion = null;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || !card.animate) return null;
+    const source = paper.getBoundingClientRect();
+    const target = card.getBoundingClientRect();
+    const rest = {
+      transform: `translate(${source.left - target.left}px, ${source.top - target.top}px) scale(${source.width / target.width}, ${source.height / target.height}) rotate(-5deg)`,
+      opacity: .4,
+    };
+    const held = {transform: "none", opacity: 1};
+    tableCardMotion = card.animate(holding ? [rest, held] : [held, rest],
+      {duration: holding ? 260 : 200, easing: "cubic-bezier(.2,.75,.22,1)", fill: "both"});
+    return tableCardMotion;
+  }
+
+  function putDownTableCard(animate = true) {
+    const card = $("#tableReadCard");
+    if (!tableCard) {
+      tableCardMotion?.cancel();
+      card.hidden = true;
+      return;
+    }
+    const paper = tablePaperByType.get(tableCard);
+    tableCard = null;
+    paper.setAttribute("aria-expanded", "false");
+    const motion = animate ? animateTableCard(paper, false) : null;
+    const finish = () => {
+      if (tableCard) return;
+      card.hidden = true;
+      if (animate) paper.focus({preventScroll: true});
+    };
+    if (motion) motion.onfinish = finish;
+    else {
+      tableCardMotion?.cancel();
+      finish();
+    }
+  }
+
+  function renderTableCard(state) {
+    if (!tableCard) return;
+    const list = $("#tableReadList");
+    const entries = state.table?.cards?.[tableCard] || [];
+    const key = JSON.stringify([tableCard, entries]);
+    if (list.dataset.key === key) return;
+    const scroll = list.scrollTop;
+    list.dataset.key = key;
+    list.replaceChildren(...entries.map((entry) => {
+      const row = el("li", "table-clue");
+      const open = el("button", "ghost", "定位原消息");
+      open.type = "button";
+      open.onclick = () => jumpToClue(entry);
+      row.append(el("p", "", entry.q || entry.text), el("small", "", [entry.name, entry.a, entry.split].filter(Boolean).join(" · ")), open);
+      return row;
+    }));
+    if (!entries.length) list.append(el("li", "table-clue-empty", "这张卡暂无线索。"));
+    list.scrollTop = scroll;
+  }
+
+  function renderDeductionRoom(state) {
+    const seats = $("#tableSeats");
+    const members = (state.table?.members || []).map((pid) => state.players.find((p) => p.id === pid)).filter(Boolean);
+    const key = JSON.stringify(members.map(({id, name}) => [id, name]));
+    if (seats.dataset.key !== key) {
+      seats.dataset.key = key;
+      seats.replaceChildren(...members.map((member, index) => {
+        const seat = el("li", "table-seat");
+        const slot = members.length === 1 ? .5 : index / (members.length - 1);
+        seat.style.setProperty("--seat-x", `${8 + 84 * slot}%`);
+        seat.style.setProperty("--seat-rise", `${Math.abs(slot - .5) * 31}%`);
+        seat.style.setProperty("--seat-width", `${Math.min(26, 84 / members.length)}%`);
+        seat.append(el("span", "table-figure"), el("span", "", member.id === S.me?.id ? `${member.name} · 我` : member.name));
+        return seat;
+      }));
+    }
+    $("#tableHostName").textContent = state.mechanism?.host_name || "主持人";
+    for (const paper of tablePapers) {
+      paper.lastElementChild.textContent = `${state.table?.cards?.[paper.dataset.tableCard]?.length || 0} 条`;
+    }
+    renderTableCard(state);
+  }
+
+  for (const paper of tablePapers) {
+    paper.onclick = () => {
+      if (tableCard === paper.dataset.tableCard) return;
+      putDownTableCard(false);
+      tableCard = paper.dataset.tableCard;
+      paper.setAttribute("aria-expanded", "true");
+      $("#tableReadTitle").textContent = paper.firstElementChild.textContent;
+      $("#tableReadCard").dataset.tone = tableCard;
+      $("#tableReadCard").hidden = false;
+      renderTableCard(S.state);
+      $("#tableReadList").scrollTop = 0;
+      animateTableCard(paper, true);
+      $("#tableReadTitle").focus({preventScroll: true});
+    };
+  }
+  $("#tablePutDown").onclick = () => putDownTableCard();
+  $("#tableScene").addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && tableCard) {
+      event.preventDefault();
+      putDownTableCard();
+    }
+  });
+  $("#tableToggle").onclick = () => setTableMode(!S.tableOpen);
 
   function renderReadingTools() {
     const back = $("#readingBack");
@@ -912,6 +1047,7 @@
   $("#center").addEventListener("scroll", clearUnreadAtBottom, {passive: true});
   $("#app main").addEventListener("scroll", clearUnreadAtBottom, {passive: true});
   $("#mechanismFeed").addEventListener("scroll", clearUnreadAtBottom, {passive: true});
+  $("#tableChatLog").addEventListener("scroll", clearUnreadAtBottom, {passive: true});
   $("#readingBack").onclick = () => {
     const previous = S.readingReturn;
     S.readingReturn = null;
@@ -922,12 +1058,13 @@
     S.readingReturn = null;
     S.newMessages = 0;
     const scroller = chatScroller();
-    if (S.state?.mechanism && !compactRoom.matches) scroller.scrollIntoView({block: "nearest"});
+    if (S.state?.mechanism && !compactRoom.matches && !S.tableOpen) scroller.scrollIntoView({block: "nearest"});
     scroller.scrollTop = scroller.scrollHeight;
     renderReadingTools();
   };
 
   function render(s) {
+    if (S.tableOpen && S.tableRound !== s.round_id) setTableMode(false, false);
     S.state = s;
     const mobile = compactRoom.matches;
     const scroller = chatScroller();
@@ -974,6 +1111,8 @@
     renderRoundReview(s);
 
     const isLobby = s.phase === "lobby";
+    $("#tableToggle").hidden = !s.round_id || !!S.room?.practice;
+    if (S.tableOpen) renderDeductionRoom(s);
     $("#surfaceOpen").hidden = isLobby || !(s.mechanism || s.card);
     const mobileTitle = $("#mobileRoundTitle");
     mobileTitle.hidden = $("#surfaceOpen").hidden;
@@ -988,7 +1127,7 @@
       clearInterval(voteClock);
       $("#budgetTag").hidden = false;
       $("#budgetTag").textContent = "不限问数";
-      for (const id of ["lobby", "play", "composer", "recapOpen", "roundResultOpen", "clueOpen"]) $("#" + id).hidden = true;
+      for (const id of ["lobby", "play", "composer", "roundResultOpen", "clueOpen"]) $("#" + id).hidden = true;
       renderRoundAwards(s.round_awards);
       renderMechanism(s);
       if (mobile && changed) {
@@ -1017,7 +1156,6 @@
     renderSide(s);
     renderComposer(s);
     renderPranks(s);
-    renderRecap(s);
     if (mobile && changed && s.phase === "playing") scroller.scrollTop = 0;
     else if (stick && !isLobby) {
       scroller.scrollTop = scroller.scrollHeight;
@@ -1139,7 +1277,7 @@
     if (!playing) $("#mechanismTimeline").hidden = true;
     $("#mechanismScene").hidden = lobby;
     $("#mechanismForm").hidden = !playing;
-    $("#mechanismComposer").hidden = !playing || !compactRoom.matches;
+    $("#mechanismComposer").hidden = !playing || !(compactRoom.matches || S.tableOpen);
     $("#mechanismAbandon").hidden = !playing || !isHost;
     $("#mechanismEnding").hidden = !outcome;
     $("#mechanismReset").hidden = !isHost;
@@ -2078,7 +2216,7 @@
     const button = el("button", "quoted-clue", `汤面 · ${quote.text}`);
     button.type = "button";
     button.onclick = () => {
-      if (compactRoom.matches) {
+      if (compactRoom.matches || S.tableOpen) {
         openRoundSurface(quote.line);
         return;
       }
@@ -2306,10 +2444,11 @@
     const canSend = !blocked && (guessing || available > 0);
     $("#askInput").disabled = !canSend;
     $("#askBtn").disabled = !canSend || !S.roomReady;
-    $("#askInput").placeholder =
-      S.composeMode === "guess"
-        ? "写下你认为能解释汤面的关键推理"
-        : "问一个能用是／否回答的问题";
+    if (compactRoom.matches) {
+      $("#askInput").placeholder = guessing ? "写下关键推理" : "输入是非题";
+    } else {
+      $("#askInput").placeholder = guessing ? "写下你认为能解释汤面的关键推理" : "问一个能用是／否回答的问题";
+    }
     const teammates = guessing ? eligibleTeammates(s) : [];
     const group = guessing && S.groupMode && teammates.length > 0;
     $("#groupToggle").hidden = !teammates.length;
@@ -2331,163 +2470,6 @@
         panel.append(label);
       }
     }
-  }
-
-  const recapUI = {
-    round: null, mode: "home", clues: null, current: null, requested: null, creating: null, seen: new Set(),
-  };
-
-  function recapPlayers() {
-    return (S.state?.players || []).filter((player) => player.online && player.id !== S.me?.id);
-  }
-
-  function recapPanel(mode) {
-    recapUI.mode = mode;
-    $("#recapError").hidden = true;
-    $("#recapHome").hidden = mode !== "home";
-    $("#recapDraft").hidden = mode !== "draft";
-    $("#recapRead").hidden = mode !== "read";
-  }
-
-  function recapChoice(value, label, checked = false) {
-    const choice = el("label", "recap-choice");
-    const input = el("input");
-    input.type = "checkbox";
-    input.value = value;
-    input.checked = checked;
-    choice.append(input, label);
-    return choice;
-  }
-
-  function recapClue(clue) {
-    const row = el("span", "recap-entry");
-    const result = el("span");
-    result.append(el("b", "", clue.a), el("small", "", `${clue.name} · ${clue.score} 分${clue.label ? " · " + clue.label : ""}`));
-    row.append(result, el("span", "recap-entry", clue.q));
-    if (clue.split) row.appendChild(el("small", "recap-entry", clue.split));
-    return row;
-  }
-
-  function recapChecked(selector) {
-    return Array.from($(selector).querySelectorAll("input:checked"), (input) => input.value);
-  }
-
-  function renderRecapDraft() {
-    const everyone = $("#recapScope").value === "everyone";
-    const custom = $("#recapMode").value === "custom";
-    const people = $("#recapPeopleList");
-    const players = recapPlayers();
-    const roster = players.map((p) => p.id).join(",");
-    if (people.dataset.roster !== roster) {
-      const selected = new Set(recapChecked("#recapPeopleList"));
-      people.replaceChildren(...players.map((p) => recapChoice(p.id, el("span", "", p.name), selected.has(p.id))));
-      people.dataset.roster = roster;
-    }
-    $("#recapPeople").hidden = everyone;
-    $("#recapPick").hidden = !custom || !recapUI.clues?.length;
-    const recommended = recapUI.clues?.filter((clue) => clue.label).length ?? 0;
-    $("#recapDraftStatus").textContent = !recapUI.clues ? "正在读取本局问答…"
-      : !players.length ? "需要至少一位其他玩家在线。"
-      : !recapUI.clues.length ? "有公开问答后就能发起复盘。"
-      : !custom && !recommended ? "当前没有推荐线索，可以切换到自定义勾选。"
-      : custom ? `已选 ${recapChecked("#recapPickList").length} 条`
-      : `将贴出 ${recommended} 条已确认或高分线索。`;
-    $("#recapSubmit").disabled = recapUI.creating !== null || !players.length ||
-      (!everyone && !recapChecked("#recapPeopleList").length) ||
-      (custom ? !recapChecked("#recapPickList").length : !recommended);
-  }
-
-  function openRecapContent(id) {
-    recapUI.current = id;
-    recapUI.requested = null;
-    $("#recapMessage").value = "";
-    $("#recapParticipants").textContent = "";
-    $("#recapClues").replaceChildren(el("li", "dim", "正在读取复盘…"));
-    $("#recapMessages").replaceChildren();
-    $("#recapSend").disabled = true;
-    recapPanel("read");
-    renderRecap(S.state);
-  }
-
-  function renderRecapContent(content) {
-    $("#recapParticipants").textContent = "参与者 " + content.participants.join("、");
-    $("#recapClues").replaceChildren(...content.clues.map((clue) => {
-      const item = el("li");
-      item.appendChild(recapClue(clue));
-      return item;
-    }));
-    const messages = $("#recapMessages");
-    messages.replaceChildren(...content.messages.map((message) => {
-      const item = el("li");
-      item.append(el("strong", "", message.name + " "), document.createTextNode(message.text));
-      return item;
-    }));
-    if (!content.messages.length) messages.appendChild(el("li", "dim", "还没有复盘发言。"));
-    messages.scrollTop = messages.scrollHeight;
-    $("#recapSend").disabled = false;
-  }
-
-  function renderRecap(state) {
-    const blocked = inputIsBlocked();
-    $("#recapMessageForm").hidden = blocked;
-    $("#recapInputLocked").hidden = !blocked;
-    if (recapUI.round !== state.round_id) {
-      recapUI.round = state.round_id;
-      recapUI.seen.clear();
-      recapUI.creating = null;
-      $("#recapDialog").close();
-    }
-    const summaries = S.privateRound.recaps || [];
-    const invitations = summaries.filter((recap) => recap.status === "invited");
-    const button = $("#recapOpen");
-    button.hidden = !state.round_id || !!S.room?.practice;
-    button.textContent = invitations.length ? `复盘（${invitations.length}）` : "复盘";
-    for (const invite of invitations) {
-      if (!recapUI.seen.has(invite.id) && S.view === "game") toast(`${invite.author} 邀请你复盘`);
-      recapUI.seen.add(invite.id);
-    }
-    if (!$("#recapDialog").open) return;
-    if (recapUI.mode === "draft") {
-      const own = summaries.find((recap) => recap.mine);
-      if (recapUI.creating !== null && own && own.id !== recapUI.creating) {
-        recapUI.creating = null;
-        openRecapContent(own.id);
-        return;
-      }
-      renderRecapDraft();
-    } else if (recapUI.mode === "read") {
-      const current = summaries.find((recap) => recap.id === recapUI.current);
-      if (current?.status === "invited") return;
-      if (current) {
-        const key = `${current.id}:${current.revision}`;
-        if (key !== recapUI.requested) {
-          recapUI.requested = key;
-          send({type: "recap_read", id: current.id});
-        }
-        return;
-      }
-      recapPanel("home");
-    }
-    if (recapUI.mode !== "home") return;
-    const list = $("#recapList");
-    list.replaceChildren(...summaries.map((recap) => {
-      const row = el("li", "recap-invite");
-      const invited = recap.status === "invited";
-      row.appendChild(el("strong", "", `${recap.author}${invited ? " 邀请你复盘" : " 发起的复盘"}`));
-      const open = el("button", "ghost", invited ? "接受" : "查看");
-      open.onclick = () => {
-        if (invited) send({type: "recap_reply", id: recap.id, accept: true});
-        openRecapContent(recap.id);
-      };
-      row.appendChild(open);
-      if (invited) {
-        const decline = el("button", "ghost", "拒绝");
-        decline.onclick = () => send({type: "recap_reply", id: recap.id, accept: false});
-        row.appendChild(decline);
-      }
-      return row;
-    }));
-    if (!summaries.length) list.appendChild(el("li", "dim", "暂无复盘或邀请。"));
   }
 
   const prankEffects = new Set();
@@ -3063,54 +3045,6 @@
     if ($("#feedbackSubmit").disabled) event.preventDefault();
   });
   $("#adminFeedbackMore").onclick = () => loadFeedback(nextFeedbackPage);
-  $("#recapOpen").onclick = () => {
-    recapUI.creating = null;
-    recapPanel("home");
-    $("#recapDialog").showModal();
-    renderRecap(S.state);
-  };
-  $("#recapClose").onclick = () => $("#recapDialog").close();
-  for (const button of document.querySelectorAll(".recap-back")) {
-    button.onclick = () => {
-      recapUI.creating = null;
-      recapPanel("home");
-      renderRecap(S.state);
-    };
-  }
-  $("#recapStart").onclick = () => {
-    if (!send({type: "recap_prepare"})) return;
-    recapUI.clues = null;
-    $("#recapDraft").reset();
-    $("#recapPeopleList").replaceChildren();
-    delete $("#recapPeopleList").dataset.roster;
-    $("#recapPickList").replaceChildren();
-    recapPanel("draft");
-    renderRecapDraft();
-  };
-  $("#recapDraft").onchange = renderRecapDraft;
-  $("#recapDraft").onsubmit = (event) => {
-    event.preventDefault();
-    if ($("#recapSubmit").disabled) return;
-    $("#recapError").hidden = true;
-    if (!send({
-      type: "recap_create",
-      round_id: S.state.round_id,
-      everyone: $("#recapScope").value === "everyone",
-      invitees: recapChecked("#recapPeopleList"),
-      selected: $("#recapMode").value === "custom" ? recapChecked("#recapPickList").map(Number) : null,
-    })) return;
-    recapUI.creating = (S.privateRound.recaps || []).find((recap) => recap.mine)?.id || "";
-    renderRecapDraft();
-  };
-  $("#recapMessageForm").onsubmit = (event) => {
-    event.preventDefault();
-    const input = $("#recapMessage");
-    const text = input.value.trim();
-    if (!text || $("#recapSend").disabled || inputIsBlocked()) return;
-    $("#recapError").hidden = true;
-    if (!send({type: "recap_message", id: recapUI.current, text})) return;
-    input.value = "";
-  };
   $("#prankEnabled").onchange = (event) => {
     send({type: "prank_toggle", enabled: event.target.checked});
   };
