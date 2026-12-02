@@ -279,6 +279,11 @@ def completion_keys(p: dict) -> set[str]:
 
 
 BUILTIN_SERIES = ("新手教程", "民俗异闻", "本格推理", "反转故事", "变格推理")
+ROUND_AMBIENCE = {
+    "paper_children": ("paper", {"f1", "f7"}),
+    "slow_reflection": ("glass", {"f1", "f5"}),
+    "echo_valley": ("echo", {"f5", "f7"}),
+}
 
 
 def series_of(p: dict) -> str:

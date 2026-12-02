@@ -60,6 +60,43 @@ textarea{resize:none;max-height:120px}
 
 /* ---------- layout ---------- */
 #app{height:100%;display:flex;flex-direction:column}
+#app[data-ambience]{--ambience-tint:#351a21;
+  background:radial-gradient(ellipse at 88% 6%,var(--ambience-tint),transparent 58%),var(--bg)}
+#app[data-ambience="glass"]{--ambience-tint:#292231}
+#app[data-ambience="echo"]{--ambience-tint:#192e35}
+#app[data-ambience] header{border-bottom-color:var(--ambience-tint)}
+#roomAmbienceMark{position:absolute;inset:0 auto 0 clamp(110px,22vw,320px);width:112px;overflow:hidden;
+  z-index:-1;pointer-events:none}
+#roomAmbienceMark::before,#roomScareLayer::before{content:"";position:absolute;inset:0;
+  background:url("/static/ambience-handprint.png") center / contain no-repeat}
+#roomAmbienceMark::before{inset:-10px 6px;opacity:.52;
+  animation:ambience-mark 1.2s ease-out both}
+@keyframes ambience-mark{from{opacity:0;transform:translateY(-8px)}}
+#roomAmbienceMark[data-drips]::after{content:"";position:absolute;top:55%;left:37%;
+  width:25px;height:39px;opacity:.7;transform-origin:top;
+  background:linear-gradient(#762b32,#37171b) 2px top / 2px 82% no-repeat,
+    linear-gradient(#822e38,#3d161c) 11px top / 3px 100% no-repeat,
+    linear-gradient(#65232a,#37171b) 22px top / 2px 61% no-repeat;
+  animation:ambience-drips 3.7s ease-out both}
+@keyframes ambience-drips{from{transform:scaleY(.04);opacity:.2}}
+#roomScareLayer{position:fixed;inset:0;pointer-events:none;z-index:45;overflow:hidden;
+  background:radial-gradient(ellipse,#25070a66,transparent 64%);
+  animation:ambience-rush .8s ease-out both}
+#roomScareLayer::before{inset:8% 13%;opacity:.75;
+  transform:rotate(-8deg) scale(1.5)}
+@keyframes ambience-rush{
+  0%{opacity:0;transform:scale(.54)}
+  28%{opacity:.9;transform:scale(1.16)}
+  100%{opacity:0;transform:scale(1.22)}
+}
+#roomAmbienceToggle[aria-pressed="true"],#roomScareToggle[aria-pressed="true"]{color:#f3b7bb;border-color:#83464c}
+@media(max-width:860px){
+  #roomAmbienceMark{left:clamp(42px,18vw,100px);width:78px}
+}
+@media(prefers-reduced-motion:reduce){
+  #roomAmbienceMark::before{animation:none}
+  #roomScareLayer,#roomAmbienceMark::after{display:none}
+}
 header{
   display:flex;align-items:center;justify-content:space-between;
   padding:14px 20px;border-bottom:1px solid var(--line);

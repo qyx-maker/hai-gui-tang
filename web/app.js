@@ -80,6 +80,166 @@
 
   /* ---------------- 视图 ---------------- */
 
+  const ambienceProfiles = {
+    paper: {notes: [52, 78, 114], drift: 0.23, filter: 370},
+    glass: {notes: [58, 83, 121], drift: 0.16, filter: 510},
+    echo: {notes: [46, 69, 138], drift: 0.12, filter: 290},
+  };
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let ambienceRound = "";
+  let ambienceAudio = null;
+  let ambienceGain = null;
+  let cueRound = "";
+  let cueSeen = false;
+  let scareStart;
+  let scareEnd;
+
+  function availableAmbience(state) {
+    return S.view === "game" && state?.phase === "playing" && Object.hasOwn(ambienceProfiles, state.ambience)
+      ? state.ambience : "";
+  }
+
+  function renderRoomAmbience(state) {
+    const profile = availableAmbience(state);
+    const round = profile ? `${state.room}/${state.round_id}` : "";
+    if (ambienceRound && ambienceRound !== round) stopRoomAmbience();
+    $("#roomAmbienceToggle").hidden = !profile;
+    $("#roomScareToggle").hidden = !profile || profile === "echo" || reducedMotion.matches;
+    if (cueRound !== round) {
+      cueRound = round;
+      cueSeen = !!state?.ambience_cue;
+      return;
+    }
+    if (!profile || !state.ambience_cue || cueSeen) return;
+    cueSeen = true;
+    if (ambienceRound && !document.hidden) playAmbienceCue(profile);
+  }
+
+  function playAmbienceCue(profile) {
+    if (ambienceAudio?.state === "running" && ambienceGain) {
+      const time = ambienceAudio.currentTime;
+      ambienceGain.cancelScheduledValues(time);
+      ambienceGain.setTargetAtTime(0.24, time, 0.3);
+      ambienceGain.setTargetAtTime(0.18, time + 1.1, 0.6);
+    }
+    if (profile === "echo") return;
+    const mark = $("#roomAmbienceMark");
+    mark.hidden = false;
+    if (!$("#app").dataset.strongScare || reducedMotion.matches) return;
+    mark.dataset.drips = "on";
+    scareStart = setTimeout(() => {
+      if (document.hidden || !availableAmbience(S.state) || reducedMotion.matches) return;
+      const layer = $("#roomScareLayer");
+      layer.hidden = false;
+      scareEnd = setTimeout(() => { layer.hidden = true; }, 820);
+    }, 250);
+  }
+
+  function clearScare() {
+    clearTimeout(scareStart);
+    clearTimeout(scareEnd);
+    $("#roomScareLayer").hidden = true;
+  }
+
+  function stopScare() {
+    clearScare();
+    delete $("#roomAmbienceMark").dataset.drips;
+    delete $("#app").dataset.strongScare;
+    $("#roomScareToggle").setAttribute("aria-pressed", "false");
+  }
+
+  function stopRoomAmbience() {
+    stopScare();
+    const audio = ambienceAudio;
+    ambienceAudio = null;
+    ambienceGain = null;
+    ambienceRound = "";
+    delete $("#app").dataset.ambience;
+    $("#roomAmbienceMark").hidden = true;
+    $("#roomAmbienceToggle").setAttribute("aria-pressed", "false");
+    if (audio) audio.close().catch(() => {});
+  }
+
+  function startRoomAmbience(profile) {
+    ambienceRound = `${S.state.room}/${S.state.round_id}`;
+    $("#app").dataset.ambience = profile;
+    $("#roomAmbienceToggle").setAttribute("aria-pressed", "true");
+    const Audio = window.AudioContext || window.webkitAudioContext;
+    if (!Audio) return toast("当前浏览器无法播放氛围配乐");
+    let audio;
+    try {
+      audio = new Audio();
+      ambienceAudio = audio;
+      const {notes, drift, filter} = ambienceProfiles[profile];
+      const mix = audio.createGain();
+      ambienceGain = mix.gain;
+      mix.gain.setValueAtTime(0, audio.currentTime);
+      mix.gain.linearRampToValueAtTime(0.18, audio.currentTime + 1.8);
+      mix.connect(audio.destination);
+      const lowpass = audio.createBiquadFilter();
+      lowpass.type = "lowpass";
+      lowpass.frequency.value = filter;
+      lowpass.connect(mix);
+      for (const [index, note] of notes.entries()) {
+        const voice = audio.createOscillator();
+        voice.type = index === 2 ? "sine" : "triangle";
+        voice.frequency.value = note;
+        const level = audio.createGain();
+        level.gain.value = 0.13 / (index + 1);
+        const pulse = audio.createOscillator();
+        pulse.frequency.value = drift * (1 + index * 0.39);
+        const depth = audio.createGain();
+        depth.gain.value = level.gain.value * 0.72;
+        pulse.connect(depth).connect(level.gain);
+        voice.connect(level).connect(lowpass);
+        pulse.start();
+        voice.start();
+      }
+      audio.resume().catch(() => {
+        if (ambienceAudio !== audio) return;
+        ambienceAudio = null;
+        ambienceGain = null;
+        audio.close().catch(() => {});
+        toast("配乐未能播放，画面氛围已开启");
+      });
+    } catch {
+      ambienceAudio = null;
+      ambienceGain = null;
+      if (audio) audio.close().catch(() => {});
+      toast("配乐未能播放，画面氛围已开启");
+    }
+  }
+
+  $("#roomAmbienceToggle").onclick = () => {
+    const profile = availableAmbience(S.state);
+    if (!profile) return;
+    if (ambienceRound) stopRoomAmbience();
+    else startRoomAmbience(profile);
+  };
+
+  $("#roomScareToggle").onclick = () => {
+    const profile = availableAmbience(S.state);
+    if (!profile || profile === "echo" || reducedMotion.matches) return;
+    if ($("#app").dataset.strongScare) {
+      stopScare();
+      return;
+    }
+    if (!ambienceRound) startRoomAmbience(profile);
+    $("#app").dataset.strongScare = "on";
+    $("#roomScareToggle").setAttribute("aria-pressed", "true");
+  };
+
+  reducedMotion.addEventListener("change", () => {
+    if (reducedMotion.matches) stopScare();
+    renderRoomAmbience(S.state);
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) clearScare();
+    const audio = ambienceAudio;
+    if (audio) (document.hidden ? audio.suspend() : audio.resume()).catch(() => {});
+  });
+  window.addEventListener("pagehide", stopRoomAmbience);
+
   function show(view) {
     if (S.view !== view) $("#surfaceDialog").close();
     if (S.view !== view) $("#friendsDialog").close();
@@ -89,6 +249,8 @@
       renderRoundResult();
     }
     if (view !== "game") {
+      cueRound = "";
+      stopRoomAmbience();
       if (S.tableOpen) setTableMode(false);
       setRoomMenu(false);
       $("#roomSideDialog").close();
@@ -1146,6 +1308,7 @@
       : "";
     renderHeaderBtn();
     renderRoomRoster(s);
+    renderRoomAmbience(s);
     renderQuestionTracker(s);
     renderGuidedRoute(s);
     renderNextRound(s);

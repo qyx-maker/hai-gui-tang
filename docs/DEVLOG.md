@@ -5,6 +5,16 @@
 
 ---
 
+## 2026-12-02 · 恐怖汤的线索触发音画
+
+《镜子》和《纸人》可开启低声配乐与暗红手印，另有流血和移向屏幕的短暂强化效果。《回声》采用冷色调与声音变化。每碗用指定的公开事实控制一次触发，玩家可在房间菜单单独开关。后台暂停声音，换汤和离房释放播放资源。设备启用减少动态效果时提供静态手印。
+
+冒烟和双端浏览器回归验证，普通答案保持背景，关键答案只触发一次，玩家间互不影响，特效层不接收触摸和点击。
+
+素材使用内置 ImageGen 生成，压缩为透明 PNG：[手印](../web/ambience-handprint.png)。提示词：Game UI atmospheric overlay sprite on transparent background. One isolated naturally shaped dark dried-crimson handprint stamped onto unseen glass, five splayed human finger marks and palm, slightly angled, rough imperfect contact edges and subtle transparent stippled dry texture, restrained low contrast, legible as one handprint at tiny scale. Fictional gothic mood effect, no actual hand or other body parts, no injury, no pooled blood, no writing, no backdrop, no floor or wall. Center with small transparent margins.
+
+---
+
 ## 2026-12-02 · 新人路线盲测、逐问状态和推荐续局
 
 把 DeepSeek 测试玩家与真实主持分开调用。玩家只接收汤面和公开问答，主持掌握汤底。首轮《渡口还有一个人》和《第二块蛋糕》分别试到 6、7 问，测试玩家没有串起触发条件和人物动机。《凉了的鸡蛋》在 7 问内达到通关判定。调整前两碗的免费方向后，按需给方向复测，分别在 4 问、1 次方向和 7 问、2 次方向达到当前通关判定。模型演练不用于估计真人留存，真人盲玩仍待进行。

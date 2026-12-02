@@ -1372,6 +1372,7 @@ class Room:
     def snapshot(self) -> dict:
         pz = self.puzzle
         card = puzzles.public_card(pz) if pz else None
+        ambience = puzzles.ROUND_AMBIENCE.get(pz["id"]) if pz and pz.get("source") == "builtin" and self.phase == "playing" else None
         board = None
         if pz:
             board = {
@@ -1390,6 +1391,8 @@ class Room:
             "phase": self.phase,
             "host": self.host_id,
             "card": card,
+            "ambience": ambience[0] if ambience else None,
+            "ambience_cue": bool(ambience and ambience[1] & self.confirmed),
             "players": [p.public() for p in self.players.values()],
             "ranking": self.ranking(),
             "asks_used": self.asks_used,

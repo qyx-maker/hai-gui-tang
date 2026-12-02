@@ -741,6 +741,23 @@ async def check_guided_route() -> None:
     print("✓ 新人路线三碗顺序、免费方向、全桌揭底，推荐未看过的中汤并转为普通对局")
 
 
+async def check_ambience_cue() -> None:
+    room = Room("ambience-smoke")
+    player = room.join(store.create_user("氛围测试", "test-pass-123", status="active"), "氛围测试")
+    room.start(player.id, "slow_reflection")
+    assert room.snapshot()["ambience"] == "glass" and not room.snapshot()["ambience_cue"]
+    for fact_id, expected in (("f3", False), ("f5", True)):
+        player.last_ask_at = 0
+        answer = {"answer": "是", "split": "", "new_facts": [fact_id], "score": 3, "repeat": False,
+                  "comment": "", "coach": ""}
+        with patch.object(host, "judge_answer", AsyncMock(return_value=answer)):
+            await room.ask(player.id, f"检查 {fact_id}")
+        assert room.snapshot()["ambience_cue"] is expected
+    room.end_round(player.id)
+    assert room.snapshot()["ambience"] is None and not room.snapshot()["ambience_cue"]
+    print("✓ 恐怖汤氛围仅由指定公开事实触发，结束时清理")
+
+
 def check_rank_placement() -> None:
     from server.ranks import contribution_score
 
@@ -849,6 +866,7 @@ async def main() -> None:
     check_rank_placement()
     check_awards()
     await check_guided_route()
+    await check_ambience_cue()
     await check_mechanism_room()
     await check_answer_review()
     if "--llm" in sys.argv:
