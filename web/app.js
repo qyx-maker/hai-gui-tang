@@ -455,7 +455,6 @@
     const dialog = $("#surfaceDialog");
     const body = $("#surfaceDialogBody");
     const button = $("#surfaceDialogAction");
-    dialog.dataset.canCite = "false";
     $("#surfaceDialogTitle").textContent = "汤面";
     fillPuzzleDetails(body, puzzle);
     button.hidden = !action;
@@ -547,6 +546,7 @@
       const top = el("div", "rc-top");
       top.appendChild(el("span", "rc-name", r.name));
       if (r.mode === "mechanism") top.appendChild(el("span", "chip", "机制汤房"));
+      if (r.mode === "guided") top.appendChild(el("span", "chip", "新人路线"));
       if (r.mine) top.appendChild(el("span", "chip amber", "我的"));
       if (r.has_password) top.appendChild(el("span", "chip", "🔒 口令"));
       card.appendChild(top);
@@ -1144,6 +1144,7 @@
       : "";
     renderHeaderBtn();
     renderRoomRoster(s);
+    renderGuidedRoute(s);
     renderNextRound(s);
     renderRoundReview(s);
 
@@ -1154,7 +1155,8 @@
     const roundTitle = $("#roundTitle");
     roundTitle.hidden = $("#surfaceOpen").hidden;
     roundTitle.textContent = roundTitle.hidden ? "" : (s.mechanism || s.card).title;
-    $("#surfaceDialog").dataset.canCite = String(canCiteSurface());
+    if (changed) setRoundSurface(false);
+    $("#roundSurface").dataset.canCite = String(canCiteSurface());
     $("#roomSideOpen").hidden = !!s.mechanism;
     if (!s.mechanism) $("#mechanismComposer").hidden = true;
     $("#app").classList.toggle("mechanism-mode", !!s.mechanism);
@@ -1179,7 +1181,7 @@
 
     if (isLobby) {
       renderReveal();
-      renderLobby(s);
+      if (!s.guided) renderLobby(s);
     } else {
       const arrived = appendHistory(s.history);
       renderReviews(s, $("#feed"), buildItem);
@@ -1201,7 +1203,7 @@
   }
 
   function renderNextRound(state) {
-    const available = !S.room?.practice && state.phase === "revealed";
+    const available = !S.room?.practice && !state.guided && state.phase === "revealed";
     const launch = $("#nextRoundOpen");
     launch.hidden = !available;
     launch.textContent = state.vote ? `再来一局（${state.vote.voted}/${state.vote.eligible}）` : "再来一局";
@@ -1238,6 +1240,31 @@
     $("#nextRoundChoices").dataset.key = "";
     $("#nextRoundStatus").textContent = "正在选汤…";
     send({type: "next_suggest", round_id: S.state.round_id});
+  };
+
+  function renderGuidedRoute(s) {
+    const route = s.guided;
+    const lobby = s.phase === "lobby";
+    const revealed = s.phase === "revealed";
+    const host = S.me?.id === s.host;
+    const complete = route && route.step === route.total;
+    $("#lobbyCatalog").hidden = !!route;
+    $("#guidedLobby").hidden = !route || !lobby;
+    $("#guidedStart").hidden = !host;
+    $("#guidedWaiting").hidden = host;
+    $("#guidedProgress").hidden = !route || lobby;
+    $("#guidedProgress").textContent = route ? `新人路线 · 第 ${route.step} / ${route.total} 碗` : "";
+    $("#guidedReveal").hidden = !route || !host || s.phase !== "playing";
+    $("#guidedEnding").hidden = !route || !revealed;
+    $("#guidedEndingTitle").textContent = complete ? "新人路线已走完" : "这一碗结束了";
+    $("#guidedNext").hidden = !host || complete;
+    $("#guidedNextWaiting").hidden = host || complete;
+  }
+
+  $("#guidedStart").onclick = $("#guidedNext").onclick = () =>
+    send({type: "guided_advance", round_id: S.state.round_id});
+  $("#guidedReveal").onclick = () => {
+    if (confirm("现在向全桌公开汤底？")) send({type: "guided_reveal", round_id: S.state.round_id});
   };
 
   function mechanismAction(action, extra = {}) {
@@ -1962,29 +1989,37 @@
     $(`#lobby${suffix}`).onchange = renderPuzzles;
   }
 
-  function openRoundSurface(line) {
+  function setRoundSurface(open, line) {
+    const panel = $("#roundSurface");
+    const toggle = $("#surfaceOpen");
+    const scroller = chatScroller();
+    const follow = panel.hidden === open && !S.readingReturn && nearBottom(scroller, 48);
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.textContent = open ? "收起汤面" : "汤面";
+    panel.hidden = !open;
+    if (!open) {
+      if (follow) scroller.scrollTop = scroller.scrollHeight;
+      return;
+    }
     const card = S.state?.mechanism || S.state?.card;
-    if (!card || S.state.phase === "lobby") return;
-    const dialog = $("#surfaceDialog");
-    const body = $("#surfaceDialogBody");
-    const action = $("#surfaceDialogAction");
-    $("#surfaceDialogTitle").textContent = `《${card.title}》`;
-    action.hidden = true;
-    action.onclick = null;
-    dialog.dataset.canCite = String(canCiteSurface());
-    const lines = Array.isArray(card.surface) ? card.surface : String(card.surface || "").split("\n");
-    body.replaceChildren(...lines.map(surfaceFragment));
-    dialog.showModal();
-    body.scrollTop = 0;
+    const body = $("#roundSurfaceBody");
+    if (body.dataset.round !== S.state.round_id) {
+      body.dataset.round = S.state.round_id;
+      const lines = Array.isArray(card.surface) ? card.surface : String(card.surface || "").split("\n");
+      body.replaceChildren(...lines.map(surfaceFragment));
+      body.scrollTop = 0;
+    }
+    if (follow) scroller.scrollTop = scroller.scrollHeight;
     const paragraph = body.children[line];
     if (paragraph) {
       paragraph.tabIndex = -1;
       paragraph.focus({preventScroll: true});
-      paragraph.scrollIntoView({block: "center"});
+      const offset = paragraph.getBoundingClientRect().top - body.getBoundingClientRect().top;
+      body.scrollTop += offset - 8;
     }
   }
 
-  $("#surfaceOpen").onclick = () => openRoundSurface();
+  $("#surfaceOpen").onclick = () => setRoundSurface($("#roundSurface").hidden);
 
   function surfaceFragment(text, line) {
     const paragraph = el("p", "surface-fragment");
@@ -1999,7 +2034,6 @@
       if (!canCiteSurface()) return;
       S.surfaceQuote = {line, text: selectedSurfaceText(body) || cite.selectedText || text};
       cite.selectedText = "";
-      if (cite.closest("#surfaceDialog")) $("#surfaceDialog").close();
       if (S.state.mechanism) {
         renderMechanismDraft();
         $("#mechanismInput").focus({preventScroll: compactRoom.matches});
@@ -2269,7 +2303,7 @@
       if (!ownSeat()?.solved && !ownSeat()?.gave_up && !amWatching()) {
         const cost = s.hint_cost ?? 2;
         const hint = el("button", "", cost ? `买一条方向（-${cost} 问）` : "领取一条方向（免费）");
-        hint.disabled = S.privateRound.asks_available < cost;
+        hint.disabled = S.privateRound.asks_available < cost || !board?.openers.some((opener) => !opener);
         hint.onclick = () => send({ type: "hint", cost });
         act.appendChild(hint);
       }
@@ -2277,23 +2311,23 @@
       if (isHost) {
         const endBtn = el("button", "", "结束本局 · 回大厅");
         endBtn.onclick = () => send({ type: "end" });
-        if (!S.room?.practice) act.appendChild(endBtn);
+        if (!S.room?.practice && !s.guided) act.appendChild(endBtn);
       }
     } else if (s.phase === "revealed") {
       if (S.room?.practice) {
         const back = el("button", "", "返回新手教程");
         back.onclick = () => send({type: "leave"});
         act.appendChild(back);
-      } else if (isHost && !S.privateRound.round_result) {
+      } else if (!s.guided && isHost && !S.privateRound.round_result) {
         const again = el("button", "", "选下一碗");
         again.onclick = () => send({ type: "end" });
         act.appendChild(again);
-      } else if (!S.privateRound.round_result) {
+      } else if (!s.guided && !S.privateRound.round_result) {
         const wait = el("button", "", "等房主开下一碗");
         wait.disabled = true;
         act.appendChild(wait);
       }
-    } else {
+    } else if (!s.guided) {
       const wait = el("button", "", "在上面选一碗投票");
       wait.disabled = true;
       act.appendChild(wait);
@@ -2376,7 +2410,7 @@
   function quotedSurface(quote) {
     const button = el("button", "quoted-clue", `汤面 · ${quote.text}`);
     button.type = "button";
-    button.onclick = () => openRoundSurface(quote.line);
+    button.onclick = () => setRoundSurface(true, quote.line);
     return button;
   }
 
@@ -2393,6 +2427,9 @@
     ] : mechanism ? [
       ["问眼前的角色是谁", "ask", "你是谁？"],
       ["问问在场能做什么", "ask", "我们可以先查看哪件东西？"],
+      ["先跟队友聊想法", "talk", "我注意到"],
+    ] : S.state.guided ? [
+      ["从现场细节问起", "ask", S.state.guided.opening],
       ["先跟队友聊想法", "talk", "我注意到"],
     ] : [
       ["问发生的时间", "ask", "汤面里这些事发生的先后顺序重要吗？"],
@@ -2419,6 +2456,14 @@
       };
       return button;
     }));
+    if (!clue && S.state.guided && S.state.board?.openers.some((opener) => !opener)) {
+      const hint = el("button", "ghost", "给我一条方向");
+      hint.type = "button";
+      hint.onclick = () => {
+        if (send({type: "hint", cost: S.state.hint_cost})) $("#starterDialog").close();
+      };
+      $("#starterChoices").append(hint);
+    }
     $("#starterDialog").showModal();
   }
 

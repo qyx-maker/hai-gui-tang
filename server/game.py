@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 
 from . import host, puzzles, store
 from .awards import RoundAwards, award_events
+from .library import GUIDED_ROUTE
 from .ranks import contribution_breakdown
 
 log = logging.getLogger("haiguitang")
@@ -1091,10 +1092,14 @@ class Room:
 
         return self.snapshot()
 
+    @property
+    def hint_cost(self) -> int:
+        return store.get_hint_cost()
+
     def hint(self, pid: str, expected_cost: int | None = None) -> dict:
         """按当前价格买一条方向。"""
         p = self.active_player(pid)
-        cost = store.get_hint_cost()
+        cost = self.hint_cost
         if expected_cost is not None and (type(expected_cost) is not int or expected_cost != cost):
             raise ValueError(f"方向费用已变更为 {cost} 问，请重新确认")
         available = self.asks_available_for(p)
@@ -1107,7 +1112,8 @@ class Room:
         self.hint_used.append(idx)
         self.asks_used += cost
         p.hint_asks += cost
-        self._push("hint", f"{p.name} 买了方向 {idx + 1}／{len(openers)}：{openers[idx]}", pid=pid, name=p.name)
+        verb = "买了" if cost else "领取了"
+        self._push("hint", f"{p.name} {verb}方向 {idx + 1}／{len(openers)}：{openers[idx]}", pid=pid, name=p.name)
         return self.snapshot()
 
     def watch(self, pid: str) -> dict:
@@ -1352,7 +1358,7 @@ class Room:
             "asks_pending": len(self.pending_questions),
             "budget": self.budget,
             "cap": self.cap,
-            "hint_cost": store.get_hint_cost(),
+            "hint_cost": self.hint_cost,
             "pranks_enabled": self.pranks_enabled,
             "prank_flights": [flight.public() for flight in self.prank_flights.values()],
             "round_awards": self.round_awards.public() if self.round_awards else None,
@@ -1365,6 +1371,63 @@ class Room:
             "next_cards": self.next_cards,
             "reviews": [item for item in self.history if item.get("review") or item["seq"] in self.updated_answers],
         }
+
+
+class GuidedRoom(Room):
+    """全桌按固定顺序试玩，方向免费，正确交答后一起揭底。"""
+
+    def __init__(self, room_id: str):
+        super().__init__(room_id)
+        self.step = -1
+
+    @property
+    def hint_cost(self) -> int:
+        return 0
+
+    def advance(self, pid: str, round_id: str | None) -> None:
+        if not self.is_host(pid):
+            raise ValueError("请等房主继续")
+        if self.round_id != round_id or self.phase not in ("lobby", "revealed"):
+            raise ValueError("请先结束当前这碗")
+        step = self.step + 1
+        if step >= len(GUIDED_ROUTE):
+            raise ValueError("新人路线已经结束")
+        puzzle_id, _ = GUIDED_ROUTE[step]
+        puzzle = store.get_puzzle(puzzle_id)
+        if not puzzle or puzzle["status"] != "active":
+            raise ValueError("这一碗暂时下架，请联系管理员")
+        self.start(pid, puzzle_id)
+        self.step = step
+
+    def show_solution(self, pid: str, round_id: str | None) -> None:
+        if not self.is_host(pid):
+            raise ValueError("请等房主揭底")
+        if self.phase != "playing" or self.round_id != round_id:
+            raise ValueError("当前这碗已经结束")
+        viewers = [p for p in self.players.values() if not p.finished and p.online]
+        store.record_puzzle_reveals(self.puzzle["id"], [p.user_id for p in viewers], self.round_id)
+        for player in viewers:
+            player.gave_up = True
+        self._reveal("本桌查看了汤底")
+
+    def _finish_players(self, players: list[Player]) -> None:
+        team = {p.id: p for p in players}
+        team.update((p.id, p) for p in self.players.values() if p.online and not p.finished)
+        super()._finish_players(list(team.values()))
+        if self.phase == "playing":
+            self._reveal("本桌已解开这碗汤")
+
+    def _settle(self, ranked: bool = False) -> None:
+        self.settled = True
+
+    def snapshot(self) -> dict:
+        state = super().snapshot()
+        state["guided"] = {
+            "step": self.step + 1,
+            "total": len(GUIDED_ROUTE),
+            "opening": GUIDED_ROUTE[self.step][1] if self.step >= 0 else "",
+        }
+        return state
 
 
 class RoomRegistry:

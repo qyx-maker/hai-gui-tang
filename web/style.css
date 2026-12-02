@@ -700,6 +700,9 @@ select:focus{border-color:var(--amber)}
 .catalog-filters{display:flex;flex-wrap:wrap;gap:8px}
 .catalog-filters select,#editorSeries{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px}
 .room-filters{margin-bottom:12px}
+.guided-card{margin-bottom:12px;border-top:2px solid var(--amber)}
+.guided-card .hint{margin:6px 0 10px}
+#guidedEnding{margin-top:12px}
 .soup-vote-status{margin:0 0 12px;color:var(--dim);font-size:13px}
 .soup-vote-board{position:sticky;top:0;z-index:5;margin-bottom:12px;padding:8px 12px;
   background:var(--panel);border:1px solid var(--line);border-top:2px solid var(--amber);border-radius:10px}
@@ -878,7 +881,26 @@ select:focus{border-color:var(--amber)}
 .host-reply-label{font-size:12px;color:var(--dim)}
 .surface-cite{display:none;margin-left:5px;padding:0 5px;vertical-align:baseline;font-size:12px;
   border:1px solid var(--line);background:var(--panel2);color:var(--amber)}
-#surfaceDialog[data-can-cite="true"] .surface-cite{display:inline}
+.round-surface{width:100%;max-width:1240px;margin:0 auto;background:var(--panel);
+  padding:0 20px;border-bottom:1px solid var(--line)}
+#roundSurfaceBody{max-height:min(160px,26vh);overflow-y:auto;overscroll-behavior:contain;padding:8px 0}
+#roundSurfaceBody p{margin:0 0 6px}
+#roundSurfaceBody p:last-child{margin-bottom:0}
+.round-surface[data-can-cite="true"] .surface-cite{display:inline}
+@media(max-width:860px){
+  .round-surface{padding:0 12px}
+  #roundSurfaceBody{max-height:min(126px,calc(var(--room-height,100dvh) * .23));font-size:13px}
+  .room-keyboard #roundSurfaceBody{max-height:clamp(38px,calc(var(--room-height) * .14),52px);padding-block:4px}
+  #app.room-keyboard :is(#askInput,#mechanismInput){max-height:54px;padding-block:6px}
+  #app.room-keyboard main{padding-block:5px}
+  .room-keyboard .reply-draft{padding-block:0}
+  #app.room-keyboard #mechanismComposer{padding-block:4px}
+  #app.room-keyboard #mechanismForm{margin-top:0}
+  #app.room-keyboard #mechanismComposer .reply-draft button{min-height:30px}
+  .room-keyboard #mechanismRoom :is(.mechanism-tools,.mechanism-dialogue > h3){display:none}
+  .room-keyboard #mechanismRoom .mechanism-dialogue{padding:4px}
+  .room-keyboard #mechanismRoom #mechanismFeed{padding-block:3px}
+}
 .surface-fragment:focus{outline:1px solid var(--amber);outline-offset:3px}
 #readingTools{position:relative;height:0;z-index:9;max-width:1240px;width:100%;margin:0 auto;pointer-events:none}
 #readingTools>div{position:absolute;bottom:8px;right:24px;display:flex;gap:8px}

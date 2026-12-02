@@ -136,6 +136,7 @@
       <label class="room-mode-label" for="roomMode">房间类型</label>
       <select id="roomMode">
         <option value="classic">普通房</option>
+        <option value="guided">新人路线 · 三碗连玩</option>
         <option value="mechanism">机制汤房</option>
       </select>
       <div class="row">
@@ -318,7 +319,7 @@
     <div class="brand"><span class="room-brand">海龟汤</span><span id="roundTitle" hidden></span><span id="roomTag" class="roomtag"></span></div>
     <div class="hdr-right">
       <button id="keyboardMembers" class="pill pillbtn" type="button" aria-haspopup="dialog" hidden></button>
-      <button id="surfaceOpen" class="pill pillbtn" type="button" aria-haspopup="dialog" hidden>汤面</button>
+      <button id="surfaceOpen" class="pill pillbtn" type="button" aria-expanded="false" aria-controls="roundSurface" hidden>汤面</button>
       <button id="tableToggle" class="pill pillbtn table-switch" type="button" aria-pressed="false" aria-controls="deductionRoom" hidden>推理桌</button>
       <button id="roomMenuOpen" class="pill pillbtn" type="button" aria-expanded="false" aria-controls="roomMenu">更多</button>
       <div id="roomMenu" class="compact-menu">
@@ -331,6 +332,7 @@
         <button id="roomRefresh" class="pill pillbtn" type="button">刷新房间</button>
         <button id="roomFriends" class="pill pillbtn" type="button" aria-haspopup="dialog">好友</button>
         <button id="nextRoundOpen" class="pill pillbtn" type="button" hidden>再来一局</button>
+        <button id="guidedReveal" class="pill pillbtn" type="button" hidden>全桌揭底</button>
         <button id="roundResultOpen" class="pill pillbtn" type="button" hidden>本局结算</button>
         <button id="roundReviewOpen" class="pill pillbtn" type="button" hidden>结局回看</button>
         <button id="roundAwardsOpen" class="pill pillbtn" type="button" hidden>揭晓奖项</button>
@@ -348,33 +350,52 @@
     <label id="prankSetting" class="prank-setting" hidden><input id="prankEnabled" type="checkbox"> 开启丢大便</label>
   </details>
 
+  <section id="roundSurface" class="round-surface" aria-label="本局汤面" hidden>
+    <div id="roundSurfaceBody" tabindex="0" aria-label="汤面正文"></div>
+  </section>
+
   <main>
     <section id="center">
       <div id="lobby" hidden>
-        <section id="soupVoteBoard" class="soup-vote-board" aria-labelledby="soupVoteTitle" hidden>
-          <h3 id="soupVoteTitle">正在投票的汤</h3>
-          <p id="soupVoteProgress" class="soup-vote-status"></p>
-          <ul id="soupVoteChoices" aria-label="已获票的汤"></ul>
+        <section id="guidedLobby" class="panel guided-card" aria-labelledby="guidedTitle" hidden>
+          <h3 id="guidedTitle">新人路线</h3>
+          <p class="hint">按顺序推理三碗，从一个现场细节入手。方向免费，任意队友答全就能一起看汤底。</p>
+          <p class="hint">轻恐悬疑，部分题材偏重。路线不计入排位。</p>
+          <button id="guidedStart" class="primary" type="button" hidden>开始第一碗</button>
+          <p id="guidedWaiting" class="hint" hidden>等房主开始。也可以先邀请朋友入座。</p>
         </section>
-        <div class="lobby-head">
-          <input id="pzSearch" class="search" placeholder="搜标题 / 类型 / 汤面">
-          <button id="roomCreatorBtn" class="ghost">提交新汤</button>
+        <div id="lobbyCatalog">
+          <section id="soupVoteBoard" class="soup-vote-board" aria-labelledby="soupVoteTitle" hidden>
+            <h3 id="soupVoteTitle">正在投票的汤</h3>
+            <p id="soupVoteProgress" class="soup-vote-status"></p>
+            <ul id="soupVoteChoices" aria-label="已获票的汤"></ul>
+          </section>
+          <div class="lobby-head">
+            <input id="pzSearch" class="search" placeholder="搜标题 / 类型 / 汤面">
+            <button id="roomCreatorBtn" class="ghost">提交新汤</button>
+          </div>
+          <div class="catalog-filters room-filters">
+            <select id="lobbySeries" aria-label="房间题库系列"></select>
+            <select id="lobbyTradition" aria-label="房间推理类型"></select>
+            <select id="lobbyTone" aria-label="房间汤色"></select>
+            <select id="lobbyDifficulty" aria-label="房间难度"></select>
+          </div>
+          <p id="soupVoteStatus" class="soup-vote-status" aria-live="polite"></p>
+          <div id="puzzleList" class="puzzles"></div>
         </div>
-        <div class="catalog-filters room-filters">
-          <select id="lobbySeries" aria-label="房间题库系列"></select>
-          <select id="lobbyTradition" aria-label="房间推理类型"></select>
-          <select id="lobbyTone" aria-label="房间汤色"></select>
-          <select id="lobbyDifficulty" aria-label="房间难度"></select>
-        </div>
-        <p id="soupVoteStatus" class="soup-vote-status" aria-live="polite"></p>
-        <div id="puzzleList" class="puzzles"></div>
       </div>
 
       <div id="play" hidden>
+        <p id="guidedProgress" class="soup-vote-status" hidden></p>
         <div id="chatHome" class="chat-board">
           <div id="feed" class="feed"></div>
         </div>
         <div id="revealBox" class="reveal" hidden></div>
+        <section id="guidedEnding" class="panel guided-card" hidden>
+          <h3 id="guidedEndingTitle"></h3>
+          <button id="guidedNext" class="primary" type="button" hidden>继续下一碗</button>
+          <p id="guidedNextWaiting" class="hint" hidden>等房主继续下一碗。</p>
+        </section>
         <section id="roundResult" class="round-result" aria-labelledby="roundResultTitle" hidden>
           <h3 id="roundResultTitle" tabindex="-1">本局结算</h3>
           <div id="roundResultBody"></div>

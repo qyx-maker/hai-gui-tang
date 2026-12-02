@@ -644,7 +644,7 @@ def create_room(
     name: str, host_id: int, password: str | None = None, status: str = "pending", *,
     limited: bool = False, mode: str = "classic",
 ) -> dict:
-    if mode not in ("classic", "mechanism"):
+    if mode not in ("classic", "mechanism", "guided"):
         raise ValueError("不支持的房间类型")
     name = (name or "").strip()[:20] or "未命名房间"
     if password and not 4 <= len(password) <= 128:

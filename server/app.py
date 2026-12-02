@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from . import auth, config, host, puzzles, store
 from .awards import RoundAwards, validate_awards
-from .game import MAX_PLAYERS, Player, PrankFlight, Question, Room, SoupVote, registry
+from .game import GuidedRoom, MAX_PLAYERS, Player, PrankFlight, Question, Room, SoupVote, registry
 from .library import HALL_PUZZLES
 from .mechanism import HostTurn, MechanismRoom
 from .mechanism_cases import BUILTIN_CASES, MechanismCase
@@ -163,7 +163,7 @@ class NewRoom(BaseModel):
 
 
 class CreateRoom(NewRoom):
-    mode: Literal["classic", "mechanism"] = "classic"
+    mode: Literal["classic", "mechanism", "guided"] = "classic"
 
 
 class MechanismDraft(BaseModel):
@@ -1411,7 +1411,8 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     await ws.send_json({"type": "error", "code": "room_password", "message": "房间码或口令不正确，或房间暂不可加入"})
                     continue
 
-                room = registry.get_or_create(code, MechanismRoom if row["mode"] == "mechanism" else Room)
+                room_type = {"guided": GuidedRoom, "mechanism": MechanismRoom}.get(row["mode"], Room)
+                room = registry.get_or_create(code, room_type)
                 if not isinstance(room, MechanismRoom):
                     room.set_pranks_enabled(bool(row["pranks_enabled"]))
                 try:
@@ -1438,7 +1439,17 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                 has_reference = kind in ("ask", "talk") and (msg.get("reply_to") is not None or msg.get("surface_quote") is not None)
                 if (kind == "clue_follow" or has_reference) and msg.get("round_id") != room.round_id:
                     raise ValueError("对局已切换，请重新选择线索")
-                if kind == "table_presence":
+                if kind in ("guided_advance", "guided_reveal"):
+                    if not isinstance(room, GuidedRoom):
+                        raise ValueError("请在新人路线房操作")
+                    if kind == "guided_advance":
+                        room.advance(pid, msg.get("round_id"))
+                    else:
+                        room.show_solution(pid, msg.get("round_id"))
+                    await broadcast(room)
+                elif isinstance(room, GuidedRoom) and kind in ("start", "vote_soup", "next_suggest", "next_vote", "end"):
+                    raise ValueError("请按新人路线继续")
+                elif kind == "table_presence":
                     if not isinstance(msg.get("present"), bool):
                         raise ValueError("请选择进入或离开推理桌")
                     room.set_table_presence(pid, msg.get("round_id"), msg["present"])

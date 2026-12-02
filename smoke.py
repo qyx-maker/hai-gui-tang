@@ -673,20 +673,63 @@ def check_awards() -> None:
         {"seq": 3, "kind": "answer", "pid": f"u{a}", "name": "甲", "q": "值得核对", "a": "否", "score": 3},
         {"seq": 4, "kind": "score", "pid": f"u{a}", "name": "甲", "evaluated_text": "连接线索", "evaluated_score": 2},
         {"seq": 5, "kind": "prank", "pid": f"u{b}", "name": "乙", "action": "reflect", "text": "反弹命中"},
+        {"seq": 6, "kind": "mechanism_line", "evidence_id": "letter",
+         "finder_pid": f"u{b}", "finder_name": "乙", "text": "公开信件"},
     ]
     events = award_events(history)
     assert [event["seq"] for event in events] == [3, 4, 5]
     assert validate_awards(events, []) == []
     assert validate_awards(events, [{"category": "assist", "seq": 1, "reason": "无效证据"}]) == []
     nominees = {"absurd": 3, "breakthrough": 3, "negative": 3, "assist": 4, "prediction": 4, "shell": 5}
-    awards = validate_awards(events, [
+    assert validate_awards(events, [{"category": "evidence", "seq": 6, "reason": "未用于通关"}]) == []
+    nominees["evidence"] = 6
+    awards = validate_awards(award_events(history, relevant_evidence={"letter"}), [
         {"category": category, "seq": seq, "reason": "公开记录支持"} for category, seq in nominees.items()
     ])
     assert len(awards) == len(CATEGORIES) and [award["user_id"] for award in awards].count(a) == 5
     store.save_round_awards("award-smoke-test", "测试汤", awards)
     assert len(store.player_profile(a)["awards"]) == 5
-    assert store.player_profile(b)["awards"][0]["name"] == "龟壳名场面"
+    assert {award["name"] for award in store.player_profile(b)["awards"]} == {"龟壳名场面", "关键取证奖"}
     print("✓ 颁奖证据排除闲聊，支持全空与全颁，同一玩家多奖和个人主页持久化")
+
+
+async def check_guided_route() -> None:
+    from server.game import GuidedRoom
+    from server.library import GUIDED_ROUTE
+
+    room = GuidedRoom("guided-smoke")
+    a = room.join(store.create_user("路线甲", "test-pass-123", status="active"), "路线甲")
+    b = room.join(store.create_user("路线乙", "test-pass-123", status="active"), "路线乙")
+    ids = [puzzle_id for puzzle_id, _ in GUIDED_ROUTE]
+    assert [store.get_puzzle(pid)["difficulty"] for pid in ids] == ["浅", "中", "深"]
+    for step, (puzzle_id, opening) in enumerate(GUIDED_ROUTE, 1):
+        round_id = room.round_id
+        try:
+            room.advance(b.id, round_id)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("普通成员不能推进")
+        room.advance(a.id, round_id)
+        assert room.snapshot()["guided"] == {"step": step, "total": len(ids), "opening": opening}
+        assert room.puzzle["id"] == puzzle_id and room.private_state(b.id)["reveal"] is None
+        room.hint(b.id, 0)
+        assert room.asks_used == 0 and room.hint_used == [0]
+        if step == 1:
+            with patch.object(host, "judge_guess", AsyncMock(return_value={"matched": ["f1", "f2"]})):
+                await room.guess(a.id, room.puzzle["core"])
+            assert a.solved and b.solved
+        else:
+            room.show_solution(a.id, room.round_id)
+        assert room.phase == "revealed" and room.private_state(b.id)["reveal"]
+    try:
+        room.advance(a.id, room.round_id)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("新人路线不能越过最后一碗")
+    assert all(store.player_profile(p.user_id)["rank_rounds"] == 0 for p in (a, b))
+    print("✓ 新人路线三碗顺序、免费方向、全桌揭底与排位隔离")
 
 
 def check_rank_placement() -> None:
@@ -743,13 +786,16 @@ async def check_mechanism_room() -> None:
     room.inspect(b.id, "sketch")
     room.inspect(b.id, "token")
     before = room.begin_turn(a.id, "她把信送到了吗？")
+    room.share_evidence(a.id, "logbook")
+    room.share_evidence(b.id, "sketch")
+    room.share_evidence(b.id, "token")
     room.inspect(b.id, "present")
     after = room.begin_turn(b.id, "她把信送到了吗？")
     verdict = {"kind": "claim", "key": "sent", "negated": False, "variant": 0}
     with patch.object(host, "mechanism_intent", new=AsyncMock(return_value=verdict)):
         await asyncio.gather(room.answer_turn(before), room.answer_turn(after))
     assert [item["text"] for item in room.history if item.get("name") == "守灯人"][-2:] == ["「不是。」", "「是。」"]
-    assert room.begin_turn(a.id, "", submit=True) is None
+    room.submit_timeline(a.id, ["signal", "letter", "departure"])
     assert room.snapshot()["mechanism"]["outcome"] == "solved"
     print("✓ 机制房可切换场景，持牌答复和无牌动作均能独立通关")
 
@@ -793,6 +839,7 @@ async def main() -> None:
     check_import_analysis()
     check_rank_placement()
     check_awards()
+    await check_guided_route()
     await check_mechanism_room()
     await check_answer_review()
     if "--llm" in sys.argv:
