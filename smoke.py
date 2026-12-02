@@ -431,6 +431,12 @@ async def check_pranks() -> None:
             assert room.land_prank(flight) is None
         assert room.private_state(b.id)["pranks"]["splats"] == hits
         assert room.private_state(c.id)["pranks"]["splats"] == 0
+    try:
+        room.begin_question(b.id, "输入框被遮挡时的提问")
+    except ValueError as exc:
+        assert "清洗后" in str(exc)
+    else:
+        raise AssertionError("被击中的玩家不能绕过界面发送文字")
     assert room.private_state(a.id)["pranks"]["throw_cost"] is None
     with patch.object(store, "record_prank_hit", wraps=store.record_prank_hit) as record:
         try:

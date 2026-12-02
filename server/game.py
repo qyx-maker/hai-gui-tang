@@ -453,6 +453,10 @@ class Room:
             raise ValueError("房主尚未开启丢大便")
         return player
 
+    def _require_clean_input(self, player: Player) -> None:
+        if self.phase == "playing" and self.pranks_enabled and player.prank_splats and not player.finished:
+            raise ValueError("输入框被糊住了，清洗后才能发言")
+
     def _spend_prank_asks(self, player: Player, cost: int) -> None:
         player.prank_asks += cost
         self.prank_asks += cost
@@ -631,6 +635,7 @@ class Room:
         if len(text) > 400:
             raise ValueError("问题最多 400 字")
         player = self.active_player(pid)
+        self._require_clean_input(player)
         reply = self._message_reference(reply_to) if reply_to is not None else None
         quote = self._surface_reference(surface_quote) if surface_quote is not None else None
         if self.asks_available <= 0:
@@ -831,6 +836,7 @@ class Room:
 
     def message_recap(self, pid: str, recap_id: str, text: str) -> None:
         recap = self._recap_for(pid, recap_id, "joined")
+        self._require_clean_input(self.players[pid])
         text = text.strip()
         if not 1 <= len(text) <= 200:
             raise ValueError("请填写 1–200 字的复盘发言")
@@ -847,7 +853,7 @@ class Room:
             self.group_answer = None
 
     def propose_group_answer(self, pid: str, text: str, teammates: list[str]) -> None:
-        self.active_player(pid)
+        self._require_clean_input(self.active_player(pid))
         text = text.strip()
         if not text or len(text) > 1000:
             raise ValueError("请填写 1–1000 字的共同答案")
@@ -890,6 +896,8 @@ class Room:
                 raise ValueError("这一局已经换汤，请重新交答")
             players = [self.active_player(member) for member in members]
             author = players[0]
+            if len(players) == 1:
+                self._require_clean_input(author)
             now = time.monotonic()
             if now - author.last_guess_at < RATE_LIMIT_GUESS:
                 raise ValueError("慢一点，刚提交过")
@@ -943,6 +951,7 @@ class Room:
 
         async with self._lock:
             p = self.active_player(pid)
+            self._require_clean_input(p)
             reply = self._message_reference(reply_to) if reply_to is not None else None
             quote = self._surface_reference(surface_quote) if surface_quote is not None else None
             now = time.time()

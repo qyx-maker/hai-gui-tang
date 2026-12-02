@@ -155,11 +155,11 @@ header{
 /* ---------- feed ---------- */
 .feed{display:flex;flex-direction:column;gap:12px;padding:14px 0 8px}
 .chat-board{position:relative}
-.prank-cover{position:absolute;inset:6px 0 0;z-index:2;overflow:hidden;display:grid;place-items:end center;
+.prank-cover{position:absolute;inset:0;z-index:2;overflow:hidden;display:grid;place-items:center;pointer-events:none;
   border:2px solid #795039;border-radius:var(--radius);text-align:center;
   background:radial-gradient(ellipse at 28% 26%,#86502a 0 8%,transparent 9%),
     radial-gradient(ellipse at 77% 58%,#694129 0 11%,transparent 12%),#35241b}
-.prank-splat{display:inline-block;margin:15px;font-size:clamp(44px,10vw,78px);line-height:1.15}
+.prank-splat{display:inline-block;font-size:26px;line-height:1}
 .prank-cover-hit .prank-splat{animation:prank-splat-hit 450ms both}
 .prank-cover-hit.prank-cover-reflect .prank-splat{animation-delay:300ms}
 .prank-setting{display:flex;align-items:center;gap:8px;padding:0 12px 10px;color:var(--dim);font-size:13px}
@@ -329,6 +329,9 @@ footer{border-top:1px solid var(--line);background:rgba(13,15,19,.85);backdrop-f
 .compose-line b{color:var(--amber);font-weight:600}
 .inputrow{display:flex;gap:10px;align-items:flex-end}
 #askInput{flex:1;min-height:44px;padding:11px 14px;line-height:1.5}
+.compose-field{position:relative;flex:1;min-width:0}
+.compose-field #askInput{display:block;width:100%}
+#app[data-input-blocked="true"] #feed .answer-reply{display:none}
 #askBtn{background:var(--amber);color:#1a1207;font-weight:600;padding:0 22px;height:44px;letter-spacing:.06em}
 #askBtn:hover:not(:disabled){filter:brightness(1.08)}
 .subrow{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px}

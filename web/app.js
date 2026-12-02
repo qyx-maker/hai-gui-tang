@@ -1568,7 +1568,8 @@
     const interactive = canJoinConversation();
     const counts = S.state?.board?.clue_followers || {};
     const mine = new Set(S.privateRound.followed_clues || []);
-    const key = `${round}/${interactive}/${clues.map(({seq}) => `${seq}:${counts[seq] || 0}:${mine.has(seq)}`).join(",")}`;
+    const blocked = inputIsBlocked();
+    const key = `${round}/${interactive}/${blocked}/${clues.map(({seq}) => `${seq}:${counts[seq] || 0}:${mine.has(seq)}`).join(",")}`;
     if (list.dataset.key === key) return;
     list.dataset.key = key;
     const focused = list.contains(document.activeElement) ? document.activeElement.dataset.clueFocus : "";
@@ -1598,6 +1599,7 @@
             const reply = el("button", "ghost", "接话");
             reply.type = "button";
             reply.dataset.clueFocus = `reply-${clue.seq}`;
+            reply.disabled = blocked;
             reply.onclick = () => openStarter(clue);
             actions.append(follow, reply);
           } else {
@@ -1614,6 +1616,10 @@
   function canJoinConversation() {
     const seat = ownSeat();
     return !S.room?.practice && S.state?.phase === "playing" && seat?.online && !seat.watching && !seat.solved && !seat.gave_up;
+  }
+
+  function inputIsBlocked() {
+    return !!S.privateRound.pranks?.splats;
   }
 
   function quotedClue(clue) {
@@ -1643,7 +1649,7 @@
   }
 
   function openStarter(clue = null) {
-    if (!canJoinConversation()) return;
+    if (!canJoinConversation() || inputIsBlocked()) return;
     $("#clueDialog").close();
     $("#starterTitle").textContent = clue ? "回复这条消息" : "怎么开口？";
     const reference = $("#starterReference");
@@ -1667,6 +1673,7 @@
       const waiting = mechanism?.pending.includes(S.me.id);
       button.disabled = mode === "ask" && (mechanism ? waiting : !S.privateRound.asks_available);
       button.onclick = () => {
+        if (inputIsBlocked()) return;
         $("#starterDialog").close();
         S.replyClue = clue;
         const input = $(mechanism ? "#mechanismInput" : "#askInput");
@@ -1788,8 +1795,10 @@
     composer.hidden = !playing;
     const seat = ownSeat();
     const canPlay = playing && seat && !seat.watching && !seat.solved && !seat.gave_up;
+    const blocked = inputIsBlocked();
     $("#app").dataset.canPlay = !!canPlay;
-    $("#app").dataset.canCite = !!canJoinConversation();
+    $("#app").dataset.canCite = canJoinConversation() && !blocked;
+    $("#app").dataset.inputBlocked = blocked;
     renderGroupAnswer(canPlay ? S.privateRound.group_answer : null);
     const feedback = $("#guessFeedback");
     feedback.textContent = canPlay ? [S.privateRound.guess_feedback, S.privateRound.replay && "已知汤底，本局只计局内积分。"].filter(Boolean).join(" ") : "";
@@ -1803,7 +1812,10 @@
     askStatus.hidden = !askStatus.textContent;
     $("#composeInput").hidden = !canPlay;
     $("#composeActions").hidden = !canPlay;
-    $("#starterOpen").hidden = !canJoinConversation();
+    $("#starterOpen").hidden = !canJoinConversation() || blocked;
+    $("#talkBtn").disabled = blocked;
+    $("#guessBtn").disabled = blocked;
+    $("#groupToggle").disabled = blocked;
     $("#replyDraft").hidden = !canPlay || !S.replyClue || S.composeMode === "guess";
     $("#replyDraftLabel").textContent = S.replyClue ? referenceLabel(S.replyClue) : "";
     $("#surfaceDraft").hidden = !canPlay || !S.surfaceQuote || S.composeMode === "guess";
@@ -1827,8 +1839,8 @@
     if (S.composeMode === "talk") {
       line.appendChild(el("b", "", "讨论区。"));
       line.appendChild(document.createTextNode("讨论不耗问数。觉得哪句有价值，点它右上角的「值得一判」。"));
-      $("#askInput").disabled = false;
-      $("#askBtn").disabled = !S.roomReady;
+      $("#askInput").disabled = blocked;
+      $("#askBtn").disabled = blocked || !S.roomReady;
       $("#askInput").placeholder = "说说你的思路，比如「这两条线索可能是一回事」";
       $("#askBtn").textContent = "讨论";
       $("#guessBtn").textContent = "交答案";
@@ -1846,7 +1858,7 @@
       line.textContent = s.asks_pending ? "剩余问数正在判定。你也可以先讨论或交答案。" : "提问次数已用完，可以讨论或交答案。";
     }
 
-    const canSend = guessing || available > 0;
+    const canSend = !blocked && (guessing || available > 0);
     $("#askInput").disabled = !canSend;
     $("#askBtn").disabled = !canSend || !S.roomReady;
     $("#askInput").placeholder =
@@ -1971,6 +1983,9 @@
   }
 
   function renderRecap(state) {
+    const blocked = inputIsBlocked();
+    $("#recapMessageForm").hidden = blocked;
+    $("#recapInputLocked").hidden = !blocked;
     if (recapUI.round !== state.round_id) {
       recapUI.round = state.round_id;
       recapUI.seen.clear();
@@ -2164,9 +2179,11 @@
     $("#prankOpen").title = !info?.throw_cost ? "每局最多丢 3 次" :
       !targets.length ? "没有空闲目标，等投掷落地后再试" : `这次消耗 ${info.throw_cost} 问`;
     $("#prankCover").hidden = !dirty;
-    $("#feed").inert = dirty;
+    if (dirty && $("#starterDialog").open) $("#starterDialog").close();
     $("#prankNotice").hidden = !dirty;
-    $("#prankStatus").textContent = dirty ? `你的聊天框糊了 ${info.splats} 次` : "";
+    $("#prankStatus").textContent = dirty
+      ? `输入框被糊了 ${info.splats} 次。${available < info.wash_cost ? `清洗需 ${info.wash_cost} 问，目前剩 ${available} 问。` : "清洗后可发言。"}`
+      : "";
     $("#prankWash").hidden = !active;
     $("#prankWash").disabled = !active || available < info.wash_cost;
     if (!dialog.open) return;
@@ -2597,7 +2614,7 @@
     event.preventDefault();
     const input = $("#recapMessage");
     const text = input.value.trim();
-    if (!text || $("#recapSend").disabled) return;
+    if (!text || $("#recapSend").disabled || inputIsBlocked()) return;
     $("#recapError").hidden = true;
     if (!send({type: "recap_message", id: recapUI.current, text})) return;
     input.value = "";

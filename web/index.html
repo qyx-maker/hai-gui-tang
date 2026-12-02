@@ -349,7 +349,6 @@
         <div id="surface" class="surface"></div>
         <div class="chat-board">
           <div id="feed" class="feed"></div>
-          <div id="prankCover" class="prank-cover" aria-hidden="true" hidden><span class="prank-splat">💩</span></div>
         </div>
         <div id="revealBox" class="reveal" hidden></div>
         <section id="roundResult" class="round-result" aria-labelledby="roundResultTitle" hidden>
@@ -477,7 +476,10 @@
       <button id="surfaceClear" class="ghost" type="button">取消汤面引用</button>
     </div>
     <div class="inputrow" id="composeInput">
-      <textarea id="askInput" rows="1" placeholder="问一个能用是／否回答的问题" autocomplete="off"></textarea>
+      <div class="compose-field">
+        <textarea id="askInput" rows="1" placeholder="问一个能用是／否回答的问题" autocomplete="off"></textarea>
+        <div id="prankCover" class="prank-cover" aria-hidden="true" hidden><span class="prank-splat">💩</span></div>
+      </div>
       <button id="askBtn">提问</button>
     </div>
     <div class="subrow" id="composeActions">
@@ -610,6 +612,7 @@
     <ul id="recapClues" class="recap-choices"></ul>
     <h4>复盘讨论</h4>
     <ol id="recapMessages" class="recap-choices"></ol>
+    <p id="recapInputLocked" class="hint" hidden>输入框被糊住了，清洗后才能发言。</p>
     <form id="recapMessageForm" class="row">
       <input id="recapMessage" maxlength="200" aria-label="复盘发言" placeholder="说说这些线索怎么串起来">
       <button id="recapSend" class="primary" type="submit">发送</button>
