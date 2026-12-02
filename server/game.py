@@ -41,6 +41,22 @@ def table_question_key(text: str) -> str:
 
 
 @dataclass
+class QuestionProgress:
+    text: str
+    reply: dict | None = None
+    surface_quote: dict | None = None
+    id: str = field(default_factory=lambda: uuid4().hex)
+    status: str = "pending"
+    answer: str = ""
+
+    def public(self) -> dict:
+        row = {"id": self.id, "text": self.text, "status": self.status, "answer": self.answer}
+        if self.status == "failed":
+            row.update(reply=self.reply, surface_quote=self.surface_quote)
+        return row
+
+
+@dataclass
 class Player:
     id: str            # "u<user_id>"
     user_id: int
@@ -71,6 +87,7 @@ class Player:
     completion_bonus: int = 0
     guess_feedback: str = ""
     ask_error: str = ""
+    questions: list[QuestionProgress] = field(default_factory=list)
     hint_asks: int = 0
     prank_asks: int = 0
     prank_throws: int = 0
@@ -84,6 +101,16 @@ class Player:
     @property
     def finished(self) -> bool:
         return self.solved or self.gave_up
+
+    def track_question(self, text: str, reply: dict | None, quote: dict | None,
+                       retry_id: str | None = None) -> QuestionProgress:
+        if retry_id:
+            prior = next((q for q in self.questions if q.id == retry_id and q.status == "failed" and q.text == text), None)
+            if prior:
+                prior.status = "retried"
+        progress = QuestionProgress(text, reply, quote)
+        self.questions = [q for q in self.questions[:-11] if q.status == "pending"] + self.questions[-11:] + [progress]
+        return progress
 
     def public(self) -> dict:
         avg = round(self.score / self.asks, 2) if self.asks else 0.0
@@ -110,6 +137,7 @@ class Player:
 class Question:
     player: Player
     text: str
+    progress: QuestionProgress
     reply: dict | None = None
     surface_quote: dict | None = None
 
@@ -400,6 +428,7 @@ class Room:
             p.completion_bonus = 0
             p.guess_feedback = ""
             p.ask_error = ""
+            p.questions.clear()
             p.last_ask_at = p.last_guess_at = 0.0
             p.hint_asks = p.prank_asks = p.prank_throws = p.prank_splats = 0
             p.prank_unlock_at = 0.0
@@ -563,6 +592,9 @@ class Room:
         return self._push("prank", f"{player.name} 冲干净了聊天框。", name=player.name, action="wash")
 
     def _cancel_questions(self, player: Player) -> None:
+        for progress in player.questions:
+            if progress.status == "pending":
+                progress.status = "cancelled"
         self.pending_questions.difference_update([q for q in self.pending_questions if q.player is player])
         player.ask_error = ""
 
@@ -652,7 +684,8 @@ class Room:
         if not followers:
             self.clue_followers.pop(seq, None)
 
-    def begin_question(self, pid: str, text: str, reply_to: int | None = None, surface_quote: dict | None = None) -> Question:
+    def begin_question(self, pid: str, text: str, reply_to: int | None = None, surface_quote: dict | None = None,
+                       retry_id: str | None = None) -> Question:
         text = text.strip()
         if not text:
             raise ValueError("问题不能为空")
@@ -673,7 +706,7 @@ class Room:
             raise ValueError("慢一点，两次提问至少间隔一秒")
         player.last_ask_at = now
         player.ask_error = ""
-        question = Question(player, text, reply, quote)
+        question = Question(player, text, player.track_question(text, reply, quote, retry_id), reply, quote)
         self.pending_questions.add(question)
         return question
 
@@ -714,6 +747,7 @@ class Room:
         if not current:
             return None
         if result is None:
+            question.progress.status = "failed"
             preview = text[:35] + ("…" if len(text) > 35 else "")
             player.ask_error = f"「{preview}」暂未收到回答，不计次，可以重试。"
             return None
@@ -759,6 +793,8 @@ class Room:
             player.best = quality
             player.best_q = text
 
+        question.progress.status = "answered"
+        question.progress.answer = result["answer"]
         if solved:
             self._finish_players([player])
             return None
@@ -1217,7 +1253,8 @@ class Room:
             }
         self.phase = "revealed"
         self.prank_flights.clear()
-        self.pending_questions.clear()
+        for player in self.players.values():
+            self._cancel_questions(player)
         self.notice = reason
         self.group_answer = None
 
@@ -1327,6 +1364,7 @@ class Room:
                     "shell_used": player.shell_used,
                 } if self.pranks_enabled and self.phase == "playing" and not player.finished else None,
                 "ask_error": player.ask_error if self.phase == "playing" else "",
+                "questions": [question.public() for question in player.questions] if self.round_id else [],
                 "can_give_up": self.phase == "playing" and player.has_progress and not player.finished,
                 "voted_for": self.vote.ballots.get(pid) if self.vote else None,
                 "followed_clues": [seq for seq, followers in self.clue_followers.items() if pid in followers]}
@@ -1379,10 +1417,13 @@ class GuidedRoom(Room):
     def __init__(self, room_id: str):
         super().__init__(room_id)
         self.step = -1
+        self.guided_active = True
+        self.recommendation: dict | None = None
+        self.recommendation_viewers: tuple[int, ...] | None = None
 
     @property
     def hint_cost(self) -> int:
-        return 0
+        return 0 if self.guided_active else super().hint_cost
 
     def advance(self, pid: str, round_id: str | None) -> None:
         if not self.is_host(pid):
@@ -1411,6 +1452,9 @@ class GuidedRoom(Room):
         self._reveal("本桌查看了汤底")
 
     def _finish_players(self, players: list[Player]) -> None:
+        if not self.guided_active:
+            super()._finish_players(players)
+            return
         team = {p.id: p for p in players}
         team.update((p.id, p) for p in self.players.values() if p.online and not p.finished)
         super()._finish_players(list(team.values()))
@@ -1418,15 +1462,59 @@ class GuidedRoom(Room):
             self._reveal("本桌已解开这碗汤")
 
     def _settle(self, ranked: bool = False) -> None:
-        self.settled = True
+        if self.guided_active:
+            self.settled = True
+        else:
+            super()._settle(ranked)
+
+    def _recommend_medium(self) -> dict | None:
+        viewers = tuple(sorted(p.user_id for p in self.players.values() if p.online))
+        if viewers == self.recommendation_viewers:
+            return self.recommendation
+        route_ids = {puzzle_id for puzzle_id, _ in GUIDED_ROUTE}
+        candidates = [p for p in store.list_puzzles() if p["source"] == "builtin" and
+                      p["difficulty"] == "中" and p["id"] not in route_ids and not puzzles.is_tutorial(p)]
+        seen = store.puzzle_seen_counts(list(viewers), [p["id"] for p in candidates])
+        least_seen = min((seen.get(p["id"], 0) for p in candidates), default=0)
+        pool = [p for p in candidates if seen.get(p["id"], 0) == least_seen]
+        self.recommendation = None
+        if pool:
+            chosen = random.choice(pool)
+            self.recommendation = {"id": chosen["id"], "title": chosen["title"],
+                                   "seen": least_seen, "mature": bool(chosen.get("warnings"))}
+        self.recommendation_viewers = viewers
+        return self.recommendation
+
+    def enter_classic(self, pid: str, round_id: str | None, puzzle_id: str | None) -> None:
+        if not self.is_host(pid):
+            raise ValueError("请等房主继续")
+        if (not self.guided_active or self.round_id != round_id or
+                self.phase != "revealed" or self.step != len(GUIDED_ROUTE) - 1):
+            raise ValueError("完成新人路线后才能继续")
+        recommendation = self._recommend_medium()
+        if puzzle_id != (recommendation["id"] if recommendation else None):
+            raise ValueError("推荐已更新，请重新确认")
+        if puzzle_id:
+            puzzle = store.get_puzzle(puzzle_id)
+            if not puzzle or puzzle["status"] != "active":
+                self.recommendation_viewers = None
+                raise ValueError("推荐汤已下架，请重新确认")
+            self.start(pid, puzzle_id)
+        else:
+            self.end_round(pid)
+        self.guided_active = False
 
     def snapshot(self) -> dict:
         state = super().snapshot()
+        if not self.guided_active:
+            return state
         state["guided"] = {
             "step": self.step + 1,
             "total": len(GUIDED_ROUTE),
             "opening": GUIDED_ROUTE[self.step][1] if self.step >= 0 else "",
         }
+        if self.step == len(GUIDED_ROUTE) - 1 and self.phase == "revealed":
+            state["guided"]["recommendation"] = self._recommend_medium()
         return state
 
 

@@ -10,7 +10,7 @@ from hashlib import sha256
 
 from . import host, store
 from .awards import RoundAwards, award_events
-from .game import Room, table_question_key
+from .game import QuestionProgress, Room, table_question_key
 from .mechanism_cases import BUILTIN_CASES, THIRD_WINDOW, MechanismCase, available_rule
 
 log = logging.getLogger("haiguitang")
@@ -30,6 +30,7 @@ class HostTurn:
     message_seq: int
     reply: dict | None
     surface_quote: dict | None
+    progress: QuestionProgress | None = None
 
 
 class MechanismRoom(Room):
@@ -57,7 +58,9 @@ class MechanismRoom(Room):
     def leave(self, pid: str, hard: bool = False) -> None:
         # 掉线者的牌回墙，避免占住通关所需牌。已发出的主持回执作废。
         role = self.roles.pop(pid, None)
-        self.turns.pop(pid, None)
+        turn = self.turns.pop(pid, None)
+        if turn and turn.progress:
+            turn.progress.status = "cancelled"
         self.last_request.pop(pid, None)
         if role and self.phase == "playing":
             self._push("system", f"{self.case.roles[role].label} 已归还。")
@@ -93,6 +96,8 @@ class MechanismRoom(Room):
         self.case = case
         self.phase = "playing"
         self.round_id = uuid.uuid4().hex
+        for player in self.players.values():
+            player.questions.clear()
         solution = [step.id for step in case.ending.timeline]
         self.timeline_order = solution.copy()
         random.shuffle(self.timeline_order)
@@ -196,7 +201,8 @@ class MechanismRoom(Room):
                    reply=reply, surface_quote=quote)
 
     def begin_turn(self, pid: str, text: str, *, submit: bool = False,
-                   reply_to: int | None = None, surface_quote: dict | None = None) -> HostTurn | None:
+                   reply_to: int | None = None, surface_quote: dict | None = None,
+                   retry_id: str | None = None) -> HostTurn | None:
         player = self.active_player(pid)
         role = self.roles.get(pid)
         ending = self.case.ending
@@ -228,7 +234,9 @@ class MechanismRoom(Room):
             activity=ending.button if submit else self.case.roles[role].label if role else "对话",
             reply=reply, surface_quote=quote,
         )
-        turn = HostTurn(self.round_id, pid, role, text, submit, recent, frozenset(self.evidence), item["seq"], reply, quote)
+        progress = None if submit else player.track_question(text, reply, quote, retry_id)
+        turn = HostTurn(self.round_id, pid, role, text, submit, recent, frozenset(self.evidence),
+                        item["seq"], reply, quote, progress)
         self.turns[pid] = turn
         return turn
 
@@ -254,9 +262,13 @@ class MechanismRoom(Room):
                     self._apply_submission(turn, reply)
                 else:
                     self._apply_reply(turn, reply)
+                    if turn.progress:
+                        turn.progress.status = "answered"
         except Exception:  # noqa: BLE001
             log.warning("mechanism host unavailable in %s", self.id)
             if self._current_turn(turn):
+                if turn.progress:
+                    turn.progress.status = "failed"
                 self._push("mechanism_line", "主持服务暂时没接上，可以重试。场景操作仍可继续。", name="场记",
                            reply=self._message_reference(turn.message_seq))
         finally:
@@ -353,6 +365,9 @@ class MechanismRoom(Room):
         self._record_reveal([player.user_id for player in self.players.values() if player.online])
         self.phase = "revealed"
         self.outcome = outcome
+        for turn in self.turns.values():
+            if turn.progress:
+                turn.progress.status = "cancelled"
         self.turns.clear()
         ending = self.case.ending
         relevant = set(ending.requires)

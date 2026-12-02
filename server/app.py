@@ -1140,6 +1140,8 @@ async def _answer_question(room: Room, question: Question, round_id: str, origin
         log.exception("question processing failed (room=%s)", room.id)
         if room.round_id == round_id and room.phase == "playing" and not question.player.finished:
             question.player.ask_error = "这一问处理失败，请稍后再试。"
+            if question.progress.status == "pending":
+                question.progress.status = "failed"
     if room.round_id != round_id:
         return
     if room.practice:
@@ -1179,7 +1181,8 @@ async def _mechanism_action(room: MechanismRoom, pid: str, kind: str, msg: dict)
         room.follow_clue(pid, msg.get("seq"), msg.get("follow"), only_answer=False)
     elif kind in ("mechanism_ask", "mechanism_submit"):
         turn = room.begin_turn(pid, str(msg.get("text") or ""), submit=kind == "mechanism_submit",
-                               reply_to=msg.get("reply_to"), surface_quote=msg.get("surface_quote"))
+                               reply_to=msg.get("reply_to"), surface_quote=msg.get("surface_quote"),
+                               retry_id=msg.get("retry_id"))
         if turn is not None:
             task = asyncio.create_task(_answer_mechanism_turn(room, turn))
             ASK_TASKS.add(task)
@@ -1439,15 +1442,17 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                 has_reference = kind in ("ask", "talk") and (msg.get("reply_to") is not None or msg.get("surface_quote") is not None)
                 if (kind == "clue_follow" or has_reference) and msg.get("round_id") != room.round_id:
                     raise ValueError("对局已切换，请重新选择线索")
-                if kind in ("guided_advance", "guided_reveal"):
-                    if not isinstance(room, GuidedRoom):
+                if kind in ("guided_advance", "guided_reveal", "guided_continue"):
+                    if not isinstance(room, GuidedRoom) or not room.guided_active:
                         raise ValueError("请在新人路线房操作")
                     if kind == "guided_advance":
                         room.advance(pid, msg.get("round_id"))
-                    else:
+                    elif kind == "guided_reveal":
                         room.show_solution(pid, msg.get("round_id"))
+                    else:
+                        room.enter_classic(pid, msg.get("round_id"), msg.get("puzzle_id"))
                     await broadcast(room)
-                elif isinstance(room, GuidedRoom) and kind in ("start", "vote_soup", "next_suggest", "next_vote", "end"):
+                elif isinstance(room, GuidedRoom) and room.guided_active and kind in ("start", "vote_soup", "next_suggest", "next_vote", "end"):
                     raise ValueError("请按新人路线继续")
                 elif kind == "table_presence":
                     if not isinstance(msg.get("present"), bool):
@@ -1486,7 +1491,10 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                         raise ValueError("这碗汤当前不能参加投票")
                     await _cast_room_vote(room, pid, pz["id"])
                 elif kind == "ask":
-                    question = room.begin_question(pid, str(msg.get("text") or ""), msg.get("reply_to"), msg.get("surface_quote"))
+                    if "round_id" in msg and msg["round_id"] != room.round_id:
+                        raise ValueError("对局已更新，请在当前汤提问")
+                    question = room.begin_question(pid, str(msg.get("text") or ""), msg.get("reply_to"),
+                                                   msg.get("surface_quote"), msg.get("retry_id"))
                     task = asyncio.create_task(_answer_question(room, question, room.round_id, ws))
                     ASK_TASKS.add(task)
                     task.add_done_callback(ASK_TASKS.discard)

@@ -729,7 +729,16 @@ async def check_guided_route() -> None:
     else:
         raise AssertionError("新人路线不能越过最后一碗")
     assert all(store.player_profile(p.user_id)["rank_rounds"] == 0 for p in (a, b))
-    print("✓ 新人路线三碗顺序、免费方向、全桌揭底与排位隔离")
+    recommendation = room.snapshot()["guided"]["recommendation"]
+    assert recommendation["seen"] == 0 and recommendation["id"] not in ids
+    assert store.get_puzzle(recommendation["id"])["difficulty"] == "中"
+    assert room.snapshot()["guided"]["recommendation"] == recommendation
+    room.enter_classic(a.id, room.round_id, recommendation["id"])
+    assert "guided" not in room.snapshot() and room.hint_cost == store.get_hint_cost()
+    with patch.object(host, "judge_guess", AsyncMock(return_value={"matched": ["f1", "f2"]})):
+        await room.guess(a.id, room.puzzle["core"])
+    assert a.solved and not b.finished and room.phase == "playing"
+    print("✓ 新人路线三碗顺序、免费方向、全桌揭底，推荐未看过的中汤并转为普通对局")
 
 
 def check_rank_placement() -> None:

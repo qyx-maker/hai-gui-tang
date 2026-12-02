@@ -1115,6 +1115,7 @@
       $("#nextRoundDialog").close();
       $("#roundReviewDialog").close();
       if ($("#clueDialog").open) $("#clueDialog").close();
+      $("#questionTracker").open = false;
       if ($("#starterDialog").open) $("#starterDialog").close();
       hidePuzzleTip();
       clearPrankActions();
@@ -1128,6 +1129,7 @@
       S.composeMode = "ask";
       S.replyClue = null;
       S.surfaceQuote = null;
+      S.retryQuestion = null;
       S.mechanismMode = "ask";
       S.readingReturn = null;
       S.newMessages = 0;
@@ -1144,6 +1146,7 @@
       : "";
     renderHeaderBtn();
     renderRoomRoster(s);
+    renderQuestionTracker(s);
     renderGuidedRoute(s);
     renderNextRound(s);
     renderRoundReview(s);
@@ -1259,6 +1262,14 @@
     $("#guidedEndingTitle").textContent = complete ? "新人路线已走完" : "这一碗结束了";
     $("#guidedNext").hidden = !host || complete;
     $("#guidedNextWaiting").hidden = host || complete;
+    const recommendation = route?.recommendation;
+    const detail = $("#guidedRecommendation");
+    detail.hidden = !complete;
+    detail.textContent = recommendation
+      ? `普通房中汤 · 《${recommendation.title}》${recommendation.seen ? ` · ${recommendation.seen} 人已看过` : ""}${recommendation.mature ? " · 题材偏重" : ""}${host ? "" : " · 等房主开局"}`
+      : "可以在原房间继续普通游玩。";
+    $("#guidedContinue").hidden = !host || !complete;
+    $("#guidedContinue").textContent = recommendation ? "开这碗中汤" : "进入普通选汤";
   }
 
   $("#guidedStart").onclick = $("#guidedNext").onclick = () =>
@@ -1266,6 +1277,8 @@
   $("#guidedReveal").onclick = () => {
     if (confirm("现在向全桌公开汤底？")) send({type: "guided_reveal", round_id: S.state.round_id});
   };
+  $("#guidedContinue").onclick = () => send({type: "guided_continue", round_id: S.state.round_id,
+    puzzle_id: S.state.guided.recommendation?.id || null});
 
   function mechanismAction(action, extra = {}) {
     return send({ type: `mechanism_${action}`, round_id: S.state.round_id, ...extra });
@@ -1485,11 +1498,13 @@
     const action = event.submitter?.value || S.mechanismMode;
     if (!text && (action !== "submit" || S.state.mechanism.explain_ending)) return toast("请填写你要说的话");
     if (text.length > (action === "submit" ? 650 : 400)) return toast("对话和讨论最多 400 字");
-    if (mechanismAction(action, {text, reply_to: S.replyClue?.seq, surface_quote: S.surfaceQuote || undefined})) {
+    const retryId = action === "ask" && text === S.retryQuestion?.text ? S.retryQuestion.id : undefined;
+    if (mechanismAction(action, {text, reply_to: S.replyClue?.seq, surface_quote: S.surfaceQuote || undefined, retry_id: retryId})) {
       input.value = "";
       input.style.height = "";
       S.replyClue = null;
       S.surfaceQuote = null;
+      S.retryQuestion = null;
       if (action !== "submit") S.mechanismMode = action;
       renderMechanismDraft();
     }
@@ -2566,6 +2581,53 @@
     return s.players.filter((p) => p.id !== S.me?.id && p.online && !p.watching && !p.solved && !p.gave_up);
   }
 
+  function renderQuestionTracker(s) {
+    const tracker = $("#questionTracker");
+    const questions = S.privateRound.questions || [];
+    tracker.hidden = !s.round_id || !questions.length;
+    if (tracker.hidden) return;
+    const seat = ownSeat();
+    const canRetry = s.phase === "playing" && seat?.online && !seat.watching && !seat.gave_up && !seat.solved && !inputIsBlocked();
+    const pending = questions.filter((question) => question.status === "pending").length;
+    const failed = questions.filter((question) => question.status === "failed").length;
+    const summary = $("#questionTrackerSummary");
+    const summaryText = ["我的提问", pending && `${pending} 条待回复`,
+      failed && `${failed} 条未回复`].filter(Boolean).join(" · ");
+    if (summary.textContent !== summaryText) summary.textContent = summaryText;
+    const list = $("#questionTrackerList");
+    const key = JSON.stringify([s.round_id, questions, canRetry]);
+    if (list.dataset.key === key) return;
+    list.dataset.key = key;
+    const labels = {pending: "等待回复", answered: "已回复", failed: "回复失败，可重试", cancelled: "已结束等待", retried: "已重新提交"};
+    list.replaceChildren(...questions.slice().reverse().map((question) => {
+      const row = el("li", "question-tracker-row");
+      row.dataset.status = question.status;
+      row.append(el("span", "question-tracker-text", question.text),
+        el("small", "question-tracker-state", labels[question.status] + (question.answer ? ` · ${question.answer}` : "")));
+      if (question.status === "failed" && canRetry) {
+        const retry = el("button", "ghost", "带回输入框");
+        retry.type = "button";
+        retry.onclick = () => {
+          const input = $(s.mechanism ? "#mechanismInput" : "#askInput");
+          if (input.value.trim()) return toast("输入框里还有草稿，先处理这条草稿");
+          input.value = question.text;
+          S.retryQuestion = question;
+          S.replyClue = question.reply || null;
+          S.surfaceQuote = question.surface_quote || null;
+          tracker.open = false;
+          if (s.mechanism) {
+            S.mechanismMode = "ask";
+            renderMechanismDraft();
+            input.focus({preventScroll: true});
+          } else setMode("ask");
+          growRoomInput(input);
+        };
+        row.append(retry);
+      }
+      return row;
+    }));
+  }
+
   function renderComposer(s) {
     const composer = $("#composer");
     const playing = s.phase === "playing";
@@ -2580,13 +2642,6 @@
     const feedback = $("#guessFeedback");
     feedback.textContent = canPlay ? [S.privateRound.guess_feedback, S.privateRound.replay && "已知汤底，本局只计局内积分。"].filter(Boolean).join(" ") : "";
     feedback.hidden = !feedback.textContent;
-    const askStatus = $("#askStatus");
-    const pending = S.privateRound.pending_asks;
-    askStatus.textContent = canPlay ? [
-      pending && `你的 ${pending} 条问题正在判定`,
-      S.privateRound.ask_error,
-    ].filter(Boolean).join(" · ") : "";
-    askStatus.hidden = !askStatus.textContent;
     $("#composeInput").hidden = !canPlay;
     $("#composeActions").hidden = !canPlay;
     $("#starterOpen").hidden = !canJoinConversation() || blocked;
@@ -3546,6 +3601,10 @@
     } else {
       if (S.composeMode === "guess" && S.groupMode) return toast("当前没有可邀请的队友");
       const payload = {type: S.composeMode === "guess" ? "guess" : S.composeMode === "talk" ? "talk" : "ask", text};
+      if (payload.type === "ask") {
+        payload.round_id = S.state.round_id;
+        if (text === S.retryQuestion?.text) payload.retry_id = S.retryQuestion.id;
+      }
       if (payload.type !== "guess" && S.replyClue) {
         payload.reply_to = S.replyClue.seq;
         payload.round_id = S.state.round_id;
@@ -3560,6 +3619,7 @@
     input.style.height = "auto";
     S.replyClue = null;
     S.surfaceQuote = null;
+    S.retryQuestion = null;
     $("#replyDraft").hidden = true;
     $("#surfaceDraft").hidden = true;
     if (S.composeMode === "guess") setMode("ask");

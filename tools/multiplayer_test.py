@@ -242,11 +242,16 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         async with asyncio.timeout(8):
             while (msg := await recv_until(asker, "state"))["private"]["pending_asks"] != 1:
                 pass
+        slow, = msg["private"]["questions"]
+        assert slow["text"] == "第一条慢问" and slow["status"] == "pending"
+        assert "第一条慢问" not in json.dumps(msg["state"], ensure_ascii=False)
         await solver.send(json.dumps({"type": "ask", "text": "另一人的快问"}))
         async with asyncio.timeout(8):
             while not (msg := await recv_until(solver, "state"))["private"]["can_give_up"]:
                 pass
         assert msg["private"]["pending_asks"] == 0 and msg["state"]["asks_pending"] == 1
+        fast, = msg["private"]["questions"]
+        assert fast["text"] == "另一人的快问" and fast["status"] == "answered"
         seat_scores = {p["id"]: p["score"] for p in msg["state"]["players"]}
         assert seat_scores == {id_a: 0, id_b: 2, id_owner: 0}
         await asyncio.sleep(1.05)
@@ -258,6 +263,9 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         assert [item["q"] for item in answers] == ["另一人的快问", "同一人后发的问题", "第一条慢问"]
         assert [item["pid"] for item in answers] == [id_b, id_a, id_a]
         assert msg["private"]["pending_asks"] == 0
+        first, second = msg["private"]["questions"]
+        assert first["id"] == slow["id"] and first["status"] == second["status"] == "answered"
+        assert first["id"] != second["id"]
         final_scores = {p["id"]: p["score"] for p in msg["state"]["players"]}
         assert final_scores == {id_a: 2, id_b: 2, id_owner: 0}
         print("✓ 不同玩家和同一连接均可并行提问，按答案返回顺序显示并独立记分")

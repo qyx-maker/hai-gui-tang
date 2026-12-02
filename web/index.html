@@ -395,6 +395,8 @@
           <h3 id="guidedEndingTitle"></h3>
           <button id="guidedNext" class="primary" type="button" hidden>继续下一碗</button>
           <p id="guidedNextWaiting" class="hint" hidden>等房主继续下一碗。</p>
+          <p id="guidedRecommendation" class="hint" hidden></p>
+          <button id="guidedContinue" class="primary" type="button" hidden>开这碗中汤</button>
         </section>
         <section id="roundResult" class="round-result" aria-labelledby="roundResultTitle" hidden>
           <h3 id="roundResultTitle" tabindex="-1">本局结算</h3>
@@ -533,9 +535,13 @@
     </div>
   </div>
 
+  <details id="questionTracker" class="question-tracker" hidden>
+    <summary id="questionTrackerSummary" aria-live="polite">我的提问</summary>
+    <ol id="questionTrackerList" aria-label="我的提问状态"></ol>
+  </details>
+
   <footer id="composer" hidden>
     <div id="composeLine" class="compose-line"></div>
-    <p id="askStatus" class="guess-feedback" role="status" hidden></p>
     <div id="prankDefense" class="prank-defense" hidden>
       <div>
         <span id="prankDefenseText" role="status"></span>
