@@ -91,6 +91,7 @@
       if (S.tableOpen) setTableMode(false);
       setRoomMenu(false);
       $("#roomSideDialog").close();
+      $("#keyboardMembersDialog").close();
       $("#nextRoundDialog").close();
       $("#clueDialog").close();
       $("#starterDialog").close();
@@ -831,12 +832,16 @@
     if (!typing || viewportWidth !== window.innerWidth) restingHeight = height;
     viewportWidth = window.innerWidth;
     const keyboard = typing && Math.max(restingHeight, window.innerHeight) - height > 100;
+    const wasTyping = app.classList.contains("room-keyboard");
     const top = keyboard ? Math.max(0, Math.round(roomViewport?.offsetTop || 0)) : 0;
     const scroller = chatScroller();
     const follow = !S.readingReturn && nearBottom(scroller, 48);
     app.style.setProperty("--room-height", `${height}px`);
     app.style.setProperty("--room-top", `${top}px`);
     app.classList.toggle("room-keyboard", keyboard);
+    if (wasTyping !== keyboard && tableCard) {
+      tablePaperByType.get(tableCard).setAttribute("aria-expanded", String(!keyboard));
+    }
     if (typing) growRoomInput(input);
     if (follow) scroller.scrollTop = scroller.scrollHeight;
   }
@@ -998,16 +1003,18 @@
 
   for (const paper of tablePapers) {
     paper.onclick = () => {
+      const compact = $("#app").classList.contains("room-keyboard");
+      if (compact) document.activeElement?.blur();
       if (tableCard === paper.dataset.tableCard) return;
       putDownTableCard(false);
       tableCard = paper.dataset.tableCard;
-      paper.setAttribute("aria-expanded", "true");
+      paper.setAttribute("aria-expanded", String(!compact));
       $("#tableReadTitle").textContent = paper.firstElementChild.textContent;
       $("#tableReadCard").dataset.tone = tableCard;
       $("#tableReadCard").hidden = false;
       renderTableCard(S.state);
       $("#tableReadList").scrollTop = 0;
-      animateTableCard(paper, true);
+      if (!compact) animateTableCard(paper, true);
       $("#tableReadTitle").focus({preventScroll: true});
     };
   }
@@ -1074,6 +1081,7 @@
     if (changed) {
       $("#surfaceDialog").close();
       $("#roomSideDialog").close();
+      $("#keyboardMembersDialog").close();
       setRoomMenu(false);
       $("#nextRoundDialog").close();
       $("#roundReviewDialog").close();
@@ -1700,11 +1708,15 @@
   function renderRoomRoster(s) {
     const roster = $("#roomRoster");
     roster.hidden = !!S.room?.practice;
+    $("#keyboardMembers").hidden = roster.hidden;
     if (roster.hidden) return;
     $("#prankSetting").hidden = !!s.mechanism || S.me?.id !== s.host;
     $("#prankEnabled").checked = !!s.pranks_enabled;
     const online = s.players.filter((p) => p.online);
     const label = `${online.length} 人在线`;
+    const keyboardCount = $("#keyboardMembers");
+    keyboardCount.textContent = `${online.length} 人`;
+    keyboardCount.setAttribute("aria-label", `查看房间成员，${label}`);
     const count = $("#roomOnlineCount");
     if (count.textContent !== label) count.textContent = label;
     const players = [...s.players].sort((a, b) =>
@@ -1722,7 +1734,17 @@
       if (labels.length) member.appendChild(el("span", "room-member-label", labels.join(" · ")));
       return member;
     }));
+    if ($("#keyboardMembersDialog").open) updateKeyboardMembers();
   }
+
+  function updateKeyboardMembers() {
+    $("#keyboardMembersList").replaceChildren(...[...$("#roomMembers").children].map((row) => row.cloneNode(true)));
+  }
+
+  $("#keyboardMembers").onclick = () => {
+    updateKeyboardMembers();
+    $("#keyboardMembersDialog").showModal();
+  };
 
   async function loadPuzzles() {
     const code = S.room?.code;

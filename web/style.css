@@ -71,6 +71,7 @@ header{
 .hdr-right{display:flex;gap:8px;align-items:center}
 .compact-menu,.room-status{display:flex;gap:8px;align-items:center}
 #surfaceOpen,#mobileRoundTitle,#homeMenuOpen,#roomMenuOpen,#roomSideOpen,#roomRefresh{display:none}
+#app header #keyboardMembers{display:none}
 .pill{font-size:11.5px;color:var(--dim);border:1px solid var(--line);border-radius:999px;padding:3px 10px}
 .pill.live{color:var(--green);border-color:rgba(111,191,139,.3)}
 .pill.dead{color:var(--red);border-color:rgba(217,115,107,.3)}
@@ -388,6 +389,7 @@ footer{border-top:1px solid var(--line);background:rgba(13,15,19,.85);backdrop-f
   #home header .brand{white-space:nowrap}
   #home #whoTag{max-width:25vw;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
   #app header #surfaceOpen{background:var(--panel2);color:var(--amber)}
+  #app.room-keyboard header #keyboardMembers{display:inline-flex;padding-inline:6px;color:var(--dim)}
   .compact-menu{display:none;position:absolute;right:max(10px,env(safe-area-inset-right));top:calc(100% + 5px);
     width:min(230px,calc(100% - 20px));max-height:calc(var(--room-height,100dvh) - 76px);overflow:auto;
     padding:8px;gap:5px;background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:0 12px 28px #0009}
@@ -952,6 +954,7 @@ select:focus{border-color:var(--amber)}
 .table-chat{display:grid;grid-template-rows:auto minmax(0,1fr);min-width:0;min-height:0;padding:9px 10px 0;
   border:1px solid var(--line);border-radius:12px;background:var(--panel)}
 .table-chat h3{font:600 12px/1.4 -apple-system,BlinkMacSystemFont,sans-serif;color:var(--dim);margin:0 0 5px}
+.keyboard-members-list{display:grid;gap:7px;list-style:none;margin:0;padding:0;max-height:50dvh;overflow:auto}
 #tableChatLog{min-height:0;overflow:auto;overscroll-behavior:contain}
 #tableChatLog .feed{padding:0 0 7px;gap:8px}
 #tableChatLog #mechanismFeed{min-height:0;max-height:none;overflow:visible}
@@ -959,7 +962,7 @@ select:focus{border-color:var(--amber)}
 @media(max-width:860px){
   #app.table-mode main{padding-top:6px;padding-bottom:6px}
   #deductionRoom{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(123px,54%) minmax(0,1fr);gap:6px}
-  #app.room-keyboard #deductionRoom{grid-template-rows:minmax(83px,42%) minmax(0,1fr)}
+  #app.room-keyboard #deductionRoom{grid-template-rows:auto minmax(0,1fr)}
   #app.table-mode.room-keyboard #readingTools{visibility:hidden}
   .table-scene{border-radius:12px}
   .table-host{top:7%;right:10%;font-size:10px}
@@ -977,10 +980,12 @@ select:focus{border-color:var(--amber)}
   .table-chat{padding:5px 7px 0}
   .room-keyboard .table-chat h3{display:none}
   .room-keyboard .table-chat{grid-template-rows:minmax(0,1fr)}
-  .room-keyboard .table-paper{min-height:34px;padding-block:2px}
+  .room-keyboard .table-scene{padding:4px 6px;background:var(--panel);border-color:var(--line)}
+  .room-keyboard .table-scene :is(.table-host,.table-lamp,.table-surface,.table-seats,.table-read-card){display:none}
+  .room-keyboard .table-papers{position:static;gap:6px}
+  .room-keyboard .table-paper{min-height:34px;grid-auto-flow:column;align-items:center;gap:4px;padding-block:2px;
+    opacity:1;transform:none;box-shadow:none}
   .room-keyboard .table-paper strong{font-size:12px}
-  .room-keyboard .table-host .table-figure{width:21px;height:26px}
-  .room-keyboard .table-seat .table-figure{height:18px;width:20px}
 }
 @media(prefers-reduced-motion:reduce){
   .table-paper{transition:none}

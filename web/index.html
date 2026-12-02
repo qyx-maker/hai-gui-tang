@@ -316,6 +316,7 @@
   <header>
     <div class="brand"><span class="room-brand">海龟汤</span><span id="mobileRoundTitle" hidden></span><span id="roomTag" class="roomtag"></span></div>
     <div class="hdr-right">
+      <button id="keyboardMembers" class="pill pillbtn" type="button" aria-haspopup="dialog" hidden></button>
       <button id="surfaceOpen" class="pill pillbtn" type="button" aria-haspopup="dialog" hidden>汤面</button>
       <button id="tableToggle" class="pill pillbtn table-switch" type="button" aria-pressed="false" aria-controls="deductionRoom" hidden>推理桌</button>
       <button id="roomMenuOpen" class="pill pillbtn" type="button" aria-expanded="false" aria-controls="roomMenu">更多</button>
@@ -566,6 +567,12 @@
   </div>
   <div id="surfaceDialogBody" class="surface-dialog-body"></div>
   <button id="surfaceDialogAction" class="primary" type="button" hidden></button>
+</dialog>
+
+<dialog id="keyboardMembersDialog" class="clue-dialog" aria-labelledby="keyboardMembersTitle">
+  <h3 id="keyboardMembersTitle">房间成员</h3>
+  <ul id="keyboardMembersList" class="keyboard-members-list"></ul>
+  <form method="dialog"><button class="ghost">返回聊天</button></form>
 </dialog>
 
 <dialog id="clueDialog" class="clue-dialog" aria-labelledby="clueDialogTitle">
