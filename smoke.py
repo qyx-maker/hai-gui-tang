@@ -509,8 +509,11 @@ async def check_pranks() -> None:
         assert room.reflect_prank(a.id, second.id) == "late"
     with patch("server.game.time.monotonic", return_value=first.deadline):
         assert room.land_prank(first)
-    assert b.prank_unlock_at - first.deadline == 30.0
+    assert b.prank_unlock_at - first.deadline == 60.0
     used = room.asks_used
+    with patch("server.game.time.monotonic", return_value=b.prank_unlock_at - 0.01):
+        assert not room.expire_prank_input(b, b.prank_unlock_at)
+        assert room.private_state(b.id)["pranks"]["splats"] == 1
     with patch("server.game.time.monotonic", return_value=b.prank_unlock_at):
         assert room.expire_prank_input(b, b.prank_unlock_at)
         assert room.private_state(b.id)["pranks"]["splats"] == 0
