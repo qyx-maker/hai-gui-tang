@@ -1210,7 +1210,7 @@
     const cards = state.next_cards || [];
     const vote = state.vote;
     $("#nextRoundStatus").textContent = state.notice || (vote
-      ? `${vote.voted} / ${vote.eligible} 人已投票。全员投票或 30 秒后开局。`
+      ? `${vote.voted} / ${vote.eligible} 人已投票。同票看最早的有效票。`
       : cards.length ? "优先选还没看过汤底的题。" : "暂时没有可续的汤。");
     const choices = $("#nextRoundChoices");
     const selected = S.privateRound.voted_for;
@@ -1218,7 +1218,7 @@
     const key = JSON.stringify([cards, vote?.counts, selected, online]);
     if (choices.dataset.key === key) return;
     choices.dataset.key = key;
-    choices.replaceChildren(...cards.map((card) => {
+    choices.replaceChildren(...sortByVotes(cards, vote?.counts).map((card) => {
       const button = el("button", "ghost next-round-card");
       button.type = "button";
       const own = selected === card.id;
@@ -1226,7 +1226,7 @@
       button.disabled = (card.min_players || 0) > online;
       button.append(el("strong", "", `《${card.title}》`), el("span", "", card.summary),
         el("small", "", button.disabled ? `至少 ${card.min_players} 人` :
-          `${card.seen ? `${card.seen} 人已看过` : "全桌未看过"}${vote ? ` · ${vote.counts[card.id] || 0} 票` : ""}`));
+          `${card.seen ? `${card.seen} 人已看过` : "全桌未看过"}${vote ? ` · ${own ? "已投 · " : ""}${vote.counts[card.id] || 0} 票` : ""}`));
       button.onclick = () => send({type: "next_vote", round_id: state.round_id, puzzle_id: card.id});
       return button;
     }));
@@ -1872,20 +1872,53 @@
 
   let voteClock;
 
+  function sortByVotes(cards, counts) {
+    return counts ? [...cards].sort((a, b) => (counts[b.id] || 0) - (counts[a.id] || 0)) : cards;
+  }
+
   function renderVote(s) {
-    const box = $("#soupVoteStatus");
+    const hint = $("#soupVoteStatus");
+    const board = $("#soupVoteBoard");
+    const choices = $("#soupVoteChoices");
     clearInterval(voteClock);
+    board.hidden = !s.vote;
+    hint.hidden = !!s.vote;
     if (!s.vote) {
-      box.textContent = s.notice || "点一碗发起投票。票数最高的汤会自动开局。";
+      hint.textContent = s.notice || "点一碗发起投票。最高票开局，同票看最早的有效票。";
+      choices.replaceChildren();
+      delete choices.dataset.key;
       return;
     }
+
+    const {counts, voted, eligible, expires_at} = s.vote;
+    const own = S.privateRound.voted_for;
+    const candidates = sortByVotes((S.puzzles || []).filter((p) => counts[p.id] > 0), counts);
+    const key = JSON.stringify([candidates.map((p) => [p.id, p.title, counts[p.id]]), own]);
+    if (choices.dataset.key !== key) {
+      choices.dataset.key = key;
+      const focused = choices.contains(document.activeElement) ? document.activeElement.dataset.puzzleId : null;
+      choices.replaceChildren(...candidates.map((p) => {
+        const item = el("li", "soup-vote-choice");
+        const button = el("button", "ghost", own === p.id ? "已投" : own ? "改投" : "投这碗");
+        button.type = "button";
+        button.dataset.puzzleId = p.id;
+        button.setAttribute("aria-pressed", String(own === p.id));
+        button.setAttribute("aria-label", `${button.textContent}《${p.title}》`);
+        button.onclick = () => send({type: "vote_soup", puzzle_id: p.id});
+        item.append(el("span", "soup-vote-name", p.title), el("strong", "soup-vote-count", `${counts[p.id]} 票`), button);
+        return item;
+      }));
+      if (focused) [...choices.querySelectorAll("button")].find((button) => button.dataset.puzzleId === focused)?.focus({preventScroll: true});
+    }
+
+    const progress = $("#soupVoteProgress");
     const update = () => {
-      const seconds = Math.max(0, Math.ceil(s.vote.expires_at - Date.now() / 1000));
-      box.textContent = `已投 ${s.vote.voted}/${s.vote.eligible} 人 · ${seconds} 秒后开局 · 截止前可改票`;
+      const seconds = Math.max(0, Math.ceil(expires_at - Date.now() / 1000));
+      progress.textContent = `已投 ${voted}/${eligible} 人 · ${seconds} 秒后开局 · 同票看最早的有效票`;
       if (!seconds) clearInterval(voteClock);
     };
-    update();
     voteClock = setInterval(update, 1000);
+    update();
   }
 
   function renderPuzzles() {

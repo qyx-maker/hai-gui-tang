@@ -701,6 +701,17 @@ select:focus{border-color:var(--amber)}
 .catalog-filters select,#editorSeries{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px}
 .room-filters{margin-bottom:12px}
 .soup-vote-status{margin:0 0 12px;color:var(--dim);font-size:13px}
+.soup-vote-board{position:sticky;top:0;z-index:5;margin-bottom:12px;padding:8px 12px;
+  background:var(--panel);border:1px solid var(--line);border-top:2px solid var(--amber);border-radius:10px}
+.soup-vote-board h3{font-size:15px}
+.soup-vote-board .soup-vote-status{margin:2px 0 4px}
+.soup-vote-board ul{list-style:none;margin:0;padding:0;max-height:min(144px,24dvh);overflow-y:auto}
+.soup-vote-choice{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:10px;
+  border-top:1px solid var(--line);padding:3px 0}
+.soup-vote-name{overflow-wrap:anywhere}
+.soup-vote-count{color:var(--amber);font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.soup-vote-choice button{min-width:58px;min-height:38px;padding:4px 8px;font-size:13px;white-space:nowrap}
+.soup-vote-choice button[aria-pressed="true"]{color:var(--amber);border-color:var(--amber)}
 .puzzle-action{display:block;margin-top:10px;font-size:12px;color:var(--amber)}
 .pcard[aria-pressed="true"]{border-color:var(--amber);background:var(--panel2)}
 .catalog-grid article.pcard{cursor:default}

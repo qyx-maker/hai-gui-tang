@@ -102,7 +102,7 @@
           <h3 tabindex="-1">在网站上开始一局</h3>
           <ol>
             <li>进入大厅，点「加入房间」，输入朋友给你的房间码和可选口令。也可以自己创建房间，普通玩家建房需管理员批准。</li>
-            <li>在房间选一碗汤并投票。全员投完或倒计时结束后，得票最高的汤开局。</li>
+            <li>在房间选一碗汤并投票。全员投完或倒计时结束后，得票最高的汤开局。同票时，当前有效票中最先得票的汤胜出。</li>
             <li>开局后用底部的「提问」「讨论」「交答案」推进。想整理线索，可以点右上角「复盘」邀请队友。</li>
           </ol>
         </article>
@@ -351,6 +351,11 @@
   <main>
     <section id="center">
       <div id="lobby" hidden>
+        <section id="soupVoteBoard" class="soup-vote-board" aria-labelledby="soupVoteTitle" hidden>
+          <h3 id="soupVoteTitle">正在投票的汤</h3>
+          <p id="soupVoteProgress" class="soup-vote-status"></p>
+          <ul id="soupVoteChoices" aria-label="已获票的汤"></ul>
+        </section>
         <div class="lobby-head">
           <input id="pzSearch" class="search" placeholder="搜标题 / 类型 / 汤面">
           <button id="roomCreatorBtn" class="ghost">提交新汤</button>

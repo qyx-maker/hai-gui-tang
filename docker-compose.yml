@@ -32,7 +32,7 @@ services:
     restart: unless-stopped
 
   app:
-    image: haiguitang:latest
+    image: haiguitang:${HAIGUITANG_IMAGE_TAG:-latest}
     build: .
     environment:
       HAIGUITANG_DATABASE_URL: mysql+pymysql://hgt:${MYSQL_PASSWORD:-hgt_internal_pw_2026}@db:3306/haiguitang?charset=utf8mb4
