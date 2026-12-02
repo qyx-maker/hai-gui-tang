@@ -24,12 +24,14 @@ from sqlalchemy import (
     JSON,
     Column,
     Float,
+    ForeignKey,
     Integer,
     MetaData,
     String,
     Table,
     Text,
     and_,
+    case,
     create_engine,
     delete,
     func,
@@ -200,6 +202,14 @@ game_settings = Table(
     "game_settings", metadata,
     Column("name", String(32), primary_key=True),
     Column("value", Integer, nullable=False),
+)
+
+friendships = Table(
+    "friendships", metadata,
+    Column("user_a", Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    Column("user_b", Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True),
+    Column("requester_id", Integer, nullable=False),
+    Column("accepted", Integer, nullable=False, default=0),
 )
 
 _engine: Engine | None = None
@@ -375,6 +385,46 @@ def get_user(user_id: int) -> dict | None:
 def get_user_by_name(username: str) -> dict | None:
     with engine().connect() as c:
         return _row(c.execute(select(users).where(users.c.username == (username or "").strip())).first())
+
+
+def list_friendships(user_id: int) -> list[dict]:
+    other = case((friendships.c.user_a == user_id, friendships.c.user_b), else_=friendships.c.user_a)
+    stmt = select(users.c.id, users.c.username, friendships.c.requester_id, friendships.c.accepted).join_from(
+        friendships, users, users.c.id == other,
+    ).where(or_(friendships.c.user_a == user_id, friendships.c.user_b == user_id), users.c.status == "active"
+            ).order_by(users.c.username)
+    with engine().connect() as c:
+        return _rows(c.execute(stmt).all())
+
+
+def _friend_pair(user_id: int, other_id: int):
+    low, high = sorted((user_id, other_id))
+    return (friendships.c.user_a == low, friendships.c.user_b == high)
+
+
+def request_friend(user_id: int, other_id: int) -> bool:
+    low, high = sorted((user_id, other_id))
+    try:
+        with engine().begin() as c:
+            c.execute(insert(friendships).values(user_a=low, user_b=high, requester_id=user_id, accepted=0))
+    except IntegrityError:
+        with engine().connect() as c:
+            if c.execute(select(friendships.c.user_a).where(*_friend_pair(user_id, other_id))).first():
+                return False
+        raise
+    return True
+
+
+def accept_friend(user_id: int, other_id: int) -> bool:
+    stmt = update(friendships).where(*_friend_pair(user_id, other_id), friendships.c.accepted == 0,
+                                     friendships.c.requester_id == other_id).values(accepted=1)
+    with engine().begin() as c:
+        return bool(c.execute(stmt).rowcount)
+
+
+def remove_friend(user_id: int, other_id: int) -> bool:
+    with engine().begin() as c:
+        return bool(c.execute(delete(friendships).where(*_friend_pair(user_id, other_id))).rowcount)
 
 
 def set_user_status(user_id: int, status: str, actor_id: int | None = None, *, expected: str | None = None) -> bool:
@@ -793,6 +843,7 @@ def delete_user(user_id: int) -> None:
         c.execute(delete(sessions).where(sessions.c.user_id == user_id))
         c.execute(delete(puzzle_reveals).where(puzzle_reveals.c.user_id == user_id))
         c.execute(delete(round_awards).where(round_awards.c.user_id == user_id))
+        c.execute(delete(friendships).where(or_(friendships.c.user_a == user_id, friendships.c.user_b == user_id)))
         c.execute(delete(users).where(users.c.id == user_id))
 
 

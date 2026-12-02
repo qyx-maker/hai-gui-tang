@@ -82,6 +82,7 @@
 
   function show(view) {
     if (S.view !== view) $("#surfaceDialog").close();
+    if (S.view !== view) $("#friendsDialog").close();
     S.view = view;
     if (view === "auth" || view === "home") {
       S.privateRound = {};
@@ -170,6 +171,7 @@
       S.token = r.token;
       S.me = r.user;
       localStorage.setItem("hgt.token", r.token);
+      startWebPresence();
       $("#authPass").value = "";
       await enterHome(initialHomeMode());
     } catch (e) {
@@ -185,6 +187,7 @@
       /* ignore */
     }
     forgetRoom();
+    stopWebPresence();
     S.token = "";
     S.me = null;
     $("#feedbackDialog").close();
@@ -220,6 +223,7 @@
     }
 
     const invite = new URL(location.href).searchParams.get("room");
+    startWebPresence();
     const saved = /^[a-z0-9]{6}$/.test(invite) ? null : rememberedRoom();
     if (saved) {
       showBoot("正在回到上次的房间…");
@@ -230,6 +234,31 @@
   }
 
   $("#bootRetry").onclick = boot;
+
+  let presenceSocket = null;
+  let presenceRetry = null;
+
+  function startWebPresence() {
+    if (!S.token || !S.me || presenceSocket) return;
+    clearTimeout(presenceRetry);
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    const socket = new WebSocket(`${proto}://${location.host}/ws/presence?token=${encodeURIComponent(S.token)}`);
+    presenceSocket = socket;
+    socket.onclose = (event) => {
+      if (presenceSocket !== socket) return;
+      presenceSocket = null;
+      if (event.code !== 4401 && S.token) presenceRetry = setTimeout(startWebPresence, 2000);
+    };
+  }
+
+  function stopWebPresence() {
+    clearTimeout(presenceRetry);
+    if (presenceSocket) presenceSocket.close();
+    presenceSocket = null;
+  }
+
+  window.addEventListener("pagehide", stopWebPresence);
+  window.addEventListener("pageshow", startWebPresence);
 
   function lastRoomKey() {
     return `hgt.last-room.${String(S.me.id).replace(/^u/, "")}`;
@@ -1122,9 +1151,9 @@
     $("#tableToggle").hidden = !s.round_id || !!S.room?.practice;
     if (S.tableOpen) renderDeductionRoom(s);
     $("#surfaceOpen").hidden = isLobby || !(s.mechanism || s.card);
-    const mobileTitle = $("#mobileRoundTitle");
-    mobileTitle.hidden = $("#surfaceOpen").hidden;
-    mobileTitle.textContent = mobileTitle.hidden ? "" : (s.mechanism || s.card).title;
+    const roundTitle = $("#roundTitle");
+    roundTitle.hidden = $("#surfaceOpen").hidden;
+    roundTitle.textContent = roundTitle.hidden ? "" : (s.mechanism || s.card).title;
     $("#surfaceDialog").dataset.canCite = String(canCiteSurface());
     $("#roomSideOpen").hidden = !!s.mechanism;
     if (!s.mechanism) $("#mechanismComposer").hidden = true;
@@ -1152,7 +1181,6 @@
       renderReveal();
       renderLobby(s);
     } else {
-      renderSurface(s);
       const arrived = appendHistory(s.history);
       renderReviews(s, $("#feed"), buildItem);
       if (!changed && !stick) S.newMessages += arrived;
@@ -1246,7 +1274,7 @@
   $("#mechanismTimelineSubmit").onclick = () => mechanismAction("timeline", {order: sceneTimeline.map((step) => step.id)});
 
   function renderMechanism(s) {
-    const { title, surface, roles, holders, objects, pending, outcome, reveal, timeline = [], host_name: hostName } = s.mechanism;
+    const { title, roles, holders, objects, pending, outcome, reveal, timeline = [], host_name: hostName } = s.mechanism;
     const mine = S.me.id;
     const isHost = s.host === mine;
     const lobby = s.phase === "lobby";
@@ -1261,7 +1289,6 @@
       sceneTimeline = timeline.slice();
       renderSceneTimeline(playing);
       $("#mechanismTitle").textContent = lobby ? "机制汤房" : `《${title}》`;
-      $("#mechanismSurface").replaceChildren(...(lobby ? [] : surface.map(surfaceFragment)));
       $("#mechanismInput").value = "";
       $("#mechanismInput").style.height = "";
       feed.replaceChildren();
@@ -1713,7 +1740,7 @@
     $("#prankSetting").hidden = !!s.mechanism || S.me?.id !== s.host;
     $("#prankEnabled").checked = !!s.pranks_enabled;
     const online = s.players.filter((p) => p.online);
-    const label = `${online.length} 人在线`;
+    const label = `${online.length} 人在房`;
     const keyboardCount = $("#keyboardMembers");
     keyboardCount.textContent = `${online.length} 人`;
     keyboardCount.setAttribute("aria-label", `查看房间成员，${label}`);
@@ -1728,7 +1755,7 @@
       const labels = [
         p.id === s.host && "房主",
         p.id === S.me?.id && "我",
-        !p.online && "离线",
+        !p.online && "未连接房间",
         p.online && p.watching && "旁观",
       ].filter(Boolean);
       if (labels.length) member.appendChild(el("span", "room-member-label", labels.join(" · ")));
@@ -1744,6 +1771,96 @@
   $("#keyboardMembers").onclick = () => {
     updateKeyboardMembers();
     $("#keyboardMembersDialog").showModal();
+  };
+
+  const friendsDialog = $("#friendsDialog");
+  let friendsTimer = null;
+  let friendsRequest = 0;
+  let friendsKey = "";
+
+  function friendAction(label, action) {
+    const button = el("button", "ghost", label);
+    button.type = "button";
+    button.onclick = () => changeFriends(button, action);
+    return button;
+  }
+
+  function renderFriends(data) {
+    const key = JSON.stringify(data);
+    if (friendsKey === key) return;
+    friendsKey = key;
+    for (const [section, target] of [["friends", "#friendsList"], ["incoming", "#friendIncoming"], ["outgoing", "#friendOutgoing"]]) {
+      const rows = data[section].map((friend) => {
+        const row = el("li", "friend-row");
+        row.append(el("strong", "", friend.username));
+        const remove = () => api(`/api/friends/${friend.id}`, {method: "DELETE"});
+        if (section === "friends") {
+          row.append(el("span", friend.online ? "friend-online" : "dim", friend.online ? "在线" : "离线"), friendAction("移除", remove));
+        } else if (section === "incoming") {
+          row.append(friendAction("接受", () => api(`/api/friends/${friend.id}/accept`, {method: "POST"})), friendAction("拒绝", remove));
+        } else {
+          row.append(friendAction("取消申请", remove));
+        }
+        return row;
+      });
+      if (section === "friends" && !rows.length) rows.push(el("li", "dim", "还没有好友。"));
+      $(target).replaceChildren(...rows);
+    }
+    $("#friendIncomingSection").hidden = !data.incoming.length;
+    $("#friendOutgoingSection").hidden = !data.outgoing.length;
+  }
+
+  async function loadFriends({showError = false} = {}) {
+    const request = ++friendsRequest;
+    try {
+      const data = await api("/api/friends");
+      if (friendsDialog.open && request === friendsRequest) renderFriends(data);
+    } catch (error) {
+      if (showError && friendsDialog.open && request === friendsRequest) $("#friendsStatus").textContent = error.message;
+    }
+  }
+
+  async function changeFriends(button, action) {
+    if (button.disabled) return;
+    button.disabled = true;
+    $("#friendsStatus").textContent = "";
+    try {
+      await action();
+      await loadFriends({showError: true});
+    } catch (error) {
+      $("#friendsStatus").textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function openFriends() {
+    friendsKey = "";
+    $("#friendsList").replaceChildren();
+    $("#friendIncomingSection").hidden = true;
+    $("#friendOutgoingSection").hidden = true;
+    $("#friendsStatus").textContent = "";
+    friendsDialog.showModal();
+    loadFriends({showError: true});
+    friendsTimer = setInterval(loadFriends, 5000);
+  }
+
+  $("#homeFriends").onclick = openFriends;
+  $("#roomFriends").onclick = openFriends;
+  friendsDialog.addEventListener("close", () => {
+    clearInterval(friendsTimer);
+    friendsRequest++;
+  });
+  $("#friendAdd").onsubmit = (event) => {
+    event.preventDefault();
+    const input = $("#friendUsername");
+    const username = input.value.trim();
+    if (!username) return;
+    changeFriends($("#friendAdd button"), async () => {
+      await api("/api/friends", {method: "POST", body: {username}});
+      input.value = "";
+      $("#friendsStatus").textContent = "好友申请已发送。";
+    });
   };
 
   async function loadPuzzles() {
@@ -1810,17 +1927,6 @@
   for (const [suffix] of catalogFilters) {
     $(`#hall${suffix}`).onchange = renderCatalog;
     $(`#lobby${suffix}`).onchange = renderPuzzles;
-  }
-
-  function renderSurface(s) {
-    const surf = $("#surface");
-    if (surf.dataset.id !== (s.card && s.card.id)) {
-      surf.innerHTML = "";
-      surf.dataset.id = s.card.id;
-      surf.appendChild(el("div", "stitle", "《" + s.card.title + "》"));
-      const lines = Array.isArray(s.card.surface) ? s.card.surface : s.card.surface.split("\n");
-      surf.append(...lines.map(surfaceFragment));
-    }
   }
 
   function openRoundSurface(line) {
@@ -2083,7 +2189,7 @@
       if (S.me && r.id === S.me.id) nm.appendChild(el("span", "me", "我"));
       li.appendChild(nm);
       li.appendChild(
-        el("span", r.solved ? "st solved" : "st", r.solved ? "已通关" : r.gave_up ? "已放弃" : !r.online ? "离线" : r.watching ? "旁观" : `${r.hits}中/${r.asks}问`)
+        el("span", r.solved ? "st solved" : "st", r.solved ? "已通关" : r.gave_up ? "已放弃" : !r.online ? "未连接房间" : r.watching ? "旁观" : `${r.hits}中/${r.asks}问`)
       );
       li.appendChild(el("span", "sc", String(r.score)));
       li.onclick = () => {
@@ -2237,19 +2343,7 @@
   function quotedSurface(quote) {
     const button = el("button", "quoted-clue", `汤面 · ${quote.text}`);
     button.type = "button";
-    button.onclick = () => {
-      if (compactRoom.matches || S.tableOpen) {
-        openRoundSurface(quote.line);
-        return;
-      }
-      const surface = $(S.state?.mechanism ? "#mechanismSurface" : "#surface");
-      const paragraph = surface.querySelector(`[data-surface-line="${quote.line}"]`);
-      if (!paragraph) return;
-      rememberReadingPlace();
-      paragraph.tabIndex = -1;
-      paragraph.focus({preventScroll: true});
-      paragraph.scrollIntoView({block: "center"});
-    };
+    button.onclick = () => openRoundSurface(quote.line);
     return button;
   }
 
@@ -2821,7 +2915,7 @@
       if (u.status === "banned") {
         acts.appendChild(mini("解封", "ok", () => userAction(u.id, "unban")));
       }
-      if (u.online) {
+      if (u.room) {
         acts.appendChild(
           mini("踢出", "", () =>
             api(`/api/admin/kick/${u.id}`, { method: "POST" }).then(loadAdmin).catch((e) => toast(e.message))

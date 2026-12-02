@@ -41,6 +41,7 @@ WEB = BASE / "web"
 CONN: dict[str, dict[str, WebSocket]] = defaultdict(dict)  # room_code -> {pid: ws}
 USER_WS: dict[int, WebSocket] = {}
 USER_ROOM: dict[int, str] = {}
+WEB_PRESENCE: dict[int, dict[WebSocket, str]] = defaultdict(dict)
 VOTE_TASKS: set[asyncio.Task] = set()
 ASK_TASKS: set[asyncio.Task] = set()
 PRANK_TASKS: set[asyncio.Task] = set()
@@ -150,6 +151,10 @@ def _room_resume_proof(room: dict, token: str) -> str:
 class Credentials(BaseModel):
     username: str
     password: str
+
+
+class FriendRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=20)
 
 
 class NewRoom(BaseModel):
@@ -574,7 +579,53 @@ async def api_login(body: Credentials, req: Request):
 @app.post("/api/logout")
 async def api_logout(req: Request):
     user = cur_user(req)
-    auth.logout(bearer(req), user["id"])
+    token = bearer(req)
+    auth.logout(token, user["id"])
+    await close_web_presence(user["id"], token=token)
+    return {"ok": True}
+
+
+@app.get("/api/friends")
+async def api_friends(req: Request):
+    uid = cur_user(req)["id"]
+    result = {"friends": [], "incoming": [], "outgoing": []}
+    for row in store.list_friendships(uid):
+        entry = {"id": row["id"], "username": row["username"]}
+        if row["accepted"]:
+            entry["online"] = bool(WEB_PRESENCE.get(row["id"]))
+            result["friends"].append(entry)
+        else:
+            section = "outgoing" if row["requester_id"] == uid else "incoming"
+            result[section].append(entry)
+    return result
+
+
+@app.post("/api/friends", status_code=201)
+async def api_request_friend(body: FriendRequest, req: Request):
+    uid = cur_user(req)["id"]
+    other = store.get_user_by_name(body.username)
+    if not other or other["status"] != "active":
+        raise HTTPException(404, "没有找到可添加的账号")
+    if other["id"] == uid:
+        raise HTTPException(400, "不能添加自己")
+    if not store.request_friend(uid, other["id"]):
+        raise HTTPException(409, "已是好友或已有待处理的申请")
+    return {"ok": True}
+
+
+@app.post("/api/friends/{uid}/accept")
+async def api_accept_friend(uid: int, req: Request):
+    actor = cur_user(req)["id"]
+    if not store.accept_friend(actor, uid):
+        raise HTTPException(404, "没有找到可接受的好友申请")
+    return {"ok": True}
+
+
+@app.delete("/api/friends/{uid}")
+async def api_remove_friend(uid: int, req: Request):
+    actor = cur_user(req)["id"]
+    if not store.remove_friend(actor, uid):
+        raise HTTPException(404, "好友关系或申请已不存在")
     return {"ok": True}
 
 
@@ -708,7 +759,7 @@ def _room_public(row, viewer: dict) -> dict:
         "has_password": bool(row["pass_hash"]),
         "mine": row["host_id"] == viewer["id"],
         "can_manage": _manages_room(row, viewer),
-        "online": len(live.players) if live else 0,
+        "online": sum(player.online for player in live.players.values()) if live else 0,
     }
 
 
@@ -851,7 +902,7 @@ def _user_row(row, usage: dict | None = None) -> dict:
         "status": row["status"],
         "created_at": row["created_at"],
         "last_login": row["last_login"],
-        "online": row["id"] in USER_WS,
+        "online": bool(WEB_PRESENCE.get(row["id"])),
         "room": USER_ROOM.get(row["id"]),
         "calls": u.get("calls", 0),
         "tokens": u.get("tokens", 0),
@@ -954,6 +1005,7 @@ async def admin_delete_user(uid: int, req: Request):
     owned = store.list_rooms(host_id=uid)
     await kick_user(uid, "账号已被管理员删除")
     store.delete_user(uid)
+    await close_web_presence(uid)
     for room in owned:
         await _detach_room(room["code"])
     store.audit(adm["id"], "user_delete", f"{name}#{uid}")
@@ -994,6 +1046,7 @@ async def admin_user_action(uid: int, action: str, req: Request):
         if not store.set_user_status(uid, "banned", adm["id"], expected="active"):
             raise HTTPException(409, "仅能封禁已启用的账号")
         store.drop_sessions_for_user(uid)
+        await close_web_presence(uid)
         await kick_user(uid, "账号已被封禁")
     elif action == "unban":
         if not store.set_user_status(uid, "active", adm["id"], expected="banned"):
@@ -1242,6 +1295,49 @@ async def _await_input_unlock(room: Room, player: Player, deadline: float, round
         await asyncio.sleep(remaining)
     if registry.get(room.id) is room and room.round_id == round_id and room.expire_prank_input(player, deadline):
         await broadcast(room)
+
+
+async def close_web_presence(uid: int, *, token: str | None = None) -> None:
+    connections = WEB_PRESENCE.get(uid, {})
+    sockets = [ws for ws, session in connections.items() if token is None or token == session]
+    for ws in sockets:
+        connections.pop(ws, None)
+    if not connections:
+        WEB_PRESENCE.pop(uid, None)
+    for ws in sockets:
+        try:
+            await ws.close(code=4401)
+        except (RuntimeError, WebSocketDisconnect):
+            pass
+
+
+@app.websocket("/ws/presence")
+async def ws_web_presence(ws: WebSocket, token: str = ""):
+    user = auth.current(token)
+    if not user:
+        await ws.close(code=4401)
+        return
+    await ws.accept()
+    uid = user["id"]
+    connections = WEB_PRESENCE[uid]
+    connections[ws] = token
+    try:
+        while True:
+            try:
+                event = await asyncio.wait_for(ws.receive(), timeout=40)
+            except TimeoutError:
+                if not auth.current(token):
+                    await ws.close(code=4401)
+                    break
+                continue
+            if event["type"] == "websocket.disconnect":
+                break
+            await ws.close(code=1003)
+            break
+    finally:
+        connections.pop(ws, None)
+        if WEB_PRESENCE.get(uid) is connections and not connections:
+            WEB_PRESENCE.pop(uid, None)
 
 
 @app.websocket("/ws")

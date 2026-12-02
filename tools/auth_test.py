@@ -264,6 +264,39 @@ async def main() -> int:
         assert req("/api/admin/overview", token=admin_token)[1]["settings"]["hint_cost"] == 0
         print("✓ 管理员可设置方向费用并重新读取，非法价格和未登录请求被拒绝")
 
+        code, friend = req("/api/admin/user", "POST", {"username": "friend1", "password": "friend-pass-123"}, admin_token)
+        assert code == 200
+        friend_id = friend["id"]
+        friend_token = req("/api/login", "POST", {"username": "friend1", "password": "friend-pass-123"})[1]["token"]
+        admin_id = login["user"]["id"]
+        assert req("/api/friends")[0] == 401
+        assert req("/api/friends", "POST", {"username": "admin"}, admin_token)[0] == 400
+        assert req("/api/friends", "POST", {"username": "friend1"}, admin_token)[0] == 201
+        assert req("/api/friends", "POST", {"username": "admin"}, friend_token)[0] == 409
+        assert req(f"/api/friends/{friend_id}/accept", "POST", token=admin_token)[0] == 404
+        assert req("/api/friends", token=friend_token)[1]["incoming"] == [{"id": admin_id, "username": "admin"}]
+        assert req(f"/api/friends/{admin_id}/accept", "POST", token=friend_token)[0] == 200
+
+        async def wait_online(expected):
+            async with asyncio.timeout(4):
+                while req("/api/friends", token=admin_token)[1]["friends"][0]["online"] != expected:
+                    await asyncio.sleep(0.05)
+
+        presence = f"{WSURL}/presence?token={friend_token}"
+        await wait_online(False)
+        async with websockets.connect(presence) as website, websockets.connect(presence):
+            await wait_online(True)
+            admin_users = req("/api/admin/overview", token=admin_token)[1]["users"]
+            row = next(user for user in admin_users if user["id"] == friend_id)
+            assert row["online"] and row["room"] is None
+            await website.close()
+            await wait_online(True)
+            assert req("/api/logout", "POST", token=friend_token)[0] == 200
+            await wait_online(False)
+        assert req(f"/api/friends/{friend_id}", "DELETE", token=admin_token)[0] == 200
+        assert req("/api/friends", token=admin_token)[1]["friends"] == []
+        print("✓ 好友须对方接受，网页连接独立于房间，多标签和注销状态正常")
+
         await ws.close()
         await aws.close()
 
