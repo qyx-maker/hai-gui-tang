@@ -222,6 +222,10 @@ class Visibility(BaseModel):
     public: bool
 
 
+class GameSettings(BaseModel):
+    hint_cost: int = Field(strict=True, ge=0, le=100)
+
+
 # ---------------- 页面 ----------------
 
 @app.get("/", response_class=HTMLResponse)
@@ -863,6 +867,7 @@ async def admin_overview(req: Request):
     usage = store.usage_summary()
     return {
         "users": [_user_row(r, usage.get(int(r["id"]))) for r in rows],
+        "settings": {"hint_cost": store.get_hint_cost()},
         "total_tokens": sum(u["tokens"] for u in usage.values()),
         "total_calls": sum(u["calls"] for u in usage.values()),
         "rooms": [_room_public(r, admin) for r in rooms],
@@ -871,6 +876,15 @@ async def admin_overview(req: Request):
             for a in store.recent_audit(30)
         ],
     }
+
+
+@app.put("/api/admin/settings")
+async def update_game_settings(body: GameSettings, req: Request):
+    admin = admin_user(req)
+    store.set_hint_cost(body.hint_cost, admin["id"])
+    await asyncio.gather(*(broadcast(room) for room in tuple(registry.rooms.values())
+                           if room.id in CONN and not isinstance(room, MechanismRoom)))
+    return {"hint_cost": body.hint_cost}
 
 
 @app.post("/api/feedback", status_code=201)
@@ -1411,7 +1425,10 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     room.message_recap(pid, str(msg.get("id") or ""), str(msg.get("text") or ""))
                     await broadcast(room)
                 elif kind == "hint":
-                    room.hint(pid)
+                    cost = msg.get("cost", store.DEFAULT_HINT_COST)
+                    if type(cost) is not int:
+                        raise ValueError("请确认本次方向费用")
+                    room.hint(pid, cost)
                     await broadcast(room)
                 elif kind == "prank_toggle":
                     if room.practice or not room.is_host(pid):

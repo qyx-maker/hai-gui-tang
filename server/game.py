@@ -1139,10 +1139,12 @@ class Room:
 
         return self.snapshot()
 
-    def hint(self, pid: str) -> dict:
-        """花 2 问买一条方向（不给答案，只给层面）。"""
+    def hint(self, pid: str, expected_cost: int | None = None) -> dict:
+        """按当前价格买一条方向。"""
         p = self.active_player(pid)
-        cost = 2
+        cost = store.get_hint_cost()
+        if expected_cost is not None and (type(expected_cost) is not int or expected_cost != cost):
+            raise ValueError(f"方向费用已变更为 {cost} 问，请重新确认")
         available = self.asks_available_for(p)
         if available < cost:
             raise ValueError(f"预算不够了（提示要 {cost} 问，可用 {available} 问）")
@@ -1385,6 +1387,7 @@ class Room:
             "asks_pending": len(self.pending_questions),
             "budget": self.budget,
             "cap": self.cap,
+            "hint_cost": store.get_hint_cost(),
             "pranks_enabled": self.pranks_enabled,
             "prank_flights": [flight.public() for flight in self.prank_flights.values()],
             "round_awards": self.round_awards.public() if self.round_awards else None,

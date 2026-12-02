@@ -255,6 +255,15 @@ async def main() -> int:
             assert (await recv_until(rejoined, "error"))["code"] == "room_password"
         print("✓ 口令房恢复绑定登录会话，改口令后旧凭证失效")
 
+        assert req("/api/admin/settings", "PUT", {"hint_cost": 3})[0] == 401
+        assert req("/api/admin/overview", token=admin_token)[1]["settings"]["hint_cost"] == 2
+        for invalid in (-1, 101, True, 1.5):
+            assert req("/api/admin/settings", "PUT", {"hint_cost": invalid}, admin_token)[0] == 422
+        assert req("/api/admin/settings", "PUT", {"hint_cost": 3}, admin_token) == (200, {"hint_cost": 3})
+        assert req("/api/admin/settings", "PUT", {"hint_cost": 0}, admin_token) == (200, {"hint_cost": 0})
+        assert req("/api/admin/overview", token=admin_token)[1]["settings"]["hint_cost"] == 0
+        print("✓ 管理员可设置方向费用并重新读取，非法价格和未登录请求被拒绝")
+
         await ws.close()
         await aws.close()
 

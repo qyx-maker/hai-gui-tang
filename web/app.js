@@ -1167,16 +1167,14 @@
     if (item.surface_quote) entry.append(quotedSurface(item.surface_quote));
     entry.appendChild(el("p", "", item.text));
     if (item.kind !== "mechanism_line") return entry;
-    const actions = el("div", "clue-actions");
+    const actions = el("div", "clue-actions message-actions");
     const mark = el("button", "ghost scene-follow");
     mark.type = "button";
     mark.dataset.sceneFollow = item.seq;
     mark.onclick = () => mechanismAction("follow", {seq: item.seq, follow: !(S.privateRound.followed_clues || []).includes(item.seq)});
-    const reply = el("button", "ghost answer-reply", "回复");
-    reply.type = "button";
-    reply.onclick = () => openStarter(item);
-    actions.append(mark, reply);
+    actions.append(mark);
     if (item.reviewable) actions.append(reviewControl(item));
+    actions.append(referenceMessage(item));
     entry.append(actions);
     return entry;
   }
@@ -1677,6 +1675,20 @@
     return el("span", "badge " + (map[a] || "na"), a);
   }
 
+  function referenceMessage(item) {
+    const button = el("button", "ghost answer-reply", "引用");
+    button.type = "button";
+    button.onclick = () => openStarter(item);
+    return button;
+  }
+
+  function appendMessageActions(box, item) {
+    if (S.room?.practice) return;
+    const actions = el("div", "message-actions");
+    actions.append(referenceMessage(item));
+    box.append(actions);
+  }
+
   function buildItem(item) {
     if (item.kind === "answer") {
       const box = messageCard(item);
@@ -1696,13 +1708,7 @@
       if (item.new_facts && item.new_facts.length) {
         row.appendChild(el("span", "dim small", `钉住 ${item.new_facts.length} 条`));
       }
-      if (!S.room?.practice) {
-        row.append(reviewControl(item));
-        const reply = el("button", "ghost answer-reply", "回复");
-        reply.type = "button";
-        reply.onclick = () => openStarter(item);
-        row.appendChild(reply);
-      }
+      if (!S.room?.practice) row.append(reviewControl(item));
       box.appendChild(row);
 
       if (item.split) box.appendChild(el("div", "split", item.split));
@@ -1718,6 +1724,7 @@
         n.appendChild(document.createTextNode(item.coach));
         box.appendChild(n);
       }
+      appendMessageActions(box, item);
       return box;
     }
 
@@ -1726,21 +1733,17 @@
       const top = el("div", "top");
       top.appendChild(el("span", "who", item.name));
       top.appendChild(el("span", "dim small", "讨论"));
-      if (S.me && item.pid === S.me.id) {
+      if (item.pid && item.pid === S.me?.id) {
         const b = el("button", "judgebtn", "值得一判");
+        b.type = "button";
         b.onclick = () => send({ type: "judge_talk", text: item.text });
         top.appendChild(b);
-      }
-      if (!S.room?.practice) {
-        const reply = el("button", "ghost answer-reply", "回复");
-        reply.type = "button";
-        reply.onclick = () => openStarter(item);
-        top.appendChild(reply);
       }
       box.appendChild(top);
       if (item.reply) box.appendChild(quotedClue(item.reply));
       if (item.surface_quote) box.appendChild(quotedSurface(item.surface_quote));
       box.appendChild(el("div", "q", item.text));
+      appendMessageActions(box, item);
       return box;
     }
 
@@ -1763,14 +1766,18 @@
     return null;
   }
 
-  const chatHues = [209, 151, 40, 277, 345, 184, 20, 238, 102, 304];
+  const chatHues = [209, 277, 40, 345, 184, 20, 238, 304, 59, 257];
 
   function messageCard(item, extra = "") {
     const box = el("div", `item ${extra}`.trim());
-    if (!S.room?.practice && Number.isInteger(item.chat_color)) {
-      const hue = chatHues[item.chat_color] ?? Math.round((item.chat_color * 137.5) % 360);
+    const own = !!item.pid && item.pid === S.me?.id;
+    if (own || Number.isInteger(item.chat_color)) {
       box.classList.add("player-message");
-      box.style.setProperty("--speaker-hue", hue);
+      box.classList.toggle("own-message", own);
+      if (!own) {
+        const hue = chatHues[item.chat_color] ?? (184 + Math.round(item.chat_color * 137.5) % 240) % 360;
+        box.style.setProperty("--speaker-hue", hue);
+      }
     }
     return box;
   }
@@ -1853,9 +1860,10 @@
         act.appendChild(backIn);
       }
       if (!ownSeat()?.solved && !ownSeat()?.gave_up && !amWatching()) {
-        const hint = el("button", "", "买一条方向（-2 问）");
-        hint.disabled = S.privateRound.asks_available < 2;
-        hint.onclick = () => send({ type: "hint" });
+        const cost = s.hint_cost ?? 2;
+        const hint = el("button", "", cost ? `买一条方向（-${cost} 问）` : "领取一条方向（免费）");
+        hint.disabled = S.privateRound.asks_available < cost;
+        hint.onclick = () => send({ type: "hint", cost });
         act.appendChild(hint);
       }
 
@@ -2579,6 +2587,10 @@
     try {
       const [d, library] = await Promise.all([api("/api/admin/overview"), api("/api/admin/puzzles")]);
       if (S.view !== "admin") return;
+      if (!savingHintCost) {
+        $("#adminHintCost").value = d.settings.hint_cost;
+        setHintCostEnabled(true);
+      }
       renderUsers(d.users);
       renderRoomTable(d.rooms);
       renderAudit(d.audit);
@@ -2587,6 +2599,38 @@
       toast(e.message);
     }
   }
+
+  let savingHintCost = false;
+
+  function setHintCostEnabled(enabled) {
+    $("#adminHintCost").disabled = !enabled;
+    $("#adminHintCostForm button").disabled = !enabled;
+  }
+
+  $("#adminHintCostForm").onsubmit = async (event) => {
+    event.preventDefault();
+    if (savingHintCost) return;
+    const input = $("#adminHintCost");
+    const status = $("#adminHintCostStatus");
+    const hint_cost = input.valueAsNumber;
+    if (!input.reportValidity()) return;
+    savingHintCost = true;
+    setHintCostEnabled(false);
+    status.hidden = true;
+    try {
+      const settings = await api("/api/admin/settings", {method: "PUT", body: {hint_cost}});
+      input.value = settings.hint_cost;
+      status.className = "msg ok";
+      status.textContent = "方向费用已保存。";
+    } catch (error) {
+      status.className = "msg bad";
+      status.textContent = error.message;
+    } finally {
+      savingHintCost = false;
+      setHintCostEnabled(true);
+      status.hidden = false;
+    }
+  };
 
   function renderBuiltinPuzzles(cards) {
     const rows = cards.map((p) => {

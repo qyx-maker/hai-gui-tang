@@ -145,7 +145,7 @@ class MechanismRoom(Room):
             raise ValueError("请填写 1–400 字的讨论内容")
         reply = self._message_reference(reply_to) if reply_to is not None else None
         quote = self._surface_reference(surface_quote) if surface_quote is not None else None
-        self._push("mechanism_line", text.strip(), name=player.name, activity="讨论", chat_color=player.chat_color,
+        self._push("mechanism_line", text.strip(), pid=pid, name=player.name, activity="讨论", chat_color=player.chat_color,
                    reply=reply, surface_quote=quote)
 
     def begin_turn(self, pid: str, text: str, *, submit: bool = False,
@@ -174,7 +174,7 @@ class MechanismRoom(Room):
         self.last_request[pid] = now
         recent = tuple(item["text"] for item in self.history[-24:] if item.get("asked_by") == pid)[-3:]
         item = self._push(
-            "mechanism_line", text, asked_by=None if submit else pid,
+            "mechanism_line", text, pid=pid, asked_by=None if submit else pid,
             name=player.name, chat_color=player.chat_color,
             activity=ending.button if submit else self.case.roles[role].label if role else "对话",
             reply=reply, surface_quote=quote,

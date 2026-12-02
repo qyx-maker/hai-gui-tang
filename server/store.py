@@ -17,6 +17,7 @@ import hmac
 import os
 import secrets
 import time
+from functools import lru_cache
 from pathlib import Path
 
 from sqlalchemy import (
@@ -37,6 +38,8 @@ from sqlalchemy import (
     select,
     update,
 )
+from sqlalchemy.dialects.mysql import insert as mysql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 
@@ -44,6 +47,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 PBKDF2_ROUNDS = 200_000
 SESSION_TTL = 7 * 86400
+DEFAULT_HINT_COST = 2
 
 
 def _default_url() -> str:
@@ -192,6 +196,12 @@ round_awards = Table(
     Column("created_at", Float, nullable=False),
 )
 
+game_settings = Table(
+    "game_settings", metadata,
+    Column("name", String(32), primary_key=True),
+    Column("value", Integer, nullable=False),
+)
+
 _engine: Engine | None = None
 
 
@@ -287,6 +297,27 @@ def _row(r) -> dict | None:
 
 def _rows(rs) -> list[dict]:
     return [dict(r._mapping) for r in rs]
+
+
+@lru_cache(maxsize=1)
+def get_hint_cost() -> int:
+    stmt = select(game_settings.c.value).where(game_settings.c.name == "hint_cost")
+    with engine().connect() as c:
+        value = c.execute(stmt).scalar_one_or_none()
+    return DEFAULT_HINT_COST if value is None else value
+
+
+def set_hint_cost(cost: int, actor_id: int) -> None:
+    with engine().begin() as c:
+        if c.dialect.name == "sqlite":
+            stmt = sqlite_insert(game_settings).values(name="hint_cost", value=cost)
+            stmt = stmt.on_conflict_do_update(index_elements=[game_settings.c.name], set_={"value": cost})
+        else:
+            stmt = mysql_insert(game_settings).values(name="hint_cost", value=cost)
+            stmt = stmt.on_duplicate_key_update(value=cost)
+        c.execute(stmt)
+        c.execute(insert(audit_log).values(at=time.time(), actor_id=actor_id, action="hint_cost", detail=str(cost)))
+    get_hint_cost.cache_clear()
 
 
 # ---------------- 密码 ----------------

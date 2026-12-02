@@ -581,6 +581,16 @@
   </header>
 
   <main class="admin-main">
+    <section aria-labelledby="adminGameSettingsTitle">
+      <h3 id="adminGameSettingsTitle">游戏设置</h3>
+      <form id="adminHintCostForm" class="admin-hint-cost">
+        <label for="adminHintCost">买一条方向消耗的问数</label>
+        <input id="adminHintCost" type="number" inputmode="numeric" min="0" max="100" step="1" required disabled>
+        <button class="primary" type="submit" disabled>保存</button>
+      </form>
+      <p class="hint">填 0 代表免费。保存后对普通房生效。</p>
+      <p id="adminHintCostStatus" class="msg" role="status" hidden></p>
+    </section>
     <section aria-labelledby="adminFeedbackTitle">
       <h3 id="adminFeedbackTitle">玩家反馈</h3>
       <p id="adminFeedbackMsg" class="msg" role="status"></p>
