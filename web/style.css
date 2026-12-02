@@ -437,6 +437,11 @@ footer{border-top:1px solid var(--line);background:rgba(13,15,19,.85);backdrop-f
 }
 
 /* ==================== 登录 ==================== */
+#boot{position:fixed;z-index:20;top:max(18px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);
+  display:flex;align-items:center;gap:8px;max-width:calc(100% - 24px);padding:8px 12px;
+  background:var(--panel);color:var(--dim);border:1px solid var(--line);border-radius:10px;font-size:13px}
+#bootStatus{margin:0}
+#bootRetry{flex:none}
 .auth{min-height:100%;display:grid;place-items:center;padding:24px}
 .auth .card{width:min(400px,100%);background:var(--panel);border:1px solid var(--line);
   border-radius:20px;padding:32px 28px;box-shadow:0 30px 80px rgba(0,0,0,.5)}

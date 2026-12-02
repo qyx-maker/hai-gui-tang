@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import logging
 import os
@@ -21,7 +22,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
@@ -223,9 +224,14 @@ class Visibility(BaseModel):
 
 # ---------------- 页面 ----------------
 
-@app.get("/")
-async def index():
-    return FileResponse(str(WEB / "index.html"))
+@app.get("/", response_class=HTMLResponse)
+def index():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    for name in ("style.css", "app.js"):
+        version = hashlib.sha256((WEB / name).read_bytes()).hexdigest()[:16]
+        path = f"/static/{name}"
+        html = html.replace(f'{path}"', f'{path}?v={version}"')
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/healthz")
