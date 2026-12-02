@@ -82,6 +82,7 @@
       renderRoundResult();
     }
     if (view !== "game") {
+      $("#nextRoundDialog").close();
       $("#clueDialog").close();
       $("#starterDialog").close();
       $("#prankDialog").close();
@@ -746,6 +747,7 @@
     const key = `${s.room}|${s.phase}|${s.round_id || ""}`;
     const changed = key !== S.lastKey;
     if (changed) {
+      $("#nextRoundDialog").close();
       if ($("#clueDialog").open) $("#clueDialog").close();
       if ($("#starterDialog").open) $("#starterDialog").close();
       hidePuzzleTip();
@@ -776,6 +778,7 @@
       : "";
     renderHeaderBtn();
     renderRoomRoster(s);
+    renderNextRound(s);
 
     const isLobby = s.phase === "lobby";
     $("#app").classList.toggle("mechanism-mode", !!s.mechanism);
@@ -800,6 +803,7 @@
     } else {
       renderSurface(s);
       const arrived = appendHistory(s.history);
+      renderReviews(s, $("#feed"), buildItem);
       if (!changed && !stick) S.newMessages += arrived;
       renderReveal();
     }
@@ -817,6 +821,46 @@
     }
     renderReadingTools();
   }
+
+  function renderNextRound(state) {
+    const available = !S.room?.practice && state.phase === "revealed";
+    const launch = $("#nextRoundOpen");
+    launch.hidden = !available;
+    launch.textContent = state.vote ? `再来一局（${state.vote.voted}/${state.vote.eligible}）` : "再来一局";
+    const dialog = $("#nextRoundDialog");
+    if (!available || !dialog.open) return;
+    const cards = state.next_cards || [];
+    const vote = state.vote;
+    $("#nextRoundStatus").textContent = state.notice || (vote
+      ? `${vote.voted} / ${vote.eligible} 人已投票。全员投票或 30 秒后开局。`
+      : cards.length ? "优先选还没看过汤底的题。" : "暂时没有可续的汤。");
+    const choices = $("#nextRoundChoices");
+    const selected = S.privateRound.voted_for;
+    const online = state.players.filter((player) => player.online).length;
+    const key = JSON.stringify([cards, vote?.counts, selected, online]);
+    if (choices.dataset.key === key) return;
+    choices.dataset.key = key;
+    choices.replaceChildren(...cards.map((card) => {
+      const button = el("button", "ghost next-round-card");
+      button.type = "button";
+      const own = selected === card.id;
+      button.setAttribute("aria-pressed", String(own));
+      button.disabled = (card.min_players || 0) > online;
+      button.append(el("strong", "", `《${card.title}》`), el("span", "", card.summary),
+        el("small", "", button.disabled ? `至少 ${card.min_players} 人` :
+          `${card.seen ? `${card.seen} 人已看过` : "全桌未看过"}${vote ? ` · ${vote.counts[card.id] || 0} 票` : ""}`));
+      button.onclick = () => send({type: "next_vote", round_id: state.round_id, puzzle_id: card.id});
+      return button;
+    }));
+  }
+
+  $("#nextRoundOpen").onclick = () => {
+    $("#nextRoundDialog").showModal();
+    $("#nextRoundChoices").replaceChildren();
+    $("#nextRoundChoices").dataset.key = "";
+    $("#nextRoundStatus").textContent = "正在选汤…";
+    send({type: "next_suggest", round_id: S.state.round_id});
+  };
 
   function mechanismAction(action, extra = {}) {
     return send({ type: `mechanism_${action}`, round_id: S.state.round_id, ...extra });
@@ -882,33 +926,10 @@
     let arrived = 0;
     for (const item of s.history) {
       if (item.seq <= last) continue;
-      const entry = item.kind === "system" ? el("div", "system") : messageCard(item, "mechanism-message");
-      entry.dataset.seq = item.seq;
-      if (item.name) {
-        const target = s.players.find((player) => player.id === item.to);
-        const heading = el("div", "top");
-        heading.append(el("b", "who", target ? `${item.name} → ${target.name}` : item.name));
-        if (item.activity) heading.append(el("span", "hint", item.activity));
-        entry.append(heading);
-      }
-      if (item.reply) entry.append(quotedClue(item.reply));
-      if (item.surface_quote) entry.append(quotedSurface(item.surface_quote));
-      entry.appendChild(el("p", "", item.text));
-      if (item.kind === "mechanism_line") {
-        arrived++;
-        const actions = el("div", "clue-actions");
-        const mark = el("button", "ghost scene-follow");
-        mark.type = "button";
-        mark.dataset.sceneFollow = item.seq;
-        mark.onclick = () => mechanismAction("follow", {seq: item.seq, follow: !(S.privateRound.followed_clues || []).includes(item.seq)});
-        const reply = el("button", "ghost answer-reply", "回复");
-        reply.type = "button";
-        reply.onclick = () => openStarter(item);
-        actions.append(mark, reply);
-        entry.append(actions);
-      }
-      feed.appendChild(entry);
+      if (item.kind === "mechanism_line") arrived++;
+      feed.appendChild(stampMessage(buildMechanismItem(item), item));
     }
+    renderReviews(s, feed, buildMechanismItem);
     const mineFollows = new Set(S.privateRound.followed_clues || []);
     for (const mark of feed.querySelectorAll("[data-scene-follow]")) {
       const seq = Number(mark.dataset.sceneFollow);
@@ -930,6 +951,33 @@
       button.disabled = waiting && button.value !== "talk";
     }
     renderMechanismDraft();
+  }
+
+  function buildMechanismItem(item) {
+    const entry = item.kind === "system" ? el("div", "system") : messageCard(item, "mechanism-message");
+    if (item.name) {
+      const target = S.state.players.find((player) => player.id === item.to);
+      const heading = el("div", "top");
+      heading.append(el("b", "who", target ? `${item.name} → ${target.name}` : item.name));
+      if (item.activity) heading.append(el("span", "hint", item.activity));
+      entry.append(heading);
+    }
+    if (item.reply) entry.append(quotedClue(item.reply));
+    if (item.surface_quote) entry.append(quotedSurface(item.surface_quote));
+    entry.appendChild(el("p", "", item.text));
+    if (item.kind !== "mechanism_line") return entry;
+    const actions = el("div", "clue-actions");
+    const mark = el("button", "ghost scene-follow");
+    mark.type = "button";
+    mark.dataset.sceneFollow = item.seq;
+    mark.onclick = () => mechanismAction("follow", {seq: item.seq, follow: !(S.privateRound.followed_clues || []).includes(item.seq)});
+    const reply = el("button", "ghost answer-reply", "回复");
+    reply.type = "button";
+    reply.onclick = () => openStarter(item);
+    actions.append(mark, reply);
+    if (item.reviewable) actions.append(reviewControl(item));
+    entry.append(actions);
+    return entry;
   }
 
   function renderMechanismDraft() {
@@ -1347,12 +1395,53 @@
       S.lastSeq = item.seq;
       const node = buildItem(item);
       if (node) {
-        node.dataset.seq = item.seq;
-        feed.appendChild(node);
+        feed.appendChild(stampMessage(node, item));
         if (item.kind === "answer" || item.kind === "talk") arrived++;
       }
     });
     return arrived;
+  }
+
+  function stampMessage(node, item) {
+    node.dataset.seq = item.seq;
+    node.dataset.messageRevision = messageRevision(item);
+    return node;
+  }
+
+  function messageRevision(item) {
+    return JSON.stringify([item.review, item.text, item.new_facts, item.reply]);
+  }
+
+  function renderReviews(state, feed, build) {
+    for (const item of state.reviews || []) {
+      const previous = feed.querySelector(`[data-seq="${item.seq}"]`);
+      if (!previous || previous.dataset.messageRevision === messageRevision(item)) continue;
+      const next = stampMessage(build(item), item);
+      const focused = previous.contains(document.activeElement);
+      previous.replaceWith(next);
+      if (focused) {
+        next.tabIndex = -1;
+        next.focus({preventScroll: true});
+      }
+    }
+  }
+
+  function reviewControl(item) {
+    const status = {
+      pending: "正在复核…", confirmed: "已复核", corrected: "已更正", closed: "本局已结束",
+    }[item.review];
+    if (status) {
+      const previous = item.kind === "answer" && item.original_answer ? ` · 原答「${item.original_answer}」` : "";
+      const tag = el("span", "review-status", item.review_note || status + previous);
+      if (item.original_answer) tag.title = `原答：${item.original_answer}`;
+      return tag;
+    }
+    const button = el("button", "ghost review-button", item.review === "failed" ? "重试复核" : "复核");
+    button.type = "button";
+    button.onclick = () => {
+      if (canJoinConversation()) send({type: "review_answer", round_id: S.state.round_id, seq: item.seq});
+    };
+    return button;
   }
 
   function badge(a) {
@@ -1380,6 +1469,7 @@
         row.appendChild(el("span", "dim small", `钉住 ${item.new_facts.length} 条`));
       }
       if (!S.room?.practice) {
+        row.append(reviewControl(item));
         const reply = el("button", "ghost answer-reply", "回复");
         reply.type = "button";
         reply.onclick = () => openStarter(item);
@@ -1569,7 +1659,7 @@
     const counts = S.state?.board?.clue_followers || {};
     const mine = new Set(S.privateRound.followed_clues || []);
     const blocked = inputIsBlocked();
-    const key = `${round}/${interactive}/${blocked}/${clues.map(({seq}) => `${seq}:${counts[seq] || 0}:${mine.has(seq)}`).join(",")}`;
+    const key = `${round}/${interactive}/${blocked}/${clues.map(({seq, a}) => `${seq}:${a}:${counts[seq] || 0}:${mine.has(seq)}`).join(",")}`;
     if (list.dataset.key === key) return;
     list.dataset.key = key;
     const focused = list.contains(document.activeElement) ? document.activeElement.dataset.clueFocus : "";
@@ -2047,6 +2137,7 @@
 
   const prankEffects = new Set();
   let coverTimer;
+  let unlockTimer;
   let prankFlightId = null;
   let attemptedFlight = null;
   let chargeStarted = null;
@@ -2054,6 +2145,7 @@
   let slapTimer;
 
   function clearPrankActions() {
+    clearTimeout(unlockTimer);
     prankEffects.forEach(clearTimeout);
     prankEffects.clear();
     clearTimeout(coverTimer);
@@ -2181,9 +2273,9 @@
     $("#prankCover").hidden = !dirty;
     if (dirty && $("#starterDialog").open) $("#starterDialog").close();
     $("#prankNotice").hidden = !dirty;
-    $("#prankStatus").textContent = dirty
-      ? `输入框被糊了 ${info.splats} 次。${available < info.wash_cost ? `清洗需 ${info.wash_cost} 问，目前剩 ${available} 问。` : "清洗后可发言。"}`
-      : "";
+    clearTimeout(unlockTimer);
+    if (dirty) showInputCountdown(performance.now() + info.unlock_ms);
+    else $("#prankStatus").textContent = "";
     $("#prankWash").hidden = !active;
     $("#prankWash").disabled = !active || available < info.wash_cost;
     if (!dialog.open) return;
@@ -2218,6 +2310,15 @@
     $("#prankCost").textContent = `本次消耗 ${info.throw_cost} 次个人问数，你还可用 ${available} 问。`;
     $("#prankThrow").disabled = !targets.length || available < info.throw_cost;
     if ($("#prankThrow").disabled) resetPrankCharge();
+  }
+
+  function showInputCountdown(deadline) {
+    const seconds = Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
+    const washes = S.privateRound.asks_available >= S.privateRound.pranks.wash_cost;
+    $("#prankStatus").textContent = seconds
+      ? `输入框被糊住 · ${seconds} 秒后自动恢复${washes ? "" : "，也可继续看聊天。"}`
+      : "输入即将恢复…";
+    if (seconds) unlockTimer = setTimeout(() => showInputCountdown(deadline), 1000);
   }
 
   function markPrankTarget() {

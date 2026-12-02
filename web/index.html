@@ -312,6 +312,7 @@
       <span id="llmTag" class="pill"></span>
       <span id="budgetTag" class="pill"></span>
       <button id="clueOpen" class="pill pillbtn" type="button" hidden>线索</button>
+      <button id="nextRoundOpen" class="pill pillbtn" type="button" hidden>再来一局</button>
       <button id="roundResultOpen" class="pill pillbtn" type="button" hidden>本局结算</button>
       <button id="roundAwardsOpen" class="pill pillbtn" type="button" hidden>揭晓奖项</button>
       <button id="recapOpen" class="pill pillbtn" hidden>复盘</button>
@@ -499,6 +500,13 @@
   <h3 id="clueDialogTitle">本局线索</h3>
   <div id="clueDialogList" class="clue-list"></div>
   <form method="dialog"><button class="ghost">返回问答</button></form>
+</dialog>
+
+<dialog id="nextRoundDialog" class="clue-dialog" aria-labelledby="nextRoundTitle">
+  <h3 id="nextRoundTitle">再来一局</h3>
+  <p id="nextRoundStatus" class="hint" role="status">正在选汤…</p>
+  <div id="nextRoundChoices" class="next-round-choices"></div>
+  <form method="dialog"><button class="ghost">回到结算</button></form>
 </dialog>
 
 <dialog id="starterDialog" class="clue-dialog" aria-labelledby="starterTitle">

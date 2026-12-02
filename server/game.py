@@ -30,6 +30,7 @@ MAX_PLAYERS = 10
 VOTE_SECONDS = 30
 MAX_PRANK_THROWS = 3
 PRANK_WASH_COST = 3
+PRANK_INPUT_LOCK = 30.0
 TABLE_SLAP_COOLDOWN = 8.0
 
 
@@ -68,6 +69,7 @@ class Player:
     prank_asks: int = 0
     prank_throws: int = 0
     prank_splats: int = 0
+    prank_unlock_at: float = 0.0
     shell_used: bool = False
     last_table_slap: float | None = None
     wasted: int = 0          # 没有钉住新事实、也没拿到问法分的提问次数
@@ -174,6 +176,9 @@ class Room:
         self.id = room_id
         self.practice = practice
         self.vote: SoupVote | None = None
+        self.next_cards: list[dict] = []
+        self.answer_evidence: dict[int, set[str]] = {}
+        self.updated_answers: set[int] = set()
         self.players: dict[str, Player] = {}
         self.order: list[str] = []
         self.host_id: str | None = None
@@ -323,10 +328,16 @@ class Room:
 
     # ---------- 开局 ----------
 
-    def cast_vote(self, pid: str, puzzle_id: str) -> tuple[SoupVote, bool]:
+    def cast_vote(self, pid: str, puzzle_id: str, *, next_round: bool = False) -> tuple[SoupVote, bool]:
         player = self.players.get(pid)
-        if self.practice or self.phase != "lobby" or player is None or not player.online:
-            raise ValueError("进房后才能在大厅投票")
+        if self.practice or self.phase != ("revealed" if next_round else "lobby") or player is None or not player.online:
+            raise ValueError("当前不能投票选汤")
+        if next_round:
+            candidate = next((card for card in self.next_cards if card["id"] == puzzle_id), None)
+            if candidate is None:
+                raise ValueError("请从本轮推荐里选一碗")
+            if candidate.get("min_players", 0) > sum(p.online for p in self.players.values()):
+                raise ValueError("在线人数不足，选一碗现在能开局的汤")
         created = self.vote is None
         if created:
             self.vote = SoupVote(
@@ -362,6 +373,9 @@ class Room:
         self.pending_questions.clear()
         self.confirmed.clear()
         self.history.clear()
+        self.next_cards.clear()
+        self.answer_evidence.clear()
+        self.updated_answers.clear()
         self.clue_followers.clear()
         self.seq = 0
         self.hint_used.clear()
@@ -394,6 +408,7 @@ class Room:
             p.ask_error = ""
             p.last_ask_at = p.last_guess_at = 0.0
             p.hint_asks = p.prank_asks = p.prank_throws = p.prank_splats = 0
+            p.prank_unlock_at = 0.0
             p.shell_used = False
             p.last_table_slap = None
             p.wasted = 0
@@ -446,6 +461,7 @@ class Room:
             self.prank_flights.clear()
             for player in (*self.players.values(), *self.departed.values()):
                 player.prank_splats = 0
+                player.prank_unlock_at = 0.0
 
     def _prank_player(self, pid: str) -> Player:
         player = self.active_player(pid)
@@ -454,8 +470,15 @@ class Room:
         return player
 
     def _require_clean_input(self, player: Player) -> None:
-        if self.phase == "playing" and self.pranks_enabled and player.prank_splats and not player.finished:
-            raise ValueError("输入框被糊住了，清洗后才能发言")
+        if self.phase == "playing" and self.pranks_enabled and player.prank_unlock_at > time.monotonic() and not player.finished:
+            raise ValueError("输入框被糊住了，等它自动恢复或立即清洗")
+
+    def expire_prank_input(self, player: Player, deadline: float) -> bool:
+        if player.prank_unlock_at != deadline or not deadline or time.monotonic() < deadline:
+            return False
+        player.prank_splats = 0
+        player.prank_unlock_at = 0.0
+        return True
 
     def _spend_prank_asks(self, player: Player, cost: int) -> None:
         player.prank_asks += cost
@@ -509,6 +532,9 @@ class Room:
             self._push("prank", "这次投掷落空了。")
             return None
         store.record_prank_hit(target.user_id)
+        self.expire_prank_input(target, target.prank_unlock_at)
+        if not target.prank_splats:
+            target.prank_unlock_at = time.monotonic() + PRANK_INPUT_LOCK
         target.prank_splats += 1
         if flight.reflected:
             text = f"{source.name} 缩壳反弹，命中了 {target.name}！"
@@ -530,12 +556,14 @@ class Room:
 
     def wash_prank(self, pid: str) -> dict:
         player = self._prank_player(pid)
+        self.expire_prank_input(player, player.prank_unlock_at)
         if not player.prank_splats:
             raise ValueError("聊天框现在是干净的")
         if self.asks_available_for(player) < PRANK_WASH_COST:
             raise ValueError(f"清水清洗需要 {PRANK_WASH_COST} 次个人问数")
         self._spend_prank_asks(player, PRANK_WASH_COST)
         player.prank_splats = 0
+        player.prank_unlock_at = 0.0
         return self._push("prank", f"{player.name} 冲干净了聊天框。", name=player.name, action="wash")
 
     def _cancel_questions(self, player: Player) -> None:
@@ -739,7 +767,7 @@ class Room:
             self._finish_players([player])
             return None
 
-        return self._push(
+        item = self._push(
             "answer",
             result["answer"],
             pid=player.id,
@@ -758,6 +786,90 @@ class Room:
             surface_quote=question.surface_quote,
             chat_color=player.chat_color,
         )
+        self.answer_evidence[item["seq"]] = matched
+        return item
+
+    def begin_review(self, pid: str, seq: int) -> dict:
+        self.active_player(pid)
+        item = next((item for item in self.history if item["seq"] == seq), None)
+        if self.practice or type(seq) is not int or not item or not (item["kind"] == "answer" or item.get("reviewable")):
+            raise ValueError("这条消息不能复核")
+        if item.get("review") not in (None, "failed"):
+            raise ValueError("这条消息已经提交过复核")
+        if any(other.get("review") == "pending" for other in self.history):
+            raise ValueError("主持人正在复核另一条消息")
+        item["review"] = "pending"
+        return item
+
+    async def _recheck(self, item: dict) -> dict:
+        prior = [h for h in self.history if h["kind"] == "answer" and h["seq"] < item["seq"]][-8:]
+        context = {"asker": item["name"], "recent": prior, "reply": item.get("reply"),
+                   "surface_quote": item.get("surface_quote"), "budget": self.budget}
+        return await host.judge_answer(self.puzzle, context, item["q"])
+
+    async def review_answer(self, item: dict, pid: str, round_id: str) -> None:
+        if self.round_id != round_id:
+            return
+        player = self.players.get(pid) or self.departed.get(pid)
+        try:
+            if self.phase != "playing":
+                return
+            result = await self._recheck(item)
+            if (usage := result.get("_usage")) and player:
+                store.log_usage(player.user_id, player.name, self.id, "review", "复核公开问答", "已复核", **usage)
+            if self.round_id == round_id and self.phase == "playing":
+                if self._apply_review(item, result):
+                    item["review"] = "corrected"
+                    reply = self._message_reference(item["seq"])
+                    for message in self.history:
+                        if (message.get("reply") or {}).get("seq") == item["seq"]:
+                            message["reply"] = reply
+                            self.updated_answers.add(message["seq"])
+                else:
+                    item["review"] = "confirmed"
+        except Exception:  # noqa: BLE001
+            log.warning("answer review failed (room=%s)", self.id)
+            if self.round_id == round_id:
+                item["review"] = "failed"
+        finally:
+            if self.round_id == round_id and item.get("review") == "pending":
+                item["review"] = "closed"
+
+    def _apply_review(self, item: dict, result: dict) -> bool:
+        matched = set(result["new_facts"]).intersection(f["id"] for f in self.puzzle["facts"])
+        old = (item["a"], item["split"], self.answer_evidence.get(item["seq"], set()))
+        if old == (result["answer"], result["split"], matched):
+            return False
+        item["original_answer"] = item["a"]
+        item.update(a=result["answer"], text=result["answer"], split=result["split"], score=result["score"],
+                    comment=result["comment"], coach=result["coach"], repeat=False)
+        self.answer_evidence[item["seq"]] = matched
+        self._refresh_public_facts()
+        return True
+
+    def _refresh_public_facts(self) -> None:
+        self.confirmed.clear()
+        for player in (*self.players.values(), *self.departed.values()):
+            if not player.finished:
+                player.personal_facts.clear()
+        for item in self.history:
+            if item["kind"] != "answer":
+                continue
+            facts = self.answer_evidence.get(item["seq"], set(item.get("new_facts", [])))
+            fresh = sorted(facts - self.confirmed)
+            if item.get("new_facts") != fresh:
+                item["new_facts"] = fresh
+                self.updated_answers.add(item["seq"])
+            self.confirmed.update(facts)
+            player = self.players.get(item["pid"]) or self.departed.get(item["pid"])
+            if player and not player.finished:
+                player.personal_facts.update(facts)
+        clues = {clue["seq"]: clue for clue in self._public_clues()}
+        for recap in self.recaps.values():
+            updated = [clues.get(clue["seq"], clue) for clue in recap.clues]
+            if updated != recap.clues:
+                recap.clues = updated
+                recap.revision += 1
 
     def _pending_group(self) -> GroupAnswer | None:
         proposal = self.group_answer
@@ -1157,6 +1269,10 @@ class Room:
             return self.snapshot()
         self._settle()
         self.phase = "lobby"
+        self.vote = None
+        self.next_cards.clear()
+        self.answer_evidence.clear()
+        self.updated_answers.clear()
         self.puzzle = None
         self.round_id = None
         self.group_answer = None
@@ -1231,7 +1347,8 @@ class Room:
                 "pending_asks": self._pending_for(player),
                 "asks_available": self.asks_available_for(player),
                 "pranks": {
-                    "splats": player.prank_splats,
+                    "splats": player.prank_splats if player.prank_unlock_at > time.monotonic() else 0,
+                    "unlock_ms": max(0, round((player.prank_unlock_at - time.monotonic()) * 1000)),
                     "throw_cost": player.prank_throws + 1 if player.prank_throws < MAX_PRANK_THROWS else None,
                     "wash_cost": PRANK_WASH_COST,
                     "shell_used": player.shell_used,
@@ -1275,6 +1392,8 @@ class Room:
             "history": self.history[-40:],
             "notice": self.notice,
             "vote": self.vote.public() if self.vote else None,
+            "next_cards": self.next_cards,
+            "reviews": [item for item in self.history if item.get("review") or item["seq"] in self.updated_answers],
         }
 
 

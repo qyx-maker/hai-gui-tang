@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import random
 import secrets
 import time
 from collections import defaultdict
@@ -25,7 +26,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from . import auth, config, host, puzzles, store
 from .awards import RoundAwards, validate_awards
-from .game import MAX_PLAYERS, PrankFlight, Question, Room, SoupVote, registry
+from .game import MAX_PLAYERS, Player, PrankFlight, Question, Room, SoupVote, registry
 from .library import HALL_PUZZLES
 from .mechanism import HostTurn, MechanismRoom
 from .mechanism_cases import BUILTIN_CASES, MechanismCase
@@ -105,7 +106,7 @@ async def lifespan(_: FastAPI):
     try:
         yield
     finally:
-        tasks = tuple(ASK_TASKS | PRANK_TASKS | AWARD_TASKS)
+        tasks = tuple(ASK_TASKS | PRANK_TASKS | AWARD_TASKS | VOTE_TASKS)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -1110,9 +1111,19 @@ def _votable(puzzle: dict | None, room_code: str) -> bool:
 
 
 def _finish_soup_vote(room: Room, vote: SoupVote) -> bool:
-    if room.vote is not vote or room.phase != "lobby":
+    if room.vote is not vote or room.phase not in ("lobby", "revealed"):
         return False
     room.vote = None
+    if isinstance(room, MechanismRoom):
+        for case_id in vote.winners():
+            if room.host_id:
+                try:
+                    room.begin_scene(room.host_id, case_id, next_round=True)
+                except ValueError:
+                    continue
+                return True
+        room.notice = "当前人手不足或场景已变更，可以重新投票。"
+        return True
     if room.host_id and any(p.online for p in room.players.values()):
         for pid in vote.winners():
             winner = store.get_puzzle(pid)
@@ -1122,6 +1133,42 @@ def _finish_soup_vote(room: Room, vote: SoupVote) -> bool:
                 return True
     room.notice = "本轮没有可开的汤，可以重新发起投票。"
     return True
+
+
+def _suggest_next(room: Room) -> None:
+    if room.next_cards:
+        return
+    if isinstance(room, MechanismRoom):
+        cards = [case for case in room.list_cases() if case["id"] != room.case.id]
+        keys = {card["id"]: room.case_history_key(card["id"]) for card in cards}
+    else:
+        cards = [{"id": p["id"], "title": p["title"], "summary": f"{p['difficulty']}汤 · {p['flavor']} · {p['type']}"}
+                 for p in store.list_puzzles() if _votable(p, room.id) and p["id"] != room.puzzle["id"]]
+        keys = {card["id"]: card["id"] for card in cards}
+    online = [p for p in room.players.values() if p.online]
+    seen = store.puzzle_seen_counts([p.user_id for p in online], list(keys.values()))
+    for card in cards:
+        card["seen"] = seen.get(keys[card["id"]], 0)
+    random.shuffle(cards)
+    cards.sort(key=lambda card: (card.get("min_players", 0) > len(online), card["seen"]))
+    room.next_cards = cards[:3]
+
+
+async def _cast_room_vote(room: Room, pid: str, puzzle_id: str, *, next_round: bool = False) -> None:
+    vote, created = room.cast_vote(pid, puzzle_id, next_round=next_round)
+    if len(vote.ballots) == len(vote.electorate):
+        _finish_soup_vote(room, vote)
+    elif created:
+        timer = asyncio.create_task(_await_soup_vote(room, vote))
+        VOTE_TASKS.add(timer)
+        timer.add_done_callback(VOTE_TASKS.discard)
+    await broadcast(room)
+
+
+async def _review_event(room: Room, item: dict, pid: str, round_id: str) -> None:
+    await room.review_answer(item, pid, round_id)
+    if registry.get(room.id) is room and room.round_id == round_id:
+        await broadcast(room)
 
 
 async def _await_soup_vote(room: Room, vote: SoupVote) -> None:
@@ -1143,10 +1190,22 @@ async def _await_prank(room: Room, flight: PrankFlight) -> None:
                 "type": "prank_action", "round_id": room.round_id, "action": hit["action"],
                 "thrower": hit["name"], "target": hit["target_name"], "target_id": hit["target_id"],
             }
+            target = flight.thrower if flight.reflected else flight.target
+            if target.prank_splats == 1:
+                timer = asyncio.create_task(_await_input_unlock(room, target, target.prank_unlock_at, room.round_id))
+                PRANK_TASKS.add(timer)
+                timer.add_done_callback(PRANK_TASKS.discard)
     except Exception:  # noqa: BLE001
         log.exception("prank landing failed room=%s", room.id)
         room._push("prank", "这次投掷没能结算。")
     await broadcast(room, prank_action=action)
+
+
+async def _await_input_unlock(room: Room, player: Player, deadline: float, round_id: str) -> None:
+    while (remaining := deadline - time.monotonic()) > 0:
+        await asyncio.sleep(remaining)
+    if registry.get(room.id) is room and room.round_id == round_id and room.expire_prank_input(player, deadline):
+        await broadcast(room)
 
 
 @app.websocket("/ws")
@@ -1244,7 +1303,24 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                 has_reference = kind in ("ask", "talk") and (msg.get("reply_to") is not None or msg.get("surface_quote") is not None)
                 if (kind == "clue_follow" or has_reference) and msg.get("round_id") != room.round_id:
                     raise ValueError("对局已切换，请重新选择线索")
-                if isinstance(room, MechanismRoom) and kind not in ("resync", "leave", "ping"):
+                if kind in ("review_answer", "next_suggest", "next_vote"):
+                    if msg.get("round_id") != room.round_id:
+                        raise ValueError("对局已更新，请重新选择")
+                    if kind == "review_answer":
+                        item = room.begin_review(pid, msg.get("seq"))
+                        task = asyncio.create_task(_review_event(room, item, pid, room.round_id))
+                        ASK_TASKS.add(task)
+                        task.add_done_callback(ASK_TASKS.discard)
+                        await broadcast(room)
+                    else:
+                        if room.practice or room.phase != "revealed":
+                            raise ValueError("全房揭底后可以续局")
+                        _suggest_next(room)
+                        if kind == "next_suggest":
+                            await broadcast(room)
+                        else:
+                            await _cast_room_vote(room, pid, str(msg.get("puzzle_id") or ""), next_round=True)
+                elif isinstance(room, MechanismRoom) and kind not in ("resync", "leave", "ping"):
                     await _mechanism_action(room, pid, kind, msg)
                 elif kind == "start":
                     pz = store.get_puzzle(str(msg.get("puzzle_id") or ""))
@@ -1257,14 +1333,7 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     pz = store.get_puzzle(str(msg.get("puzzle_id") or ""))
                     if not _votable(pz, room.id):
                         raise ValueError("这碗汤当前不能参加投票")
-                    vote, created = room.cast_vote(pid, pz["id"])
-                    if len(vote.ballots) == len(vote.electorate):
-                        _finish_soup_vote(room, vote)
-                    elif created:
-                        timer = asyncio.create_task(_await_soup_vote(room, vote))
-                        VOTE_TASKS.add(timer)
-                        timer.add_done_callback(VOTE_TASKS.discard)
-                    await broadcast(room)
+                    await _cast_room_vote(room, pid, pz["id"])
                 elif kind == "ask":
                     question = room.begin_question(pid, str(msg.get("text") or ""), msg.get("reply_to"), msg.get("surface_quote"))
                     task = asyncio.create_task(_answer_question(room, question, room.round_id, ws))

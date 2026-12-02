@@ -811,6 +811,14 @@ def first_puzzle_reveal(user_id: int, puzzle_id: str) -> str | None:
         return c.scalar(stmt)
 
 
+def puzzle_seen_counts(user_ids: list[int], puzzle_ids: list[str]) -> dict[str, int]:
+    with engine().connect() as conn:
+        rows = conn.execute(select(puzzle_reveals.c.puzzle_id, func.count()).where(
+            puzzle_reveals.c.user_id.in_(user_ids), puzzle_reveals.c.puzzle_id.in_(puzzle_ids),
+        ).group_by(puzzle_reveals.c.puzzle_id))
+        return dict(rows.tuples().all())
+
+
 def record_puzzle_reveals(puzzle_id: str, user_ids: list[int], round_id: str) -> None:
     with engine().begin() as c:
         for uid in sorted(set(user_ids)):

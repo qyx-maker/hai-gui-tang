@@ -417,6 +417,7 @@ async def check_pranks() -> None:
     room.start(a.id, "two_of_everything")
     assert not room.pranks_enabled and room.private_state(b.id)["pranks"] is None
     room.set_pranks_enabled(True)
+    unlock_at = 0.0
     for hits, spent in enumerate((1, 3, 6), 1):
         flight = room.throw_prank(a.id, b.id, power=100 if hits % 2 else 0)
         assert room.asks_used == spent and room.asks_available_for(a) == 8 - spent
@@ -430,11 +431,14 @@ async def check_pranks() -> None:
             assert room.land_prank(flight)["action"] == "hit"
             assert room.land_prank(flight) is None
         assert room.private_state(b.id)["pranks"]["splats"] == hits
+        if hits == 1:
+            unlock_at = b.prank_unlock_at
+        assert b.prank_unlock_at == unlock_at, "重复命中不能延长恢复时间"
         assert room.private_state(c.id)["pranks"]["splats"] == 0
     try:
         room.begin_question(b.id, "输入框被遮挡时的提问")
     except ValueError as exc:
-        assert "清洗后" in str(exc)
+        assert "清洗" in str(exc)
     else:
         raise AssertionError("被击中的玩家不能绕过界面发送文字")
     assert room.private_state(a.id)["pranks"]["throw_cost"] is None
@@ -503,6 +507,14 @@ async def check_pranks() -> None:
         raise AssertionError("同一玩家不应同时被多次瞄准")
     with patch("server.game.time.monotonic", return_value=second.closes_at):
         assert room.reflect_prank(a.id, second.id) == "late"
+    with patch("server.game.time.monotonic", return_value=first.deadline):
+        assert room.land_prank(first)
+    assert b.prank_unlock_at - first.deadline == 30.0
+    used = room.asks_used
+    with patch("server.game.time.monotonic", return_value=b.prank_unlock_at):
+        assert room.expire_prank_input(b, b.prank_unlock_at)
+        assert room.private_state(b.id)["pranks"]["splats"] == 0
+    assert room.asks_used == used
     print("✓ 蓄力飞行、缩壳判定、拍桌冷却、投掷和清洗费用、独立计分与累计次数")
 
 
@@ -739,6 +751,29 @@ async def check_mechanism_room() -> None:
     print("✓ 机制房可切换场景，持牌答复和无牌动作均能独立通关")
 
 
+async def check_answer_review() -> None:
+    room = Room("review-test")
+    a, b = (room.join(store.create_user(name, "test-pass-123", status="active"), name) for name in ("复核甲", "复核乙"))
+    room.start(a.id, "two_of_everything")
+    reply = {"answer": "是", "split": "", "new_facts": ["f1"], "score": 3, "repeat": False, "comment": "", "coach": ""}
+    with patch.object(host, "judge_answer", AsyncMock(return_value=reply)):
+        first = (await room.ask(a.id, "首先问的这条"))["item"]
+        second = (await room.ask(b.id, "另一条独立的问题"))["item"]
+    budget_and_scores = (room.asks_used, a.score, b.score)
+    room.begin_review(b.id, first["seq"])
+    amended = dict(reply, answer="否", new_facts=[])
+    with patch.object(host, "judge_answer", AsyncMock(return_value=amended)):
+        await room.review_answer(first, b.id, room.round_id)
+    assert first["a"] == "否" and first["review"] == "corrected"
+    assert room.confirmed == {"f1"} and second["new_facts"] == ["f1"]
+    assert not a.personal_facts and b.personal_facts == {"f1"}
+    assert (room.asks_used, a.score, b.score) == budget_and_scores
+    assert store.puzzle_seen_counts([a.user_id], [room.puzzle["id"]]) == {}
+    store.record_puzzle_reveals(room.puzzle["id"], [a.user_id], room.round_id)
+    assert store.puzzle_seen_counts([a.user_id, b.user_id], [room.puzzle["id"]]) == {room.puzzle["id"]: 1}
+    print("✓ 复核保留独立线索、已结算分数和问数，续局按已看人数统计")
+
+
 async def main() -> None:
     store.initialize()
     store.seed_puzzles(puzzles.PUZZLES)
@@ -756,6 +791,7 @@ async def main() -> None:
     check_rank_placement()
     check_awards()
     await check_mechanism_room()
+    await check_answer_review()
     if "--llm" in sys.argv:
         print("--- 真实调用主持人 ---")
         await check_llm()

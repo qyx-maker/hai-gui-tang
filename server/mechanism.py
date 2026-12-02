@@ -5,6 +5,7 @@ import logging
 import time
 import uuid
 from dataclasses import dataclass
+from hashlib import sha256
 
 from . import host, store
 from .game import Room
@@ -37,11 +38,15 @@ class MechanismRoom(Room):
         self.evidence: set[str] = set()
         self.turns: dict[str, HostTurn] = {}
         self.last_request: dict[str, float] = {}
+        self.review_turns: dict[int, HostTurn] = {}
+        self.reveal_viewers: set[int] = set()
         self.outcome = ""
 
     def join(self, user_id: int, username: str, as_host: bool = False):
         if f"u{user_id}" not in self.players and len(self.players) >= MAX_PLAYERS:
             raise ValueError("机制房最多 5 名玩家")
+        if self.phase == "revealed" and user_id not in self.reveal_viewers:
+            self._record_reveal([user_id])
         return super().join(user_id, username, as_host)
 
     def leave(self, pid: str, hard: bool = False) -> None:
@@ -62,9 +67,13 @@ class MechanismRoom(Room):
     def list_cases(self) -> list[dict]:
         return [case.card() for case in BUILTIN_CASES.values()] + store.mechanism_case_cards(self.id)
 
-    def begin_scene(self, pid: str, case_id: str = THIRD_WINDOW.id) -> None:
+    def case_history_key(self, case_id: str) -> str:
+        scope = "builtin" if case_id in BUILTIN_CASES else self.id
+        return "m:" + sha256(f"{scope}:{case_id}".encode()).hexdigest()[:38]
+
+    def begin_scene(self, pid: str, case_id: str = THIRD_WINDOW.id, *, next_round: bool = False) -> None:
         self._require_host(pid)
-        if self.phase != "lobby":
+        if self.phase != ("revealed" if next_round else "lobby"):
             raise ValueError("本局已经开始")
         case = BUILTIN_CASES.get(case_id)
         if case is None:
@@ -74,6 +83,8 @@ class MechanismRoom(Room):
             case = MechanismCase.model_validate(draft)
         if sum(player.online for player in self.players.values()) < case.min_players:
             raise ValueError(f"至少 {case.min_players} 名玩家在线才可开局")
+        if next_round:
+            self.reset_scene(pid)
         self.case = case
         self.phase = "playing"
         self.round_id = uuid.uuid4().hex
@@ -86,6 +97,10 @@ class MechanismRoom(Room):
         self.phase = "lobby"
         self.round_id = None
         self.history.clear()
+        self.vote = None
+        self.next_cards.clear()
+        self.review_turns.clear()
+        self.reveal_viewers.clear()
         self.clue_followers.clear()
         self.departed.clear()
         self.seq = 0
@@ -175,17 +190,7 @@ class MechanismRoom(Room):
             if turn.submit:
                 reply = await host.mechanism_solution(turn.text, {key: item.check for key, item in case.ending.criteria.items()})
             else:
-                options = {
-                    "claim": {key: claim.statement for key, claim in case.claims.items()},
-                    "inspect": {key: action.intent or action.label for key, action in case.actions.items()},
-                    "dialogue": {key: dialogue.intent for key, dialogue in case.dialogue.items()},
-                }
-                references = {}
-                if turn.reply:
-                    references["message"] = {key: turn.reply[key] for key in ("name", "text")}
-                if turn.surface_quote:
-                    references["surface"] = turn.surface_quote["text"]
-                reply = await host.mechanism_intent(turn.text, options, list(turn.recent), case.host_brief, **references)
+                reply = await self._interpret_turn(turn)
             usage = reply.pop("_usage", None)
             if usage and player:
                 try:
@@ -212,12 +217,48 @@ class MechanismRoom(Room):
     def _current_turn(self, turn: HostTurn) -> bool:
         return self.phase == "playing" and self.round_id == turn.round_id and self.turns.get(turn.pid) is turn
 
+    async def _interpret_turn(self, turn: HostTurn) -> dict:
+        case = self.case
+        options = {
+            "claim": {key: claim.statement for key, claim in case.claims.items()},
+            "inspect": {key: action.intent or action.label for key, action in case.actions.items()},
+            "dialogue": {key: dialogue.intent for key, dialogue in case.dialogue.items()},
+        }
+        references = {}
+        if turn.reply:
+            references["message"] = {key: turn.reply[key] for key in ("name", "text")}
+        if turn.surface_quote:
+            references["surface"] = turn.surface_quote["text"]
+        return await host.mechanism_intent(turn.text, options, list(turn.recent), case.host_brief, **references)
+
+    async def _recheck(self, item: dict) -> dict:
+        turn = self.review_turns[item["seq"]]
+        return await self._interpret_turn(turn)
+
+    def _apply_review(self, item: dict, result: dict) -> bool:
+        # 复核只校正台词。即使模型改判为场景操作，也不会补执行或公布新物证。
+        if result["kind"] == "inspect":
+            item["review_note"] = "请在场景中主动执行操作，再核对角色反应。"
+            return False
+        line = self._reply_line(self.review_turns[item["seq"]], result)
+        if line == item["text"]:
+            return False
+        item["original_answer"] = item["text"]
+        item["text"] = line
+        return True
+
     def _apply_reply(self, turn: HostTurn, reply: dict) -> None:
         kind, key = reply["kind"], reply.get("key")
         original = self._message_reference(turn.message_seq)
         if kind == "inspect":
             self.inspect(turn.pid, key, reply=original)
             return
+        item = self._push("mechanism_line", self._reply_line(turn, reply), name=self.case.host_name, to=turn.pid,
+                          reply=original, reviewable=True)
+        self.review_turns[item["seq"]] = turn
+
+    def _reply_line(self, turn: HostTurn, reply: dict) -> str:
+        kind, key = reply["kind"], reply.get("key")
         case = self.case
         line = "角色暂时没有可以确认的信息。"
         if kind == "dialogue":
@@ -241,7 +282,7 @@ class MechanismRoom(Room):
                     line = f"{case.host_name}停了一下。{line}"
         elif kind == "clarify":
             line = "「你说了几件事。挑一件问，或者说说你要做什么。」"
-        self._push("mechanism_line", line, name=case.host_name, to=turn.pid, reply=original)
+        return line
 
     def _apply_submission(self, turn: HostTurn, reply: dict) -> None:
         ending = self.case.ending
@@ -260,11 +301,16 @@ class MechanismRoom(Room):
         self._finish("given_up")
 
     def _finish(self, outcome: str) -> None:
+        self._record_reveal([player.user_id for player in self.players.values() if player.online])
         self.phase = "revealed"
         self.outcome = outcome
         self.turns.clear()
         if outcome == "solved":
             self._push("mechanism_line", self.case.ending.solved, name="场记")
+
+    def _record_reveal(self, viewers: list[int]) -> None:
+        store.record_puzzle_reveals(self.case_history_key(self.case.id), viewers, self.round_id)
+        self.reveal_viewers.update(viewers)
 
     def snapshot(self) -> dict:
         state = super().snapshot()
