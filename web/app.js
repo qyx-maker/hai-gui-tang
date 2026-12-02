@@ -23,6 +23,11 @@
     lastKey: "",
     lastSeq: 0,
     composeMode: "ask",
+    replyClue: null,
+    surfaceQuote: null,
+    mechanismMode: "ask",
+    readingReturn: null,
+    newMessages: 0,
     privateRound: {},
     groupMode: false,
     teammates: new Set(),
@@ -77,6 +82,8 @@
       renderRoundResult();
     }
     if (view !== "game") {
+      $("#clueDialog").close();
+      $("#starterDialog").close();
       $("#prankDialog").close();
       $("#recapDialog").close();
       $("#roomInviteDialog").close();
@@ -681,15 +688,66 @@
     return node.scrollHeight - node.scrollTop - node.clientHeight < threshold;
   }
 
+  function roomScroller() {
+    return $(window.matchMedia("(max-width: 860px)").matches ? "#app main" : "#center");
+  }
+
+  function chatScroller() {
+    return S.state?.mechanism ? $("#mechanismFeed") : roomScroller();
+  }
+
+  function renderReadingTools() {
+    const back = $("#readingBack");
+    const latest = $("#readingLatest");
+    back.hidden = !S.readingReturn;
+    latest.hidden = !S.newMessages;
+    latest.textContent = `${S.newMessages} 条新消息 ↓`;
+    $("#readingTools").hidden = back.hidden && latest.hidden;
+  }
+
+  function rememberReadingPlace() {
+    const scroller = chatScroller();
+    if (!S.readingReturn) {
+      S.readingReturn = new Map([[roomScroller(), roomScroller().scrollTop], [scroller, scroller.scrollTop]]);
+    }
+    renderReadingTools();
+  }
+
+  function clearUnreadAtBottom() {
+    if (!S.readingReturn && S.newMessages && nearBottom(chatScroller(), 48)) {
+      S.newMessages = 0;
+      renderReadingTools();
+    }
+  }
+
+  $("#center").addEventListener("scroll", clearUnreadAtBottom, {passive: true});
+  $("#app main").addEventListener("scroll", clearUnreadAtBottom, {passive: true});
+  $("#mechanismFeed").addEventListener("scroll", clearUnreadAtBottom, {passive: true});
+  $("#readingBack").onclick = () => {
+    const previous = S.readingReturn;
+    S.readingReturn = null;
+    if (previous) for (const [scroller, top] of previous) scroller.scrollTop = top;
+    renderReadingTools();
+  };
+  $("#readingLatest").onclick = () => {
+    S.readingReturn = null;
+    S.newMessages = 0;
+    const scroller = chatScroller();
+    if (S.state?.mechanism) scroller.scrollIntoView({block: "nearest"});
+    scroller.scrollTop = scroller.scrollHeight;
+    renderReadingTools();
+  };
+
   function render(s) {
     S.state = s;
     const mobile = window.matchMedia("(max-width: 860px)").matches;
-    const scroller = $(mobile ? "#app main" : "#center");
-    const stick = nearBottom(scroller);
+    const scroller = chatScroller();
+    const stick = !S.readingReturn && nearBottom(scroller, 48);
     const key = `${s.room}|${s.phase}|${s.round_id || ""}`;
     const changed = key !== S.lastKey;
     if (changed) {
       if ($("#clueDialog").open) $("#clueDialog").close();
+      if ($("#starterDialog").open) $("#starterDialog").close();
       hidePuzzleTip();
       clearPrankActions();
       $("#roomRoster").open = s.phase === "lobby";
@@ -700,6 +758,12 @@
       $("#feed").innerHTML = "";
       $("#revealBox").hidden = true;
       S.composeMode = "ask";
+      S.replyClue = null;
+      S.surfaceQuote = null;
+      S.mechanismMode = "ask";
+      S.readingReturn = null;
+      S.newMessages = 0;
+      renderReadingTools();
       S.groupMode = false;
       S.teammates.clear();
     }
@@ -723,7 +787,7 @@
       $("#budgetTag").textContent = "不限问数";
       for (const id of ["lobby", "play", "composer", "recapOpen", "roundAwardsOpen", "roundResultOpen", "clueOpen"]) $("#" + id).hidden = true;
       renderMechanism(s);
-      if (mobile && changed) scroller.scrollTop = 0;
+      if (mobile && changed && s.phase !== "revealed") roomScroller().scrollTop = 0;
       return;
     }
     if (!isLobby) clearInterval(voteClock);
@@ -735,7 +799,8 @@
       renderLobby(s);
     } else {
       renderSurface(s);
-      appendHistory(s.history);
+      const arrived = appendHistory(s.history);
+      if (!changed && !stick) S.newMessages += arrived;
       renderReveal();
     }
 
@@ -746,7 +811,11 @@
     renderPranks(s);
     renderRecap(s);
     if (mobile && changed && s.phase === "playing") scroller.scrollTop = 0;
-    else if (stick && !isLobby) scroller.scrollTop = scroller.scrollHeight;
+    else if (stick && !isLobby) {
+      scroller.scrollTop = scroller.scrollHeight;
+      S.newMessages = 0;
+    }
+    renderReadingTools();
   }
 
   function mechanismAction(action, extra = {}) {
@@ -763,10 +832,11 @@
     const experimentKey = `${s.room}/${s.round_id || "lobby"}`;
     const room = $("#mechanismRoom");
     const feed = $("#mechanismFeed");
-    if (room.dataset.scene !== experimentKey) {
+    const changed = room.dataset.scene !== experimentKey;
+    if (changed) {
       room.dataset.scene = experimentKey;
       $("#mechanismTitle").textContent = lobby ? "机制汤房" : `《${title}》`;
-      $("#mechanismSurface").replaceChildren(...(lobby ? [] : surface).map((line) => el("p", "", line)));
+      $("#mechanismSurface").replaceChildren(...(lobby ? [] : surface.map(surfaceFragment)));
       $("#mechanismInput").value = "";
       feed.replaceChildren();
       $("#mechanismPlates").replaceChildren(...roles.map(({id}) => {
@@ -782,6 +852,7 @@
         return button;
       }));
     }
+    room.dataset.canCite = String(canJoinConversation());
     $("#mechanismLobby").hidden = !lobby;
     if (lobby) renderMechanismLobby(s.mechanism.cases, isHost, online);
     $("#mechanismScene").hidden = lobby;
@@ -806,28 +877,69 @@
     $("#mechanismEvidence").replaceChildren(...objects.filter(({text}) => text).flatMap(({label, text}) => [
       el("dt", "", label), el("dd", "", text),
     ]));
-    const follow = nearBottom(feed);
+    const follow = !S.readingReturn && nearBottom(feed, 48);
     const last = Number(feed.lastElementChild?.dataset.seq || 0);
+    let arrived = 0;
     for (const item of s.history) {
       if (item.seq <= last) continue;
-      const entry = el("div", item.kind === "system" ? "system" : "item mechanism-message");
+      const entry = item.kind === "system" ? el("div", "system") : messageCard(item, "mechanism-message");
       entry.dataset.seq = item.seq;
       if (item.name) {
         const target = s.players.find((player) => player.id === item.to);
-        entry.appendChild(el("b", "", target ? `${item.name} → ${target.name}` : item.name));
+        const heading = el("div", "top");
+        heading.append(el("b", "who", target ? `${item.name} → ${target.name}` : item.name));
+        if (item.activity) heading.append(el("span", "hint", item.activity));
+        entry.append(heading);
       }
+      if (item.reply) entry.append(quotedClue(item.reply));
+      if (item.surface_quote) entry.append(quotedSurface(item.surface_quote));
       entry.appendChild(el("p", "", item.text));
+      if (item.kind === "mechanism_line") {
+        arrived++;
+        const actions = el("div", "clue-actions");
+        const mark = el("button", "ghost scene-follow");
+        mark.type = "button";
+        mark.dataset.sceneFollow = item.seq;
+        mark.onclick = () => mechanismAction("follow", {seq: item.seq, follow: !(S.privateRound.followed_clues || []).includes(item.seq)});
+        const reply = el("button", "ghost answer-reply", "回复");
+        reply.type = "button";
+        reply.onclick = () => openStarter(item);
+        actions.append(mark, reply);
+        entry.append(actions);
+      }
       feed.appendChild(entry);
     }
-    while (feed.children.length > 40) feed.firstElementChild.remove();
-    if (follow) feed.scrollTop = feed.scrollHeight;
+    const mineFollows = new Set(S.privateRound.followed_clues || []);
+    for (const mark of feed.querySelectorAll("[data-scene-follow]")) {
+      const seq = Number(mark.dataset.sceneFollow);
+      const count = s.mechanism.clue_followers[seq] || 0;
+      mark.textContent = `${mineFollows.has(seq) ? "已关注" : "关注"}${count ? ` ${count}` : ""}`;
+      mark.setAttribute("aria-pressed", String(mineFollows.has(seq)));
+    }
+    if (follow) {
+      feed.scrollTop = feed.scrollHeight;
+      S.newMessages = 0;
+    } else if (!changed) S.newMessages += arrived;
+    renderReadingTools();
     const waiting = pending.includes(mine);
     $("#mechanismPending").textContent = waiting ? `${hostName}正在回应你。你仍可操作场景或讨论。`
       : s.mechanism.explain_ending ? "提交结论时，写下你们的推理和依据。" : "";
     $("#mechanismForm button[value='ask']").textContent = `对${hostName}说`;
     $("#mechanismForm button[value='submit']").textContent = s.mechanism.ending_button;
-    for (const button of $("#mechanismForm").querySelectorAll("button")) {
+    for (const button of $("#mechanismForm").querySelectorAll('button[type="submit"]')) {
       button.disabled = waiting && button.value !== "talk";
+    }
+    renderMechanismDraft();
+  }
+
+  function renderMechanismDraft() {
+    $("#mechanismReplyDraft").hidden = !S.replyClue;
+    $("#mechanismReplyLabel").textContent = S.replyClue ? referenceLabel(S.replyClue) : "";
+    $("#mechanismSurfaceDraft").hidden = !S.surfaceQuote;
+    $("#mechanismSurfaceLabel").textContent = S.surfaceQuote ? `汤面 · ${S.surfaceQuote.text}` : "";
+    for (const button of $("#mechanismForm").querySelectorAll('button[value="ask"], button[value="talk"]')) {
+      button.classList.toggle("primary", S.mechanismMode === button.value);
+      button.classList.toggle("ghost", S.mechanismMode !== button.value);
     }
   }
 
@@ -863,10 +975,27 @@
     event.preventDefault();
     const input = $("#mechanismInput");
     const text = input.value.trim();
-    const action = event.submitter?.value || "ask";
+    const action = event.submitter?.value || S.mechanismMode;
     if (!text && (action !== "submit" || S.state.mechanism.explain_ending)) return toast("请填写你要说的话");
     if (text.length > (action === "submit" ? 650 : 400)) return toast("对话和讨论最多 400 字");
-    if (mechanismAction(action, {text})) input.value = "";
+    if (mechanismAction(action, {text, reply_to: S.replyClue?.seq, surface_quote: S.surfaceQuote || undefined})) {
+      input.value = "";
+      S.replyClue = null;
+      S.surfaceQuote = null;
+      if (action !== "submit") S.mechanismMode = action;
+      renderMechanismDraft();
+    }
+  };
+  $("#mechanismStarter").onclick = () => openStarter();
+  $("#mechanismReplyClear").onclick = () => {
+    S.replyClue = null;
+    renderMechanismDraft();
+    $("#mechanismInput").focus();
+  };
+  $("#mechanismSurfaceClear").onclick = () => {
+    S.surfaceQuote = null;
+    renderMechanismDraft();
+    $("#mechanismInput").focus();
   };
 
   const mechanismExample = {
@@ -1173,12 +1302,46 @@
       surf.dataset.id = s.card.id;
       surf.appendChild(el("div", "stitle", "《" + s.card.title + "》"));
       const lines = Array.isArray(s.card.surface) ? s.card.surface : s.card.surface.split("\n");
-      lines.forEach((line) => surf.appendChild(el("p", "", line)));
+      surf.append(...lines.map(surfaceFragment));
     }
+  }
+
+  function surfaceFragment(text, line) {
+    const paragraph = el("p", "surface-fragment");
+    paragraph.dataset.surfaceLine = line;
+    const body = el("span", "surface-text", text);
+    const cite = el("button", "surface-cite", "引用");
+    cite.type = "button";
+    cite.setAttribute("aria-label", `引用汤面第 ${line + 1} 段`);
+    cite.onpointerdown = () => { cite.selectedText = selectedSurfaceText(body); };
+    cite.onpointercancel = () => { cite.selectedText = ""; };
+    cite.onclick = () => {
+      if (!canJoinConversation()) return;
+      S.surfaceQuote = {line, text: selectedSurfaceText(body) || cite.selectedText || text};
+      cite.selectedText = "";
+      if (S.state.mechanism) {
+        renderMechanismDraft();
+        $("#mechanismInput").focus();
+      } else {
+        setMode(S.composeMode === "talk" || !S.privateRound.asks_available ? "talk" : "ask");
+      }
+      window.getSelection()?.removeAllRanges();
+    };
+    paragraph.append(body, cite);
+    return paragraph;
+  }
+
+  function selectedSurfaceText(body) {
+    const selection = window.getSelection();
+    if (!selection?.rangeCount || selection.isCollapsed) return "";
+    const range = selection.getRangeAt(0);
+    if (!body.contains(range.startContainer) || !body.contains(range.endContainer)) return "";
+    return selection.toString().trim();
   }
 
   function appendHistory(history) {
     const feed = $("#feed");
+    let arrived = 0;
     history.forEach((item) => {
       if (item.seq <= S.lastSeq) return;
       S.lastSeq = item.seq;
@@ -1186,8 +1349,10 @@
       if (node) {
         node.dataset.seq = item.seq;
         feed.appendChild(node);
+        if (item.kind === "answer" || item.kind === "talk") arrived++;
       }
     });
+    return arrived;
   }
 
   function badge(a) {
@@ -1197,19 +1362,28 @@
 
   function buildItem(item) {
     if (item.kind === "answer") {
-      const box = el("div", "item");
+      const box = messageCard(item);
       const top = el("div", "top");
       top.appendChild(el("span", "who", item.name));
       top.appendChild(el("span", "", "第 " + (item.n || item.seq) + " 问"));
       if (item.repeat) top.appendChild(el("span", "dim small", "· 这条问过了"));
       box.appendChild(top);
+      if (item.reply) box.appendChild(quotedClue(item.reply));
+      if (item.surface_quote) box.appendChild(quotedSurface(item.surface_quote));
       box.appendChild(el("div", "q", item.q));
 
       const row = el("div", "ansrow");
+      row.appendChild(el("span", "host-reply-label", "AI 主持"));
       row.appendChild(badge(item.a));
       row.appendChild(el("span", "delta" + (item.delta ? "" : " zero"), item.delta ? `+${item.delta}` : "0"));
       if (item.new_facts && item.new_facts.length) {
         row.appendChild(el("span", "dim small", `钉住 ${item.new_facts.length} 条`));
+      }
+      if (!S.room?.practice) {
+        const reply = el("button", "ghost answer-reply", "回复");
+        reply.type = "button";
+        reply.onclick = () => openStarter(item);
+        row.appendChild(reply);
       }
       box.appendChild(row);
 
@@ -1230,7 +1404,7 @@
     }
 
     if (item.kind === "talk") {
-      const box = el("div", "item talk");
+      const box = messageCard(item, "talk");
       const top = el("div", "top");
       top.appendChild(el("span", "who", item.name));
       top.appendChild(el("span", "dim small", "讨论"));
@@ -1239,7 +1413,15 @@
         b.onclick = () => send({ type: "judge_talk", text: item.text });
         top.appendChild(b);
       }
+      if (!S.room?.practice) {
+        const reply = el("button", "ghost answer-reply", "回复");
+        reply.type = "button";
+        reply.onclick = () => openStarter(item);
+        top.appendChild(reply);
+      }
       box.appendChild(top);
+      if (item.reply) box.appendChild(quotedClue(item.reply));
+      if (item.surface_quote) box.appendChild(quotedSurface(item.surface_quote));
       box.appendChild(el("div", "q", item.text));
       return box;
     }
@@ -1261,6 +1443,18 @@
       return el("div", "system", item.text);
     }
     return null;
+  }
+
+  const chatHues = [209, 151, 40, 277, 345, 184, 20, 238, 102, 304];
+
+  function messageCard(item, extra = "") {
+    const box = el("div", `item ${extra}`.trim());
+    if (!S.room?.practice && Number.isInteger(item.chat_color)) {
+      const hue = chatHues[item.chat_color] ?? Math.round((item.chat_color * 137.5) % 360);
+      box.classList.add("player-message");
+      box.style.setProperty("--speaker-hue", hue);
+    }
+    return box;
   }
 
   function renderReveal() {
@@ -1371,9 +1565,13 @@
   }
 
   function renderClues(list, round, clues) {
-    const key = `${round}/${clues.map((clue) => clue.seq).join(",")}`;
+    const interactive = canJoinConversation();
+    const counts = S.state?.board?.clue_followers || {};
+    const mine = new Set(S.privateRound.followed_clues || []);
+    const key = `${round}/${interactive}/${clues.map(({seq}) => `${seq}:${counts[seq] || 0}:${mine.has(seq)}`).join(",")}`;
     if (list.dataset.key === key) return;
     list.dataset.key = key;
+    const focused = list.contains(document.activeElement) ? document.activeElement.dataset.clueFocus : "";
     const groups = [["已确认", clues.filter((clue) => clue.a !== "否")], ["已排除", clues.filter((clue) => clue.a === "否")]];
     list.replaceChildren();
     if (!clues.length) list.append(el("p", "hint", "高价值的问答会自动留在这里。"));
@@ -1381,22 +1579,131 @@
       if (!entries.length) continue;
       list.append(el("h4", "", `${label} ${entries.length}`));
       for (const clue of entries) {
-      const row = el("button", "clue-link");
+        const entry = el("div", "clue-entry");
+        const row = el("button", "clue-link");
         row.type = "button";
+        row.dataset.clueFocus = `jump-${clue.seq}`;
         row.append(badge(clue.a), el("span", "", clue.q), el("small", "", clue.name));
         row.onclick = () => jumpToClue(clue);
-        list.append(row);
+        entry.append(row);
+        const count = counts[clue.seq] || 0;
+        if (interactive || count) {
+          const actions = el("div", "clue-actions");
+          if (interactive) {
+            const follow = el("button", "ghost", `${mine.has(clue.seq) ? "已关注" : "关注"}${count ? ` ${count}` : ""}`);
+            follow.type = "button";
+            follow.dataset.clueFocus = `follow-${clue.seq}`;
+            follow.setAttribute("aria-pressed", String(mine.has(clue.seq)));
+            follow.onclick = () => send({type: "clue_follow", round_id: round, seq: clue.seq, follow: !mine.has(clue.seq)});
+            const reply = el("button", "ghost", "接话");
+            reply.type = "button";
+            reply.dataset.clueFocus = `reply-${clue.seq}`;
+            reply.onclick = () => openStarter(clue);
+            actions.append(follow, reply);
+          } else {
+            actions.append(el("span", "hint", `${count} 人关注`));
+          }
+          entry.append(actions);
+        }
+        list.append(entry);
       }
     }
+    if (focused) [...list.querySelectorAll("[data-clue-focus]")].find((node) => node.dataset.clueFocus === focused)?.focus({preventScroll: true});
   }
+
+  function canJoinConversation() {
+    const seat = ownSeat();
+    return !S.room?.practice && S.state?.phase === "playing" && seat?.online && !seat.watching && !seat.solved && !seat.gave_up;
+  }
+
+  function quotedClue(clue) {
+    const button = el("button", "quoted-clue", referenceLabel(clue));
+    button.type = "button";
+    button.onclick = () => jumpToClue(clue);
+    return button;
+  }
+
+  function referenceLabel(message) {
+    return message.q ? `${message.name} · ${message.a} · ${message.q}` : `${message.name} · ${message.text}`;
+  }
+
+  function quotedSurface(quote) {
+    const button = el("button", "quoted-clue", `汤面 · ${quote.text}`);
+    button.type = "button";
+    button.onclick = () => {
+      const surface = $(S.state?.mechanism ? "#mechanismSurface" : "#surface");
+      const paragraph = surface.querySelector(`[data-surface-line="${quote.line}"]`);
+      if (!paragraph) return;
+      rememberReadingPlace();
+      paragraph.tabIndex = -1;
+      paragraph.focus({preventScroll: true});
+      paragraph.scrollIntoView({block: "center"});
+    };
+    return button;
+  }
+
+  function openStarter(clue = null) {
+    if (!canJoinConversation()) return;
+    $("#clueDialog").close();
+    $("#starterTitle").textContent = clue ? "回复这条消息" : "怎么开口？";
+    const reference = $("#starterReference");
+    reference.textContent = clue ? referenceLabel(clue) : "";
+    reference.hidden = !clue;
+    const mechanism = S.state.mechanism;
+    const choices = clue ? [
+      [mechanism ? `追问${mechanism.host_name}` : "追问主持人", "ask", ""], ["和队友聊这条", "talk", ""],
+    ] : mechanism ? [
+      ["问眼前的角色是谁", "ask", "你是谁？"],
+      ["问问在场能做什么", "ask", "我们可以先查看哪件东西？"],
+      ["先跟队友聊想法", "talk", "我注意到"],
+    ] : [
+      ["问发生的时间", "ask", "汤面里这些事发生的先后顺序重要吗？"],
+      ["问人物的关系", "ask", "汤面中人物原本的关系重要吗？"],
+      ["先跟队友聊想法", "talk", "我注意到"],
+    ];
+    $("#starterChoices").replaceChildren(...choices.map(([label, mode, sample]) => {
+      const button = el("button", "ghost", label);
+      button.type = "button";
+      const waiting = mechanism?.pending.includes(S.me.id);
+      button.disabled = mode === "ask" && (mechanism ? waiting : !S.privateRound.asks_available);
+      button.onclick = () => {
+        $("#starterDialog").close();
+        S.replyClue = clue;
+        const input = $(mechanism ? "#mechanismInput" : "#askInput");
+        if (!input.value) input.value = sample;
+        if (mechanism) {
+          S.mechanismMode = mode;
+          renderMechanismDraft();
+          input.focus();
+        } else setMode(mode);
+        input.setSelectionRange(input.value.length, input.value.length);
+      };
+      return button;
+    }));
+    $("#starterDialog").showModal();
+  }
+
+  $("#starterOpen").onclick = () => openStarter();
+  $("#replyClear").onclick = () => {
+    S.replyClue = null;
+    renderComposer(S.state);
+    $("#askInput").focus();
+  };
+  $("#surfaceClear").onclick = () => {
+    S.surfaceQuote = null;
+    renderComposer(S.state);
+    $("#askInput").focus();
+  };
 
   function jumpToClue(clue) {
     if ($("#clueDialog").open) $("#clueDialog").close();
-    const feed = $("#feed");
+    rememberReadingPlace();
+    const feed = $(S.state?.mechanism ? "#mechanismFeed" : "#feed");
     let target = feed.querySelector(`[data-seq="${clue.seq}"]`);
     if (!target) {
-      target = el("div", "item");
-      target.append(el("div", "who", clue.name), el("div", "q", clue.q), badge(clue.a));
+      target = messageCard(clue, clue.q ? "" : "talk");
+      target.append(el("div", "who", clue.name), el("div", "q", clue.q || clue.text));
+      if (clue.a) target.append(badge(clue.a));
       if (clue.split) target.append(el("div", "split", clue.split));
       target.dataset.seq = clue.seq;
       const next = [...feed.children].find((node) => Number(node.dataset.seq) > clue.seq);
@@ -1482,6 +1789,7 @@
     const seat = ownSeat();
     const canPlay = playing && seat && !seat.watching && !seat.solved && !seat.gave_up;
     $("#app").dataset.canPlay = !!canPlay;
+    $("#app").dataset.canCite = !!canJoinConversation();
     renderGroupAnswer(canPlay ? S.privateRound.group_answer : null);
     const feedback = $("#guessFeedback");
     feedback.textContent = canPlay ? [S.privateRound.guess_feedback, S.privateRound.replay && "已知汤底，本局只计局内积分。"].filter(Boolean).join(" ") : "";
@@ -1495,6 +1803,11 @@
     askStatus.hidden = !askStatus.textContent;
     $("#composeInput").hidden = !canPlay;
     $("#composeActions").hidden = !canPlay;
+    $("#starterOpen").hidden = !canJoinConversation();
+    $("#replyDraft").hidden = !canPlay || !S.replyClue || S.composeMode === "guess";
+    $("#replyDraftLabel").textContent = S.replyClue ? referenceLabel(S.replyClue) : "";
+    $("#surfaceDraft").hidden = !canPlay || !S.surfaceQuote || S.composeMode === "guess";
+    $("#surfaceDraftLabel").textContent = S.surfaceQuote ? `汤面 · ${S.surfaceQuote.text}` : "";
     const giveUp = $("#giveUpBtn");
     giveUp.disabled = !S.privateRound.can_give_up;
     giveUp.textContent = S.giveUpTimer ? "确认放弃（本局不计战绩）" : "放弃并看汤底";
@@ -2572,6 +2885,10 @@
 
   function setMode(m) {
     S.composeMode = m;
+    if (m === "guess") {
+      S.replyClue = null;
+      S.surfaceQuote = null;
+    }
     if (m !== "guess") {
       S.groupMode = false;
       S.teammates.clear();
@@ -2591,10 +2908,23 @@
       if (!send({ type: "group_answer", text, teammates })) return;
     } else {
       if (S.composeMode === "guess" && S.groupMode) return toast("当前没有可邀请的队友");
-      if (!send({ type: S.composeMode === "guess" ? "guess" : S.composeMode === "talk" ? "talk" : "ask", text })) return;
+      const payload = {type: S.composeMode === "guess" ? "guess" : S.composeMode === "talk" ? "talk" : "ask", text};
+      if (payload.type !== "guess" && S.replyClue) {
+        payload.reply_to = S.replyClue.seq;
+        payload.round_id = S.state.round_id;
+      }
+      if (payload.type !== "guess" && S.surfaceQuote) {
+        payload.surface_quote = S.surfaceQuote;
+        payload.round_id = S.state.round_id;
+      }
+      if (!send(payload)) return;
     }
     input.value = "";
     input.style.height = "auto";
+    S.replyClue = null;
+    S.surfaceQuote = null;
+    $("#replyDraft").hidden = true;
+    $("#surfaceDraft").hidden = true;
     if (S.composeMode === "guess") setMode("ask");
   }
 

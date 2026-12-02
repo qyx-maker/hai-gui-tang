@@ -71,6 +71,7 @@ class Player:
     shell_used: bool = False
     last_table_slap: float | None = None
     wasted: int = 0          # 没有钉住新事实、也没拿到问法分的提问次数
+    chat_color: int = 0
 
     @property
     def finished(self) -> bool:
@@ -93,6 +94,7 @@ class Player:
             "watching": self.watching,
             "solved": self.solved,
             "gave_up": self.gave_up,
+            "chat_color": self.chat_color,
         }
 
 
@@ -100,6 +102,8 @@ class Player:
 class Question:
     player: Player
     text: str
+    reply: dict | None = None
+    surface_quote: dict | None = None
 
 
 @dataclass(eq=False)
@@ -185,6 +189,7 @@ class Room:
         self.pending_questions: set[Question] = set()
         self.confirmed: set[str] = set()
         self.history: list[dict] = []
+        self.clue_followers: dict[int, set[str]] = {}
         self.talk_log: list[dict] = []
         self.judged_talk: set[str] = set()
         self.seq = 0
@@ -221,6 +226,9 @@ class Room:
 
         previous = self.departed.pop(pid, None)
         p = previous or Player(id=pid, user_id=user_id, name=(username or "无名").strip()[:12] or "无名")
+        if previous is None:
+            used = {seat.chat_color for seat in (*self.players.values(), *self.departed.values())}
+            p.chat_color = next(color for color in range(len(used) + 1) if color not in used)
         p.online = True
         p.offline_since = None
         if previous:
@@ -354,6 +362,7 @@ class Room:
         self.pending_questions.clear()
         self.confirmed.clear()
         self.history.clear()
+        self.clue_followers.clear()
         self.seq = 0
         self.hint_used.clear()
         self.talk_log.clear()
@@ -362,7 +371,8 @@ class Room:
         self.recaps.clear()
         self.ranked_keys.clear()
         self.departed.clear()
-        for p in self.players.values():
+        for chat_color, p in enumerate(self.players.values()):
+            p.chat_color = chat_color
             p.score = 0
             p.asks = 0
             p.hits = 0
@@ -573,13 +583,56 @@ class Room:
         ):
             self._reveal("本局解谜结束")
 
-    def begin_question(self, pid: str, text: str) -> Question:
+    def _message_reference(self, seq: int, *, only_answer: bool = False) -> dict:
+        if self.practice or type(seq) is not int:
+            raise ValueError("这条消息不能引用")
+        for item in reversed(self.history):
+            if item["seq"] != seq:
+                continue
+            if item["kind"] == "answer":
+                return {key: item[key] for key in ("seq", "name", "q", "a", "split")} | {"chat_color": item.get("chat_color")}
+            if item["kind"] in ("talk", "mechanism_line") and not only_answer:
+                return {key: item[key] for key in ("seq", "name", "text")} | {"chat_color": item.get("chat_color")}
+            break
+        raise ValueError("找不到本局可引用的公开消息")
+
+    def _surface_reference(self, quote: dict) -> dict:
+        if self.practice or not isinstance(quote, dict):
+            raise ValueError("这段汤面不能引用")
+        line, text = quote.get("line"), quote.get("text")
+        lines = self._room_surface()
+        if type(line) is not int or not 0 <= line < len(lines) or not isinstance(text, str):
+            raise ValueError("请重新选择本局的汤面段落")
+        if not text.strip() or text not in lines[line]:
+            raise ValueError("引用须来自本局汤面原文")
+        return {"line": line, "text": text}
+
+    def _room_surface(self) -> list[str]:
+        surface = self.puzzle["surface"] if self.puzzle else []
+        return surface.split("\n") if isinstance(surface, str) else surface
+
+    def follow_clue(self, pid: str, seq: int, follow: bool, *, only_answer: bool = True) -> None:
+        self.active_player(pid)
+        if type(follow) is not bool:
+            raise ValueError("请选择关注或取消关注")
+        self._message_reference(seq, only_answer=only_answer)
+        followers = self.clue_followers.setdefault(seq, set())
+        if follow:
+            followers.add(pid)
+        else:
+            followers.discard(pid)
+        if not followers:
+            self.clue_followers.pop(seq, None)
+
+    def begin_question(self, pid: str, text: str, reply_to: int | None = None, surface_quote: dict | None = None) -> Question:
         text = text.strip()
         if not text:
             raise ValueError("问题不能为空")
         if len(text) > 400:
             raise ValueError("问题最多 400 字")
         player = self.active_player(pid)
+        reply = self._message_reference(reply_to) if reply_to is not None else None
+        quote = self._surface_reference(surface_quote) if surface_quote is not None else None
         if self.asks_available <= 0:
             if self.pending_questions:
                 raise ValueError("剩余问数正在判定中，可以先讨论或交答案")
@@ -591,7 +644,7 @@ class Room:
             raise ValueError("慢一点，两次提问至少间隔一秒")
         player.last_ask_at = now
         player.ask_error = ""
-        question = Question(player, text)
+        question = Question(player, text, reply, quote)
         self.pending_questions.add(question)
         return question
 
@@ -614,6 +667,8 @@ class Room:
             "asks_used": self.asks_used + 1,
             "budget": self.budget,
             "asker": player.name,
+            "reply": question.reply,
+            "surface_quote": question.surface_quote,
         }
 
         try:
@@ -694,6 +749,9 @@ class Room:
             coach=result["coach"],
             new_facts=sorted(fresh),
             repeat=repeat,
+            reply=question.reply,
+            surface_quote=question.surface_quote,
+            chat_color=player.chat_color,
         )
 
     def _pending_group(self) -> GroupAnswer | None:
@@ -723,6 +781,7 @@ class Room:
             elif item["score"] >= 2:
                 label = {"是": "高分确认线索", "否": "高分排除线索"}.get(item["a"], "")
             clues.append({key: item[key] for key in ("seq", "name", "q", "a", "split", "score")} | {
+                "chat_color": item.get("chat_color"),
                 "label": label,
                 "priority": 0 if item.get("new_facts") else 1 if label else 2,
             })
@@ -869,7 +928,7 @@ class Room:
                         f"命中 {len(matched)}/{len(keys)} 个通关点，梳理一下因果再试。"
                     )
 
-    async def talk(self, pid: str, text: str) -> dict:
+    async def talk(self, pid: str, text: str, reply_to: int | None = None, surface_quote: dict | None = None) -> dict:
         """讨论区发言：不耗预算，**也不调模型**。
 
         token 只花在判定上——玩家觉得某条推理值得一判，再点「提交判定」。
@@ -884,13 +943,15 @@ class Room:
 
         async with self._lock:
             p = self.active_player(pid)
+            reply = self._message_reference(reply_to) if reply_to is not None else None
+            quote = self._surface_reference(surface_quote) if surface_quote is not None else None
             now = time.time()
             if now - p.last_talk_at < RATE_LIMIT_TALK:
                 raise ValueError("慢一点，刚说过一句")
             p.last_talk_at = now
 
             # 原样重复不拦（不花钱），只是不记入判定历史
-            self._push("talk", text, pid=pid, name=p.name)
+            self._push("talk", text, pid=pid, name=p.name, reply=reply, surface_quote=quote, chat_color=p.chat_color)
             self.talk_log.append({"name": p.name, "text": text, "pid": pid, "at": now})
             self.talk_log = self.talk_log[-20:]
 
@@ -1101,6 +1162,7 @@ class Room:
         self.pending_questions.clear()
         self.notice = ""
         self.history = []
+        self.clue_followers.clear()
         self.seq = 0
         for p in self.players.values():
             p.score = 0
@@ -1167,7 +1229,8 @@ class Room:
                 } if self.pranks_enabled and self.phase == "playing" and not player.finished else None,
                 "ask_error": player.ask_error if self.phase == "playing" else "",
                 "can_give_up": self.phase == "playing" and player.has_progress and not player.finished,
-                "voted_for": self.vote.ballots.get(pid) if self.vote else None}
+                "voted_for": self.vote.ballots.get(pid) if self.vote else None,
+                "followed_clues": [seq for seq, followers in self.clue_followers.items() if pid in followers]}
 
     def snapshot(self) -> dict:
         pz = self.puzzle
@@ -1182,6 +1245,7 @@ class Room:
                 ],
                 "openers_shown": self.hint_used,
                 "clues": [clue for clue in self._public_clues() if clue["label"] and clue["a"] in ("是", "否", "一半对")],
+                "clue_followers": {str(seq): len(followers) for seq, followers in self.clue_followers.items()},
             }
         return {
             "room": self.id,

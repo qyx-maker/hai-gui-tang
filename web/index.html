@@ -389,12 +389,21 @@
             <h3 id="mechanismFeedTitle">场景记录</h3>
             <div id="mechanismFeed" class="feed" role="log" aria-labelledby="mechanismFeedTitle" tabindex="0"></div>
             <form id="mechanismForm">
+              <div id="mechanismReplyDraft" class="reply-draft" hidden>
+                <span id="mechanismReplyLabel"></span>
+                <button id="mechanismReplyClear" class="ghost" type="button">取消消息引用</button>
+              </div>
+              <div id="mechanismSurfaceDraft" class="reply-draft" hidden>
+                <span id="mechanismSurfaceLabel"></span>
+                <button id="mechanismSurfaceClear" class="ghost" type="button">取消汤面引用</button>
+              </div>
               <label for="mechanismInput">你想问什么，或想做什么？</label>
               <textarea id="mechanismInput" maxlength="650" rows="2" placeholder="比如「你是谁？」或「我想看看桌上的东西」"></textarea>
               <div class="mechanism-toolbar">
                 <button class="primary" type="submit" value="ask">与角色对话</button>
                 <button class="ghost" type="submit" value="talk">和队友讨论</button>
                 <button class="ghost" type="submit" value="submit">提交结论</button>
+                <button id="mechanismStarter" class="ghost" type="button">怎么开口？</button>
               </div>
               <p id="mechanismPending" class="hint" role="status"></p>
             </form>
@@ -433,6 +442,12 @@
 
   <div id="prankStage" class="prank-stage" aria-hidden="true"></div>
   <div id="prankFlightStage" class="prank-stage prank-flight-stage" aria-hidden="true"></div>
+  <div id="readingTools" hidden>
+    <div>
+      <button id="readingBack" class="ghost" type="button" hidden>返回阅读处</button>
+      <button id="readingLatest" class="primary" type="button" hidden></button>
+    </div>
+  </div>
 
   <footer id="composer" hidden>
     <div id="composeLine" class="compose-line"></div>
@@ -453,12 +468,21 @@
     <section id="groupAnswer" class="answer-slip" aria-label="共同答案" hidden></section>
     <p id="guessFeedback" class="guess-feedback" role="status" hidden></p>
     <div id="answerTeammates" class="answer-teammates" hidden></div>
+    <div id="replyDraft" class="reply-draft" hidden>
+      <span id="replyDraftLabel"></span>
+      <button id="replyClear" class="ghost" type="button">取消引用</button>
+    </div>
+    <div id="surfaceDraft" class="reply-draft" hidden>
+      <span id="surfaceDraftLabel"></span>
+      <button id="surfaceClear" class="ghost" type="button">取消汤面引用</button>
+    </div>
     <div class="inputrow" id="composeInput">
       <textarea id="askInput" rows="1" placeholder="问一个能用是／否回答的问题" autocomplete="off"></textarea>
       <button id="askBtn">提问</button>
     </div>
     <div class="subrow" id="composeActions">
       <button id="talkBtn" class="ghost">讨论</button>
+      <button id="starterOpen" class="ghost" type="button" hidden>怎么开口？</button>
       <button id="prankOpen" class="ghost" type="button" hidden>丢大便</button>
       <button id="tableSlap" class="ghost" type="button" hidden>拍桌</button>
       <button id="guessBtn" class="ghost">交答案</button>
@@ -473,6 +497,13 @@
   <h3 id="clueDialogTitle">本局线索</h3>
   <div id="clueDialogList" class="clue-list"></div>
   <form method="dialog"><button class="ghost">返回问答</button></form>
+</dialog>
+
+<dialog id="starterDialog" class="clue-dialog" aria-labelledby="starterTitle">
+  <h3 id="starterTitle">怎么开口？</h3>
+  <p id="starterReference" class="hint" hidden></p>
+  <div id="starterChoices" class="starter-choices"></div>
+  <form method="dialog"><button class="ghost">关闭</button></form>
 </dialog>
 
 <dialog id="mechanismEditor" class="clue-dialog mechanism-editor" aria-labelledby="mechanismEditorTitle">

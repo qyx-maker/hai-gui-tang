@@ -749,7 +749,7 @@ select:focus{border-color:var(--amber)}
 .clue-link span{overflow-wrap:anywhere}
 .clue-link small{grid-column:2;color:var(--dim)}
 #cluePanel .clue-list{margin-top:12px}
-#feed .item:focus{outline:2px solid var(--amber);outline-offset:-2px}
+:is(#feed,#mechanismFeed) .item:focus{outline:2px solid var(--amber);outline-offset:-2px}
 .clue-dialog{width:min(92vw,490px);padding:18px;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:14px}
 .clue-dialog::backdrop{background:#080b11a8}
 .clue-dialog h3{margin:0 0 10px}
@@ -772,3 +772,42 @@ select:focus{border-color:var(--amber)}
 @media(max-width:440px){
   #mechanismLobby{grid-template-columns:minmax(0,1fr)}
 }
+
+.clue-entry{border-bottom:1px solid var(--line)}
+.clue-entry .clue-link{border-bottom:0}
+.clue-actions{display:flex;align-items:center;gap:8px;padding:0 5px 6px}
+.clue-actions [aria-pressed="true"]{border-color:var(--amber);color:var(--amber)}
+.item .answer-reply{margin-left:auto}
+#app[data-can-play="false"] #feed .answer-reply{display:none}
+.reply-draft{display:flex;align-items:center;gap:10px;margin-bottom:8px;padding:4px 0 4px 8px;
+  border-left:2px solid var(--amber);color:var(--dim);font-size:13px}
+.reply-draft span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.reply-draft button{flex:none}
+.quoted-clue{display:block;margin:6px 0;padding:4px 7px;text-align:left;background:transparent;color:var(--dim);
+  border-left:2px solid var(--line);border-radius:0;font-size:12px;max-width:100%;overflow-wrap:anywhere}
+.starter-choices{display:grid;gap:8px;margin-top:10px}
+.starter-choices button{text-align:left;min-height:44px;padding:8px 12px;color:var(--text)}
+@media(max-width:860px){
+  .clue-actions button,.item .answer-reply,.reply-draft button{min-height:38px}
+}
+
+.item.player-message{--voice-edge:hsl(var(--speaker-hue) 45% 57%);background:hsl(var(--speaker-hue) 24% 16%);
+  border-left:3px solid var(--voice-edge);opacity:1;overflow-wrap:anywhere}
+.item.player-message .who{color:hsl(var(--speaker-hue) 56% 80%)}
+.item.player-message .q{color:var(--text)}
+.host-reply-label{font-size:12px;color:var(--dim)}
+.surface-cite{display:none;margin-left:5px;padding:0 5px;vertical-align:baseline;font-size:12px;
+  border:1px solid var(--line);background:var(--panel2);color:var(--amber)}
+#app[data-can-cite="true"] #surface .surface-cite,#mechanismRoom[data-can-cite="true"] .surface-cite{display:inline}
+.surface-fragment:focus{outline:1px solid var(--amber);outline-offset:3px}
+#readingTools{position:relative;height:0;z-index:9;max-width:1240px;width:100%;margin:0 auto;pointer-events:none}
+#readingTools>div{position:absolute;bottom:8px;right:24px;display:flex;gap:8px}
+#readingTools button{width:auto;white-space:nowrap;pointer-events:auto;min-height:36px;padding:6px 12px;
+  border-radius:20px;box-shadow:0 3px 16px #0007}
+#readingBack{color:var(--text);background:var(--panel2)}
+@media(max-width:860px){
+  #readingTools>div{right:14px}
+  .surface-cite{min-height:28px;padding-inline:8px}
+}
+
+#mechanismRoom:not([data-can-cite="true"]) .mechanism-message .clue-actions{display:none}

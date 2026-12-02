@@ -1084,9 +1084,12 @@ async def _mechanism_action(room: MechanismRoom, pid: str, kind: str, msg: dict)
     elif kind == "mechanism_inspect":
         room.inspect(pid, str(msg.get("target") or ""))
     elif kind == "mechanism_talk":
-        room.discuss(pid, str(msg.get("text") or ""))
+        room.discuss(pid, str(msg.get("text") or ""), msg.get("reply_to"), msg.get("surface_quote"))
+    elif kind == "mechanism_follow":
+        room.follow_clue(pid, msg.get("seq"), msg.get("follow"), only_answer=False)
     elif kind in ("mechanism_ask", "mechanism_submit"):
-        turn = room.begin_turn(pid, str(msg.get("text") or ""), submit=kind == "mechanism_submit")
+        turn = room.begin_turn(pid, str(msg.get("text") or ""), submit=kind == "mechanism_submit",
+                               reply_to=msg.get("reply_to"), surface_quote=msg.get("surface_quote"))
         if turn is not None:
             task = asyncio.create_task(_answer_mechanism_turn(room, turn))
             ASK_TASKS.add(task)
@@ -1238,6 +1241,9 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                 break
 
             try:
+                has_reference = kind in ("ask", "talk") and (msg.get("reply_to") is not None or msg.get("surface_quote") is not None)
+                if (kind == "clue_follow" or has_reference) and msg.get("round_id") != room.round_id:
+                    raise ValueError("对局已切换，请重新选择线索")
                 if isinstance(room, MechanismRoom) and kind not in ("resync", "leave", "ping"):
                     await _mechanism_action(room, pid, kind, msg)
                 elif kind == "start":
@@ -1260,13 +1266,16 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                         timer.add_done_callback(VOTE_TASKS.discard)
                     await broadcast(room)
                 elif kind == "ask":
-                    question = room.begin_question(pid, str(msg.get("text") or ""))
+                    question = room.begin_question(pid, str(msg.get("text") or ""), msg.get("reply_to"), msg.get("surface_quote"))
                     task = asyncio.create_task(_answer_question(room, question, room.round_id, ws))
                     ASK_TASKS.add(task)
                     task.add_done_callback(ASK_TASKS.discard)
                     await broadcast(room)
                 elif kind == "talk":
-                    await room.talk(pid, str(msg.get("text") or ""))
+                    await room.talk(pid, str(msg.get("text") or ""), msg.get("reply_to"), msg.get("surface_quote"))
+                    await broadcast(room)
+                elif kind == "clue_follow":
+                    room.follow_clue(pid, msg.get("seq"), msg.get("follow"))
                     await broadcast(room)
                 elif kind == "judge_talk":
                     await room.judge_talk(pid, str(msg.get("text") or ""))

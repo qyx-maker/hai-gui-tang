@@ -24,6 +24,9 @@ class HostTurn:
     submit: bool
     recent: tuple[str, ...]
     actions: frozenset[str]
+    message_seq: int
+    reply: dict | None
+    surface_quote: dict | None
 
 
 class MechanismRoom(Room):
@@ -48,6 +51,8 @@ class MechanismRoom(Room):
         self.last_request.pop(pid, None)
         if role and self.phase == "playing":
             self._push("system", f"{self.case.roles[role].label} 已归还。")
+        if hard and self.round_id and pid in self.players:
+            self.departed[pid] = self.players[pid]
         super().leave(pid, hard)
 
     def _require_host(self, pid: str) -> None:
@@ -81,6 +86,8 @@ class MechanismRoom(Room):
         self.phase = "lobby"
         self.round_id = None
         self.history.clear()
+        self.clue_followers.clear()
+        self.departed.clear()
         self.seq = 0
         self.roles.clear()
         self.evidence.clear()
@@ -103,24 +110,31 @@ class MechanismRoom(Room):
         action = f"拿起{self.case.roles[role].label}" if role else f"归还{self.case.roles[old].label}"
         self._push("system", f"{player.name} {action}。")
 
-    def inspect(self, pid: str, target: str) -> None:
+    def inspect(self, pid: str, target: str, *, reply: dict | None = None) -> None:
         self.active_player(pid)
         action = self.case.actions.get(target)
         if action is None:
             raise ValueError("请选择场景中的动作")
         if not available_rule(action, self.evidence, self.roles.get(pid)):
-            self._push("mechanism_line", action.locked, name=self.case.host_name, to=pid)
+            self._push("mechanism_line", action.locked, name=self.case.host_name, to=pid, reply=reply)
             return
         self.evidence.add(target)
-        self._push("mechanism_line", action.text, name=f"场记 · {action.label}")
+        self._push("mechanism_line", action.text, name=f"场记 · {action.label}", reply=reply)
 
-    def discuss(self, pid: str, text: str) -> None:
+    def _room_surface(self) -> list[str]:
+        return self.case.surface
+
+    def discuss(self, pid: str, text: str, reply_to: int | None = None, surface_quote: dict | None = None) -> None:
         player = self.active_player(pid)
         if not text.strip() or len(text) > 400:
             raise ValueError("请填写 1–400 字的讨论内容")
-        self._push("mechanism_line", text.strip(), name=f"{player.name} · 讨论")
+        reply = self._message_reference(reply_to) if reply_to is not None else None
+        quote = self._surface_reference(surface_quote) if surface_quote is not None else None
+        self._push("mechanism_line", text.strip(), name=player.name, activity="讨论", chat_color=player.chat_color,
+                   reply=reply, surface_quote=quote)
 
-    def begin_turn(self, pid: str, text: str, *, submit: bool = False) -> HostTurn | None:
+    def begin_turn(self, pid: str, text: str, *, submit: bool = False,
+                   reply_to: int | None = None, surface_quote: dict | None = None) -> HostTurn | None:
         player = self.active_player(pid)
         role = self.roles.get(pid)
         ending = self.case.ending
@@ -130,6 +144,8 @@ class MechanismRoom(Room):
             raise ValueError(f"请填写 1–{limit} 字")
         if pid in self.turns:
             raise ValueError("角色正在回应你，队友可以继续操作")
+        reply = self._message_reference(reply_to) if reply_to is not None else None
+        quote = self._surface_reference(surface_quote) if surface_quote is not None else None
         if submit:
             if not available_rule(ending, self.evidence, role):
                 self._push("mechanism_line", ending.blocked, name=self.case.host_name, to=pid)
@@ -142,12 +158,14 @@ class MechanismRoom(Room):
             raise ValueError("请稍等片刻再找角色")
         self.last_request[pid] = now
         recent = tuple(item["text"] for item in self.history[-24:] if item.get("asked_by") == pid)[-3:]
-        turn = HostTurn(self.round_id, pid, role, text, submit, recent, frozenset(self.evidence))
-        self.turns[pid] = turn
-        self._push(
+        item = self._push(
             "mechanism_line", text, asked_by=None if submit else pid,
-            name=f"{player.name} · {ending.button if submit else self.case.roles[role].label if role else '对话'}",
+            name=player.name, chat_color=player.chat_color,
+            activity=ending.button if submit else self.case.roles[role].label if role else "对话",
+            reply=reply, surface_quote=quote,
         )
+        turn = HostTurn(self.round_id, pid, role, text, submit, recent, frozenset(self.evidence), item["seq"], reply, quote)
+        self.turns[pid] = turn
         return turn
 
     async def answer_turn(self, turn: HostTurn) -> None:
@@ -162,7 +180,12 @@ class MechanismRoom(Room):
                     "inspect": {key: action.intent or action.label for key, action in case.actions.items()},
                     "dialogue": {key: dialogue.intent for key, dialogue in case.dialogue.items()},
                 }
-                reply = await host.mechanism_intent(turn.text, options, list(turn.recent), case.host_brief)
+                references = {}
+                if turn.reply:
+                    references["message"] = {key: turn.reply[key] for key in ("name", "text")}
+                if turn.surface_quote:
+                    references["surface"] = turn.surface_quote["text"]
+                reply = await host.mechanism_intent(turn.text, options, list(turn.recent), case.host_brief, **references)
             usage = reply.pop("_usage", None)
             if usage and player:
                 try:
@@ -180,7 +203,8 @@ class MechanismRoom(Room):
         except Exception:  # noqa: BLE001
             log.warning("mechanism host unavailable in %s", self.id)
             if self._current_turn(turn):
-                self._push("mechanism_line", "主持服务暂时没接上，可以重试。场景操作仍可继续。", name="场记")
+                self._push("mechanism_line", "主持服务暂时没接上，可以重试。场景操作仍可继续。", name="场记",
+                           reply=self._message_reference(turn.message_seq))
         finally:
             if self.turns.get(turn.pid) is turn:
                 self.turns.pop(turn.pid)
@@ -190,8 +214,9 @@ class MechanismRoom(Room):
 
     def _apply_reply(self, turn: HostTurn, reply: dict) -> None:
         kind, key = reply["kind"], reply.get("key")
+        original = self._message_reference(turn.message_seq)
         if kind == "inspect":
-            self.inspect(turn.pid, key)
+            self.inspect(turn.pid, key, reply=original)
             return
         case = self.case
         line = "角色暂时没有可以确认的信息。"
@@ -216,7 +241,7 @@ class MechanismRoom(Room):
                     line = f"{case.host_name}停了一下。{line}"
         elif kind == "clarify":
             line = "「你说了几件事。挑一件问，或者说说你要做什么。」"
-        self._push("mechanism_line", line, name=case.host_name, to=turn.pid)
+        self._push("mechanism_line", line, name=case.host_name, to=turn.pid, reply=original)
 
     def _apply_submission(self, turn: HostTurn, reply: dict) -> None:
         ending = self.case.ending
@@ -227,7 +252,7 @@ class MechanismRoom(Room):
             if line is None:
                 self._finish("solved")
                 return
-        self._push("mechanism_line", line, name=self.case.host_name, to=turn.pid)
+        self._push("mechanism_line", line, name=self.case.host_name, to=turn.pid, reply=self._message_reference(turn.message_seq))
 
     def abandon_scene(self, pid: str) -> None:
         self._require_host(pid)
@@ -257,6 +282,7 @@ class MechanismRoom(Room):
             "ending_button": case.ending.button,
             "explain_ending": bool(case.ending.criteria),
             "pending": list(self.turns),
+            "clue_followers": {str(seq): len(followers) for seq, followers in self.clue_followers.items()},
             "outcome": self.outcome,
             "reveal": case.ending.truth if self.phase == "revealed" else "",
         }
