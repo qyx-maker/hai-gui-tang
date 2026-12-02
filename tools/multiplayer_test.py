@@ -224,7 +224,7 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
             if st["state"]["phase"] == "playing":
                 break
         assert st["state"]["card"]["id"] == "three_dry_alarms", st["state"]
-        assert st["state"]["budget"] == 42 and st["state"]["board"]["total"] == 6
+        assert st["state"]["budget"] == 28 and st["state"]["board"]["total"] == 6
         print(f"✓ 开局成功：{st['state']['card']['title']}")
 
         st_a = await last_state(wa)
@@ -273,13 +273,16 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
             while not ((hit := await recv_until(wb, "state"))["private"]["pranks"] or {}).get("splats"):
                 pass
         action = await recv_until(wb, "prank_action")
-        assert action == {"type": "prank_action", "round_id": hit["state"]["round_id"], "thrower": "p_a", "target": "p_b"}
+        assert action == {"type": "prank_action", "round_id": hit["state"]["round_id"], "action": "hit", "thrower": "p_a", "target": "p_b", "target_id": id_b}
         assert hit["state"]["asks_used"] == 4
         assert "splats" not in str(hit["state"])
         for other in (wa, wo):
             async with asyncio.timeout(8):
-                while (packet := await recv_until(other, "state"))["state"]["asks_used"] < 4:
-                    pass
+                while True:
+                    packet = await recv_until(other, "state")
+                    history = packet["state"]["history"]
+                    if history and history[-1]["kind"] == "prank":
+                        break
             assert not packet["private"]["pranks"]["splats"]
             assert packet["state"]["history"][-1]["kind"] == "prank"
             assert (await recv_until(other, "prank_action")) == action
@@ -462,7 +465,7 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         assert code == 200 and len(catalog["tutorials"]) == 6 and len(catalog["hall"]) >= 22
         assert all("truth" not in p for p in catalog["tutorials"] + catalog["hall"])
         deep = next(p for p in catalog["hall"] if p["id"] == "nightshift_slot_seventeen")
-        assert (deep["tradition"], deep["tone"], deep["difficulty"], deep["per_player"]) == ("变格", "黑汤", "深", 14)
+        assert (deep["tradition"], deep["tone"], deep["difficulty"], deep["per_player"]) == ("变格", "黑汤", "深", 18)
         assert req("/api/admin/puzzles", token=ta)[0] == 403
         assert req("/api/puzzles/jade_rubbing", "DELETE", token=ta)[0] == 403
         code, r = req("/api/puzzles/jade_rubbing", token=atoken)

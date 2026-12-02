@@ -228,13 +228,35 @@ async def main() -> int:
         assert "口令" in msg["message"], msg
         print(f"✓ 口令错了进不去：{msg['message']}")
 
-        await aws2.send(json.dumps({"type": "enter", "room": r["room"]["code"], "password": "s3cret"}))
-        await recv_until(aws2, "entered")
+        protected_room = r["room"]["code"]
+        await aws2.send(json.dumps({"type": "enter", "room": protected_room, "password": "s3cret"}))
+        proof = (await recv_until(aws2, "entered"))["resume"]
+        assert len(proof) == 64
         print("✓ 口令对了能进")
+        await aws2.close()
+
+        code, login = req("/api/login", "POST", {"username": ADMIN, "password": ADMIN_PW})
+        assert code == 200
+        resume = {"type": "enter", "room": protected_room, "resume": proof}
+        async with websockets.connect(f"{WSURL}?token={login['token']}") as other:
+            await recv_until(other, "hello")
+            await other.send(json.dumps(resume))
+            assert (await recv_until(other, "error"))["code"] == "room_password"
+
+        async with websockets.connect(f"{WSURL}?token={admin_token}") as rejoined:
+            await recv_until(rejoined, "hello")
+            await rejoined.send(json.dumps(resume))
+            assert (await recv_until(rejoined, "entered"))["room"] == protected_room
+
+        assert req(f"/api/rooms/{protected_room}", "PATCH", {"name": "有口令的房", "password": "new-s3cret"}, admin_token)[0] == 200
+        async with websockets.connect(f"{WSURL}?token={admin_token}") as rejoined:
+            await recv_until(rejoined, "hello")
+            await rejoined.send(json.dumps(resume))
+            assert (await recv_until(rejoined, "error"))["code"] == "room_password"
+        print("✓ 口令房恢复绑定登录会话，改口令后旧凭证失效")
 
         await ws.close()
         await aws.close()
-        await aws2.close()
 
         print("\n认证与权限全部通过。")
         return 0

@@ -69,6 +69,8 @@ header{
 .roomtag{margin-left:10px;font-size:11px;letter-spacing:.06em;color:var(--dim);
   border:1px solid var(--line);border-radius:999px;padding:2px 9px;font-family:-apple-system,sans-serif}
 .hdr-right{display:flex;gap:8px;align-items:center}
+.compact-menu,.room-status{display:flex;gap:8px;align-items:center}
+#surfaceOpen,#mobileRoundTitle,#homeMenuOpen,#roomMenuOpen,#roomSideOpen,#roomRefresh{display:none}
 .pill{font-size:11.5px;color:var(--dim);border:1px solid var(--line);border-radius:999px;padding:3px 10px}
 .pill.live{color:var(--green);border-color:rgba(111,191,139,.3)}
 .pill.dead{color:var(--red);border-color:rgba(217,115,107,.3)}
@@ -118,10 +120,10 @@ header{
   pointer-events:none;opacity:0;transform:translateY(6px);transition:opacity .14s,transform .14s;
 }
 .puzzle-tip.on{opacity:1;transform:none}
-.puzzle-tip .pt-title{font-family:"Songti SC",serif;font-size:18px;letter-spacing:.05em}
-.puzzle-tip .pt-meta{margin-top:9px;display:flex;gap:6px;flex-wrap:wrap}
-.puzzle-tip .pt-type{margin-top:8px;font-size:12px;color:var(--dim)}
-.puzzle-tip .pt-warn{margin-top:9px;font-size:12px;line-height:1.55;color:var(--red)}
+.pt-title{font-family:"Songti SC",serif;font-size:18px;letter-spacing:.05em;color:var(--amber)}
+.pt-meta{margin-top:9px;display:flex;gap:6px;flex-wrap:wrap}
+.pt-type{margin-top:8px;font-size:12px;color:var(--dim)}
+.pt-warn{margin-top:9px;font-size:12px;line-height:1.55;color:var(--red)}
 
 /* 内容提示：死亡 / 超自然 */
 .pcard-warn{margin-top:8px;display:flex;gap:6px;flex-wrap:wrap}
@@ -362,16 +364,76 @@ footer{border-top:1px solid var(--line);background:rgba(13,15,19,.85);backdrop-f
 
 /* ---------- responsive ---------- */
 @media (max-width:860px){
-  #app main{grid-template-columns:1fr;padding:14px;gap:14px;overflow-y:auto}
-  #center{overflow:visible}
-  #side{order:-1;display:grid;grid-template-columns:1fr 1fr;gap:10px}
-  #side .panel:nth-child(3),#side .panel:nth-child(4){display:none}
+  body.room-open{overflow:hidden}
+  #app{position:fixed;inset:var(--room-top,0px) 0 auto;height:100svh;height:var(--room-height,100dvh);overflow:hidden}
+  #app main{grid-template-columns:minmax(0,1fr);align-content:start;min-height:0;gap:0;overflow:auto;
+    overscroll-behavior-y:contain;padding:12px max(12px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left))}
+  #center{overflow:visible;min-width:0;padding-right:0}
+  #app main #side{display:none}
   #center .surface{position:static;padding:18px}
+  #surface,#mechanismRoom:not([data-phase="lobby"]) .mechanism-surface{display:none}
   .surface p{font-size:15px}
   .room-roster{padding:0 14px}
+  :is(#app,#home) header{flex:none;gap:8px;justify-content:space-between;
+    padding:max(4px,env(safe-area-inset-top)) max(10px,env(safe-area-inset-right)) 4px max(10px,env(safe-area-inset-left))}
+  #app header .brand{min-width:0;flex:1;display:flex;align-items:center}
+  #app header .room-brand{display:none}
+  #app header :is(.roomtag,#mobileRoundTitle){margin-left:0;border:0;padding:0;min-width:0;overflow:hidden;text-overflow:ellipsis;
+    white-space:nowrap;color:var(--text);font-size:14px;letter-spacing:0;font-weight:650}
+  #mobileRoundTitle{display:block}
+  #mobileRoundTitle:not([hidden]) + .roomtag{display:none}
+  :is(#app,#home) header .hdr-right{flex:none;flex-wrap:nowrap;gap:4px}
+  :is(#app,#home) header .pillbtn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;
+    white-space:nowrap;padding-inline:10px;border-radius:10px;-webkit-tap-highlight-color:transparent}
+  #home header .brand{white-space:nowrap}
+  #home #whoTag{max-width:25vw;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  #app header #surfaceOpen{background:var(--panel2);color:var(--amber)}
+  .compact-menu{display:none;position:absolute;right:max(10px,env(safe-area-inset-right));top:calc(100% + 5px);
+    width:min(230px,calc(100% - 20px));max-height:calc(var(--room-height,100dvh) - 76px);overflow:auto;
+    padding:8px;gap:5px;background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:0 12px 28px #0009}
+  [aria-expanded="true"] + .compact-menu{display:grid}
+  .room-status{flex-wrap:wrap;gap:3px;margin:0 0 4px}
+  .room-status .pill{padding:2px 7px}
+  :is(#app,#home) header .compact-menu .pillbtn{width:100%;display:flex;align-items:center;justify-content:flex-start;
+    color:var(--text);padding:6px 10px;text-align:left}
+  #roomSideDialog{max-height:calc(var(--room-height,100dvh) - 24px);overflow:auto;overscroll-behavior:contain}
+  #roomSideDialog #side{display:flex;overflow:visible;padding-bottom:0}
+  #roomSideDialog .rank li{min-height:36px}
+  #app footer{flex:none;padding:8px max(12px,env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));}
+  #app :is(#askInput,#mechanismInput){font-size:16px;min-height:44px;padding:10px 12px;line-height:1.35;max-height:min(100px,23dvh)}
+  #app #mechanismInput{display:block}
+  #app #mechanismFeed{max-height:none;overflow:visible}
+  #mechanismComposer #mechanismForm label{margin-bottom:3px}
+  #mechanismComposer #mechanismForm .mechanism-toolbar{margin-top:5px;gap:5px}
+  #mechanismComposer #mechanismForm button{min-height:40px}
+  #mechanismComposer #mechanismPending{margin:3px 0 0}
+  .room-keyboard #roomRoster,.room-keyboard .compose-line,.room-keyboard #composeActions > :not(#talkBtn,#guessBtn,#groupToggle),
+  .room-keyboard #mechanismForm :is(label,#mechanismStarter,#mechanismPending){display:none}
+  #app.room-keyboard footer{padding-bottom:6px}
+  .room-keyboard #composeActions{margin-top:4px}
+  .room-keyboard #composer .guess-feedback,.room-keyboard #composer .reply-draft{margin-block:0 3px}
+  .room-keyboard #mechanismComposer #mechanismForm button[type="submit"]{flex:1;min-width:0;min-height:36px;
+    padding:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px;letter-spacing:0}
   header{padding:12px 14px}
   footer{padding:10px 14px 14px}
   .puzzles{grid-template-columns:1fr}
+}
+
+.surface-dialog{width:min(100%,520px);max-width:none;max-height:calc(100dvh - max(12px,env(safe-area-inset-top)));
+  padding:0;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:16px}
+.surface-dialog[open]{display:flex;flex-direction:column}
+.surface-dialog::backdrop{background:#080b11a8}
+.surface-dialog-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line)}
+.surface-dialog-heading h3{min-width:0;overflow-wrap:anywhere;font-size:17px;color:var(--amber)}
+.surface-dialog-heading button{min-height:44px;white-space:nowrap}
+.surface-dialog-body{overflow:auto;overscroll-behavior:contain;padding:12px 14px 16px;overflow-wrap:anywhere}
+.surface-dialog-body p{margin:0 0 8px;line-height:1.8}
+.surface-dialog-body p:last-child{margin:0}
+.surface-dialog-body .pt-line{margin-top:10px}
+.surface-dialog>.primary{flex:none;width:auto;margin:0 14px max(12px,env(safe-area-inset-bottom))}
+@media(max-width:860px){
+  .surface-dialog{position:fixed;inset:auto 0 0;margin:0 auto;border-radius:16px 16px 0 0}
+  .surface-dialog-body{padding-bottom:max(16px,env(safe-area-inset-bottom))}
 }
 
 /* ==================== 登录 ==================== */
@@ -530,12 +592,6 @@ footer{border-top:1px solid var(--line);background:rgba(13,15,19,.85);backdrop-f
 .feedback-meta{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;margin-bottom:6px}
 .feedback-item p{margin:0;white-space:pre-wrap}
 #adminFeedbackMore{margin-top:8px}
-@media(max-width:600px){
-  #home header .hdr-right,#app header .hdr-right{flex-wrap:wrap;justify-content:flex-end;gap:5px}
-  #home header .brand,#app header .brand,#home header .pillbtn,#app header .pillbtn{white-space:nowrap}
-  #app header .brand{display:flex;align-items:center}
-  #app header .roomtag{max-width:7.5em;overflow:hidden;text-overflow:ellipsis}
-}
 
 /* ==================== 管理：新建账号 / 用量 ==================== */
 .newuser{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap}
@@ -801,7 +857,8 @@ select:focus{border-color:var(--amber)}
 .host-reply-label{font-size:12px;color:var(--dim)}
 .surface-cite{display:none;margin-left:5px;padding:0 5px;vertical-align:baseline;font-size:12px;
   border:1px solid var(--line);background:var(--panel2);color:var(--amber)}
-#app[data-can-cite="true"] #surface .surface-cite,#mechanismRoom[data-can-cite="true"] .surface-cite{display:inline}
+#app[data-can-cite="true"] #surface .surface-cite,#mechanismRoom[data-can-cite="true"] .surface-cite,
+#surfaceDialog[data-can-cite="true"] .surface-cite{display:inline}
 .surface-fragment:focus{outline:1px solid var(--amber);outline-offset:3px}
 #readingTools{position:relative;height:0;z-index:9;max-width:1240px;width:100%;margin:0 auto;pointer-events:none}
 #readingTools>div{position:absolute;bottom:8px;right:24px;display:flex;gap:8px}

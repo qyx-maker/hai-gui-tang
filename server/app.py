@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 import os
 import random
@@ -135,6 +136,14 @@ def admin_user(req: Request) -> dict:
     if user["role"] != "admin":
         raise HTTPException(403, "需要管理员权限")
     return user
+
+
+def _room_resume_proof(room: dict, token: str) -> str:
+    """Bind a verified room visit to its login session and current password."""
+    if not room["pass_hash"]:
+        return ""
+    message = f"room-resume:{room['code']}:{token}".encode()
+    return hmac.digest(room["pass_hash"].encode(), message, "sha256").hex()
 
 
 class Credentials(BaseModel):
@@ -1272,8 +1281,11 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                 if row["status"] != "active" and user["role"] != "admin":
                     await err("房间还没被批准，等等管理员" if row["host_id"] == uid else "房间码或口令不正确，或房间暂不可加入")
                     continue
-                if not store.check_room_password(row, pwd):
-                    await err("房间码或口令不正确，或房间暂不可加入")
+                proof = msg.get("resume")
+                expected = _room_resume_proof(row, token)
+                authorized = expected and isinstance(proof, str) and proof.isascii() and hmac.compare_digest(expected, proof)
+                if not authorized and not store.check_room_password(row, pwd):
+                    await ws.send_json({"type": "error", "code": "room_password", "message": "房间码或口令不正确，或房间暂不可加入"})
                     continue
 
                 room = registry.get_or_create(code, MechanismRoom if row["mode"] == "mechanism" else Room)
@@ -1289,7 +1301,7 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                 USER_ROOM[uid] = code
                 # 先告诉进入者"你进来了"，再广播状态，前端才知道该切到游戏视图
                 await ws.send_json({"type": "entered", "room": code, "name": row["name"],
-                                    "can_author": _manages_room(row, user)})
+                                    "can_author": _manages_room(row, user), "resume": expected})
                 await broadcast(room)
                 continue
 
