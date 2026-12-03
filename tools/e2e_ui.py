@@ -9,7 +9,7 @@ import asyncio, base64, json, os, re, subprocess, sys, time, urllib.request, url
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BASE = "http://127.0.0.1:8000"
+BASE = os.environ.get("E2E_BASE", "http://127.0.0.1:8000")
 WEB = os.environ.get("E2E_WEB", "http://localhost:5199/preview/")
 OUT = Path("/tmp/e2e")
 OUT.mkdir(exist_ok=True)

@@ -12,3 +12,9 @@ README.md
 Dockerfile
 docker-compose.yml
 deploy/
+
+# 前端本地产物不进构建上下文：依赖在镜像里重新装，dist 在镜像里重新打
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/vite.config.ts.timestamp-*
