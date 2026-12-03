@@ -20,6 +20,7 @@ export const S = reactive({
   priv: {} as any,
   puzzles: [] as any[],
   rooms: [] as any[],
+  guestsAllowed: false,
   online: false,
   busy: false,
   leaving: false,
@@ -185,6 +186,7 @@ function onMessage(msg: any) {
       S.view = 'room'
       S.busy = false
       if (!S.guest && !msg.practice) rememberRoom(msg.room, msg.name, msg.resume || '')
+      if (msg.can_author) window.setTimeout(loadGuestInvite, 300)
       break
 
     case 'state':
@@ -267,6 +269,42 @@ export function talk(text: string) {
   const body = text.trim()
   if (!body) return false
   return send({ type: 'talk', text: body })
+}
+
+export function setReady(value: boolean) {
+  return send({ type: 'ready', value })
+}
+
+export function setSettings(settings: { rounds: number; hints_per_round: number; ruleset: string }) {
+  return send({ type: 'settings', ...settings })
+}
+
+/** 私密房间开关：guest_invite 为空 = 只能靠邀请码进来 */
+export async function setGuestsAllowed(enabled: boolean) {
+  if (!S.room) return
+  try {
+    const res = await fetch(`/api/rooms/${S.room.code}/guest-invite`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + S.token },
+      body: JSON.stringify({ enabled }),
+    })
+    const data = await res.json().catch(() => null)
+    if (!res.ok) throw new Error(data?.detail || '开关没保存成功')
+    S.guestsAllowed = !!data?.invite
+    toast(enabled ? '已开放访客加入' : '已设为私密，只能靠邀请链接进入')
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '开关没保存成功')
+  }
+}
+
+export async function loadGuestInvite() {
+  if (!S.room || !S.room.can_manage) return
+  try {
+    const data = await request<{ invite: string | null }>(`/api/rooms/${S.room.code}/guest-invite`, undefined, S.token)
+    S.guestsAllowed = !!data.invite
+  } catch {
+    S.guestsAllowed = false
+  }
 }
 
 export function useHint() {

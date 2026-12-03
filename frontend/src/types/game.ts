@@ -88,6 +88,13 @@ export interface HistoryItem {
   review?: unknown;
 }
 
+/** 房间设置：房主可改，开局冻结到本局 */
+export interface RoomSettings {
+  rounds: number;
+  hints_per_round: number;
+  ruleset: "standard" | "explore";
+}
+
 /** Room.snapshot() */
 export interface GameState {
   room: string;
@@ -106,6 +113,9 @@ export interface GameState {
   cap: number | null;
   hint_cost: number;
   pranks_enabled: boolean;
+  settings: RoomSettings;
+  round_index: number;
+  ready: string[];
   prank_flights: unknown[];
   round_awards: unknown;
   board: Board | null;
@@ -144,11 +154,8 @@ export interface Me {
   level?: number;
 }
 
-/** 新 UI 设计稿里出现、但当前后端 snapshot 还没有的字段 */
-export interface UiOnlySettings {
-  rounds: number;          // 轮数
-  hintsPerRound: number;   // 每轮提示次数
-  ruleset: "standard" | "explore" | "challenge";
-  channel: "voice_text" | "text_only";
-  private: boolean;
+/** 仍然缺的后端能力（对应界面上的置灰项） */
+export interface MissingBackend {
+  channel: "voice_text" | "text_only";  // 没有语音链路
+  discussionStage: boolean;             // 没有讨论阶段/倒计时/投票
 }

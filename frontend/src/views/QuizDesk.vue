@@ -48,7 +48,16 @@ const revealed = computed(() => props.state?.phase === "revealed");
 const asksUsed = computed(() => props.state?.asks_used ?? 0);
 const budget = computed(() => props.state?.budget ?? null);
 const asksLeft = computed(() => props.priv?.asks_available ?? null);
+const roundIndex = computed(() => (props.state as any)?.round_index ?? 0);
+const isHost = computed(() => (props.state as any)?.host === props.me.id);
+const rounds = computed(() => (props.state as any)?.settings?.rounds ?? 3);
 const lines = computed(() => surfaceLines(props.state?.card));
+const hints = computed(() =>
+  ((props.state as any)?.history ?? [])
+    .filter((m: any) => m.kind === "hint")
+    // 后端给的是「某某 领取了方向 1／3：正文」，界面上只要正文
+    .map((m: any) => String(m.text || "").replace(/^.*?方向\s*\d+／\d+：\s*/, ""))
+);
 
 const playerProgress = computed(() => {
   const rows: Record<string, number> = {};
@@ -104,7 +113,11 @@ const verdictClass = (a: string) =>
         </nav>
         <div class="meta">
           <span class="tag mute">房间 {{ state.room }}</span>
-          <span class="tag mute">第 {{ asksUsed }} 问{{ budget ? ` / ${budget}` : "" }}</span>
+          <span class="tag mute">第 {{ roundIndex }}/{{ rounds }} 碗</span>
+          <span class="tag mute">{{ asksUsed }} 问{{ budget ? ` / ${budget}` : "" }}</span>
+          <button v-if="isHost" class="end-round" @click="emit('end')">
+            <Icon name="door" :size="13" /> 结束本轮
+          </button>
           <div class="me">
             <div class="avatar">{{ me.name.slice(0, 1) }}</div>
             <div class="me-txt">
@@ -204,7 +217,7 @@ const verdictClass = (a: string) =>
                 <Icon name="chat" :size="14" /> 发言
               </button>
               <button class="btn" :disabled="hinting" @click="hint">
-                <Icon name="bulb" :size="14" /> 使用提示（{{ state.hint_cost }} 问）
+                <Icon name="bulb" :size="14" /> 使用提示（{{ state.hint_cost ? state.hint_cost + " 问" : "免费" }}）
               </button>
               <button class="btn primary submit" :class="{ on: mode === 'guess' }" @click="submitAs('guess')">
                 提交推理 <Icon name="chevronRight" :size="15" />
@@ -264,6 +277,13 @@ const verdictClass = (a: string) =>
                 <Icon :name="c.found ? 'check' : 'lock'" :size="11" /> {{ c.text }}
               </li>
               <li v-if="!clues.length" class="off">问到关键问题后，这里会出现公开线索。</li>
+            </ul>
+          </section>
+
+          <section class="panel hints" v-if="hints.length">
+            <div class="panel-head"><Icon name="bulb" :size="13" /> 本轮方向</div>
+            <ul>
+              <li v-for="(h, i) in hints" :key="i">{{ h }}</li>
             </ul>
           </section>
 
@@ -520,6 +540,14 @@ const verdictClass = (a: string) =>
   border: 1px solid rgba(166, 42, 47, .4);
   color: #e0c3bd; font-size: 12.5px; line-height: 1.6;
 }
+.hints ul { padding: 8px 16px 12px; display: flex; flex-direction: column; gap: 7px; }
+.hints li { font-size: 11.5px; line-height: 1.7; color: #cbbfa8; border-left: 2px solid rgba(217,162,108,.45); padding-left: 9px; }
+.end-round {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 5px 11px; border-radius: 7px; font-size: 11.5px;
+  color: #e39b95; border: 1px solid rgba(184,72,72,.42); background: rgba(122,22,26,.2);
+}
+.end-round:hover { background: rgba(122,22,26,.34); border-color: rgba(184,72,72,.7); }
 .nav a { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-radius: 8px; font-size: 13px; color: var(--text-dim); text-decoration: none; }
 .nav a:hover { color: var(--text); background: rgba(197,181,154,.06); }
 .ask-actions .btn.primary { border-color: rgba(217,162,108,.45); }

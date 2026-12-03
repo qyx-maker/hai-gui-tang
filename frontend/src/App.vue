@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
-import { S, boot, phase, leaveRoom, startRound, talk, ask, guess, useHint, endRound, followClue, type View } from './store'
+import { S, boot, phase, leaveRoom, startRound, talk, ask, guess, useHint, endRound, followClue, setReady, setSettings, setGuestsAllowed } from './store'
 import LoginView from './LoginView.vue'
 import Lobby from './views/Lobby.vue'
 import RoomInterior from './views/RoomInterior.vue'
@@ -57,9 +57,13 @@ function onStart(puzzleId: string) {
       :me="{ id: S.me?.id ?? 'u0', name: S.me?.name ?? '' }"
       :chat="chat"
       :ready="ready"
+      :guests-allowed="S.guestsAllowed"
       @start="onStart"
       @leave="leaveRoom"
       @talk="talk"
+      @ready="setReady"
+      @settings="setSettings"
+      @private="setGuestsAllowed"
     />
     <QuizDesk
       v-else

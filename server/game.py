@@ -247,8 +247,43 @@ class Room:
         self.assist_facts: set[str] = set()
         self.credited_discussions: set[int] = set()
         self.departed: dict[str, Player] = {}
+        # 房间设置（房主可改，开局冻结到 frozen）
+        self.settings: dict = {"rounds": 3, "hints_per_round": 3, "ruleset": "standard"}
+        self.frozen: dict = dict(self.settings)
+        self.round_index = 0
+        self.ready: set[str] = set()
+        self.free_hints_used = 0
 
     # ---------- 房间管理 ----------
+
+    def apply_settings(self, settings: dict) -> None:
+        """进场时把库里的设置同步进来；进行中的一局不受影响（看 frozen）。"""
+        self.settings = {
+            "rounds": int(settings.get("rounds", 3)),
+            "hints_per_round": int(settings.get("hints_per_round", 3)),
+            "ruleset": settings.get("ruleset", "standard"),
+        }
+
+    def update_settings(self, settings: dict, pid: str) -> None:
+        if not self.is_host(pid):
+            raise ValueError("只有房主可以改房间设置")
+        self.settings = {
+            "rounds": int(settings.get("rounds", 3)),
+            "hints_per_round": int(settings.get("hints_per_round", 3)),
+            "ruleset": settings.get("ruleset", "standard"),
+        }
+        self.touched = time.time()
+
+    def set_ready(self, pid: str, value: bool) -> None:
+        if pid not in self.players:
+            raise ValueError("你不在这个房间")
+        if self.phase == "playing":
+            raise ValueError("已经开局了")
+        if value:
+            self.ready.add(pid)
+        else:
+            self.ready.discard(pid)
+        self.touched = time.time()
 
     def join(self, user_id: int, username: str, as_host: bool = False) -> Player:
         self.touched = time.time()
@@ -278,6 +313,7 @@ class Room:
             p.watching = False
         self.players[pid] = p
         self.order.append(pid)
+        self.ready.discard(pid)
         # 房主 = 在数据库里创建这个房间的人；管理员建的房也走这里
         if not p.guest and (self.host_id is None or as_host):
             self._make_host(p)
@@ -313,6 +349,7 @@ class Room:
     def leave(self, pid: str, hard: bool = False) -> None:
         """hard=False 只是掉线（保留座位等重连）；hard=True 是主动退出，彻底移除。"""
         self.table_members.discard(pid)
+        self.ready.discard(pid)
         p = self.players.get(pid)
         if not p:
             return
@@ -405,6 +442,11 @@ class Room:
         self.puzzle = puzzle
         self.round_id = uuid4().hex
         self.phase = "playing"
+        # 开局冻结：改设置只影响下一碗
+        self.frozen = dict(self.settings)
+        self.round_index += 1
+        self.free_hints_used = 0
+        self.ready.clear()
         self.guest_round = any(p.guest for p in self.players.values())
         self.asks_used = 0
         self.prank_asks = 0
@@ -858,7 +900,8 @@ class Room:
         delta = quality + len(fresh) if not solved else quality
         # 问不到东西要付代价：前两次免罚，之后每次 -1，单局最多扣 3。
         if not solved and not repeat and quality == 0 and not fresh:
-            player.wasted += 1
+            if self.frozen.get("ruleset") != "explore":
+                player.wasted += 1
             if WASTE_FREE < player.wasted <= WASTE_FREE + WASTE_MAX:
                 delta -= WASTE_PENALTY
         player.score += delta
@@ -1210,10 +1253,20 @@ class Room:
     def hint_cost(self) -> int:
         return store.get_hint_cost()
 
+    def next_hint_cost(self) -> int:
+        """下一次买方向实际要花几问：探索局前两次免费。"""
+        if self.frozen.get("ruleset") == "explore" and self.free_hints_used < 2:
+            return 0
+        return self.hint_cost
+
     def hint(self, pid: str, expected_cost: int | None = None) -> dict:
         """按当前价格买一条方向。"""
         p = self.active_player(pid)
-        cost = self.hint_cost
+        limit = int(self.frozen.get("hints_per_round", 3))
+        if len(self.hint_used) >= limit:
+            raise ValueError(f"本轮方向已领满（{limit} 次），可以在设置里调高")
+        free = self.frozen.get("ruleset") == "explore" and self.free_hints_used < 2
+        cost = self.next_hint_cost()
         if expected_cost is not None and (type(expected_cost) is not int or expected_cost != cost):
             raise ValueError(f"方向费用已变更为 {cost} 问，请重新确认")
         available = self.asks_available_for(p)
@@ -1224,6 +1277,8 @@ class Room:
             raise ValueError("方向已经全部给过了")
         idx = len(self.hint_used)
         self.hint_used.append(idx)
+        if free:
+            self.free_hints_used += 1
         self.asks_used += cost
         p.hint_asks += cost
         verb = "买了" if cost else "领取了"
@@ -1372,7 +1427,7 @@ class Room:
         self.next_cards.clear()
         self.answer_evidence.clear()
         self.updated_answers.clear()
-        self.puzzle = None
+        # 保留 self.puzzle：回到大厅仍显示上一碗，房主可以原样再开或换汤
         self.round_id = None
         self.group_answer = None
         self.table_members.clear()
@@ -1487,10 +1542,13 @@ class Room:
             "asks_pending": len(self.pending_questions),
             "budget": self.budget,
             "cap": self.cap,
-            "hint_cost": self.hint_cost,
+            "hint_cost": self.next_hint_cost(),
             "pranks_enabled": self.pranks_enabled,
             "prank_flights": [flight.public() for flight in self.prank_flights.values()],
             "round_awards": self.round_awards.public() if self.round_awards else None,
+            "settings": dict(self.frozen if self.phase != "lobby" else self.settings),
+            "round_index": self.round_index,
+            "ready": sorted(pid for pid in self.ready if pid in self.players),
             "board": board,
             "table": {"members": [pid for pid in self.order if pid in self.table_members],
                       "cards": self.table_cards()} if self.table_members else None,

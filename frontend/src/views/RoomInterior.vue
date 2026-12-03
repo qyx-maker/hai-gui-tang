@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import Icon from "../components/Icon.vue";
 import BrandMark from "../components/BrandMark.vue";
 import CoverArt from "../components/CoverArt.vue";
 import { loadRoomPuzzles, S, toast } from "../store";
-import { surfaceText } from "../lib/format";
 import { request } from "../entry";
+import { surfaceText } from "../lib/format";
 import type { GameState, HistoryItem, Me, RoomPublic } from "../types/game";
 
 const props = defineProps<{
@@ -14,12 +14,16 @@ const props = defineProps<{
   me: Me;
   chat: HistoryItem[];
   ready: Record<string, boolean>;
+  guestsAllowed?: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: "start", puzzleId: string): void;
   (e: "leave"): void;
   (e: "talk", text: string): void;
+  (e: "ready", value: boolean): void;
+  (e: "settings", value: { rounds: number; hints_per_round: number; ruleset: string }): void;
+  (e: "private", value: boolean): void;
 }>();
 
 const tab = ref<"chat" | "log">("chat");
@@ -33,19 +37,41 @@ const card = computed(() => picked.value ?? props.state?.card ?? null);
 const capacity = 6;
 const filled = computed(() => seats.value.length);
 
+const readyIds = computed<string[]>(() => (props.state as any)?.ready ?? []);
+const myReady = computed(() => readyIds.value.includes(props.me.id));
+const notReady = computed(() => seats.value.filter((p: any) => !readyIds.value.includes(p.id)));
+const roundIndex = computed(() => (props.state as any)?.round_index ?? 0);
+
+/* 房间设置：以服务端为准，本地只是把 select 绑上去 */
+const local = ref({ rounds: 3, hints_per_round: 3, ruleset: "standard" });
+watch(
+  () => (props.state as any)?.settings,
+  (v: any) => {
+    if (v) local.value = { rounds: v.rounds ?? 3, hints_per_round: v.hints_per_round ?? 3, ruleset: v.ruleset ?? "standard" };
+  },
+  { immediate: true, deep: true }
+);
+
+function applySettings(patch: Partial<{ rounds: number; hints_per_round: number; ruleset: string }>) {
+  if (!isHost.value) return;
+  const next = { ...local.value, ...patch };
+  local.value = next;
+  emit("settings", next);
+}
+
+const onRounds = (e: Event) => applySettings({ rounds: Number((e.target as HTMLSelectElement).value) });
+const onHints = (e: Event) => applySettings({ hints_per_round: Number((e.target as HTMLSelectElement).value) });
+const onRuleset = (e: Event) => applySettings({ ruleset: (e.target as HTMLSelectElement).value });
+
 const logs = computed(() =>
   (props.state?.history ?? [])
     .filter((m: any) => m.kind !== "talk")
     .slice(-12)
-    .map((m: any) => ({ t: "", who: m.name || "系统", text: m.text || "", sys: !m.name }))
+    .map((m: any) => ({ who: m.name || "系统", text: m.text || "", sys: !m.name }))
 );
 
 function initial(name: string) {
   return (name || "?").slice(0, 1);
-}
-
-function typed(text: string) {
-  return (text || "").replace(/[-\d]{3,}/g, "");
 }
 
 function send() {
@@ -201,25 +227,32 @@ async function invite() {
             <div class="panel-head">
               <Icon name="gear" :size="15" /> 房间设置
               <span class="spacer"></span>
-              <span class="tag mute">后端未实现，先占位</span>
+              <span class="tag mute">{{ isHost ? "改完生效，下一碗开始启用" : "只有房主能改" }}</span>
             </div>
-            <div class="controls off">
-              <label><span>轮数</span><select class="mini" disabled><option>3 轮</option></select></label>
-              <label><span>提示次数（每轮）</span><select class="mini" disabled><option>3 次</option></select></label>
-              <fieldset disabled>
-                <legend>模式 <Icon name="help" :size="12" /></legend>
-                <div class="radios">
-                  <label><input type="radio" checked disabled /> 经典模式</label>
-                  <label><input type="radio" disabled /> 限时模式</label>
-                </div>
-              </fieldset>
-              <fieldset disabled>
-                <legend>交流方式 <Icon name="help" :size="12" /></legend>
-                <div class="radios">
-                  <label><input type="radio" checked disabled /> 语音 + 文字</label>
-                  <label><input type="radio" disabled /> 仅文字</label>
-                </div>
-              </fieldset>
+            <div class="controls">
+              <label>
+                <span>轮数</span>
+                <select class="mini" :value="local.rounds" :disabled="!isHost" @change="onRounds">
+                  <option v-for="n in [1, 3, 5, 7, 9]" :key="n" :value="n">{{ n }} 轮</option>
+                </select>
+              </label>
+              <label>
+                <span>提示次数（每轮）</span>
+                <select class="mini" :value="local.hints_per_round" :disabled="!isHost" @change="onHints">
+                  <option v-for="n in [0, 1, 2, 3, 5]" :key="n" :value="n">{{ n }} 次</option>
+                </select>
+              </label>
+              <label>
+                <span>模式 <Icon name="help" :size="11" style="opacity:.5" /></span>
+                <select class="mini" :value="local.ruleset" :disabled="!isHost" @change="onRuleset">
+                  <option value="standard">经典</option>
+                  <option value="explore">探索（免罚 + 2 次免费方向）</option>
+                </select>
+              </label>
+              <div class="setting-note">
+                第 {{ roundIndex }}/{{ local.rounds }} 碗；
+                {{ notReady.length ? `${notReady.length} 人未准备` : "全员已准备" }}
+              </div>
             </div>
           </section>
 
@@ -284,15 +317,19 @@ async function invite() {
           <div class="privacy">
             <div>
               <b><Icon name="lock" :size="14" /> 私密房间</b>
-              <p>在后端加房间设置后才能开关</p>
+              <p>{{ guestsAllowed ? "已开放：有邀请链接的人可以进来" : "关闭后只能靠邀请链接进入" }}</p>
             </div>
-            <button class="switch" disabled><span></span></button>
+            <button
+              class="switch" :class="{ on: guestsAllowed }"
+              :disabled="!room.can_manage"
+              @click="emit('private', !guestsAllowed)"
+            ><span></span></button>
           </div>
 
           <div class="push"></div>
 
-          <button class="btn wide" disabled title="后端还没有准备状态">
-            准备（待上线）
+          <button class="btn wide" :class="{ ready: myReady }" @click="emit('ready', !myReady)">
+            <Icon name="check" :size="16" /> {{ myReady ? "已准备" : "准备" }}
           </button>
           <button class="btn wide primary" :disabled="!isHost || !card" @click="start">
             {{ isHost ? "开始游戏" : "等房主开始" }} <Icon name="chevronRight" :size="16" />
@@ -507,7 +544,7 @@ async function invite() {
 .settings { flex: none; }
 .controls {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: 120px 150px minmax(0, 1fr) 168px;
   gap: 20px; padding: 12px 20px 16px;
   align-items: start;
 }
@@ -594,7 +631,8 @@ legend { font-size: 11px; color: var(--text-mute); display: flex; align-items: c
 .soup-empty .btn { padding: 8px 16px; font-size: 12px; }
 .qlink { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 8px; font-size: 12px; color: var(--text-dim); }
 .qlink:hover { color: var(--text); background: rgba(197,181,154,.07); }
-.controls.off { opacity: .55; }
+.setting-note { font-size: 11px; color: var(--text-mute); align-self: end; padding-bottom: 6px; }
+.radios input:disabled { opacity: .5; }
 .modal { position: fixed; inset: 0; z-index: 130; display: grid; place-items: center; background: rgba(4,5,6,.74); backdrop-filter: blur(4px); }
 .modal-card { width: 420px; max-height: 70vh; display: flex; flex-direction: column; background: #12171a; border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: 0 30px 70px rgba(0,0,0,.7); }
 .modal-card header { display: flex; align-items: center; padding: 14px 18px; border-bottom: 1px solid var(--line); }

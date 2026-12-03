@@ -99,6 +99,10 @@ rooms = Table(
     Column("pranks_enabled", Integer, nullable=False, server_default="0"),
     Column("guest_invite", String(64)),
     Column("mode", String(16), nullable=False, server_default="classic"),
+    # 房间设置：开局时冻结进 Room.settings，改设置不影响进行中的一局
+    Column("rounds", Integer, nullable=False, server_default="3"),
+    Column("hints_per_round", Integer, nullable=False, server_default="3"),
+    Column("ruleset", String(16), nullable=False, server_default="standard"),
     Column("created_at", Float, nullable=False),
 )
 
@@ -281,6 +285,14 @@ def _migrate(eng) -> None:
             ("twist", "TEXT"),
             ("hidden_info", "TEXT"),
             ("warnings", "JSON"),
+        ],
+    )
+    _add(
+        "rooms",
+        [
+            ("rounds", "INTEGER NOT NULL DEFAULT 3"),
+            ("hints_per_round", "INTEGER NOT NULL DEFAULT 3"),
+            ("ruleset", "VARCHAR(16) NOT NULL DEFAULT 'standard'"),
         ],
     )
     _add(
@@ -743,6 +755,47 @@ def set_room_pranks(code: str, enabled: bool) -> None:
         if not c.execute(update(rooms).where(rooms.c.code == code, rooms.c.status == "active")
                          .values(pranks_enabled=int(enabled))).rowcount:
             raise ValueError("房间未开放")
+
+
+ROUNDS_RANGE = (1, 9)
+HINTS_RANGE = (0, 9)
+RULESETS = ("standard", "explore")
+
+
+def room_settings(row: dict) -> dict:
+    """从房间行里取设置，缺列/老库一律回落到默认值。"""
+    def _int(name: str, default: int) -> int:
+        try:
+            return int(row.get(name))
+        except (TypeError, ValueError):
+            return default
+
+    ruleset = row.get("ruleset") or "standard"
+    return {
+        "rounds": max(ROUNDS_RANGE[0], min(ROUNDS_RANGE[1], _int("rounds", 3))),
+        "hints_per_round": max(HINTS_RANGE[0], min(HINTS_RANGE[1], _int("hints_per_round", 3))),
+        "ruleset": ruleset if ruleset in RULESETS else "standard",
+    }
+
+
+def set_room_settings(code: str, actor_id: int, rounds: int, hints_per_round: int, ruleset: str) -> dict:
+    """房主在房间内改设置。只允许活跃房间。"""
+    if not ROUNDS_RANGE[0] <= rounds <= ROUNDS_RANGE[1]:
+        raise ValueError("轮数请在 1–9 之间")
+    if not HINTS_RANGE[0] <= hints_per_round <= HINTS_RANGE[1]:
+        raise ValueError("提示次数请在 0–9 之间")
+    if ruleset not in RULESETS:
+        raise ValueError("没有这个模式")
+    with engine().begin() as c:
+        updated = c.execute(
+            update(rooms)
+            .where(rooms.c.code == code, rooms.c.status == "active")
+            .values(rounds=rounds, hints_per_round=hints_per_round, ruleset=ruleset)
+        )
+        if not updated.rowcount:
+            raise ValueError("房间未开放")
+        c.execute(insert(audit_log).values(at=time.time(), actor_id=actor_id, action="room_settings", detail=code))
+    return {"rounds": rounds, "hints_per_round": hints_per_round, "ruleset": ruleset}
 
 
 def set_guest_invite(code: str, actor_id: int, invite: str | None) -> None:
