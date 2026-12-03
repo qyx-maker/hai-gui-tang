@@ -5,7 +5,7 @@ import BrandMark from "../components/BrandMark.vue";
 import CoverArt from "../components/CoverArt.vue";
 import { loadRoomPuzzles, S, toast } from "../store";
 import { request } from "../entry";
-import { surfaceText } from "../lib/format";
+import { surfaceLines, surfaceText } from "../lib/format";
 import type { GameState, HistoryItem, Me, RoomPublic } from "../types/game";
 
 const props = defineProps<{
@@ -30,6 +30,7 @@ const tab = ref<"chat" | "log">("chat");
 const draft = ref("");
 const picked = ref<any>(null);
 const pickerOpen = ref(false);
+const hovering = ref<any>(null);
 
 const isHost = computed(() => props.state?.host === props.me.id);
 const seats = computed(() => props.state?.players ?? []);
@@ -89,7 +90,11 @@ async function openPicker() {
 function choose(item: any) {
   picked.value = item;
   pickerOpen.value = false;
+  hovering.value = null;
 }
+
+/** 库里 mature 是布尔；题材偏重只提示换题，不点名死因 */
+const maturity = (p: any) => Boolean(p?.mature);
 
 function start() {
   const id = card.value?.id;
@@ -125,7 +130,7 @@ async function invite() {
         </div>
         <nav class="quick">
           <a class="qlink" href="/"><Icon name="help" :size="15" /> 经典界面</a>
-          <button><Icon name="book" :size="15" /> 题库</button>
+          <button @click="openPicker"><Icon name="book" :size="15" /> 题库</button>
         </nav>
         <div class="me">
           <div class="avatar">{{ initial(me.name) }}</div>
@@ -246,12 +251,15 @@ async function invite() {
                 <span>模式 <Icon name="help" :size="11" style="opacity:.5" /></span>
                 <select class="mini" :value="local.ruleset" :disabled="!isHost" @change="onRuleset">
                   <option value="standard">经典</option>
-                  <option value="explore">探索（免罚 + 2 次免费方向）</option>
+                  <option value="explore">探索</option>
                 </select>
               </label>
               <div class="setting-note">
-                第 {{ roundIndex }}/{{ local.rounds }} 碗；
+                第 {{ roundIndex }}/{{ local.rounds }} 碗 ·
                 {{ notReady.length ? `${notReady.length} 人未准备` : "全员已准备" }}
+                <template v-if="local.ruleset === 'explore'">
+                  · 探索局：无效提问不扣分，前 2 次方向免费
+                </template>
               </div>
             </div>
           </section>
@@ -343,22 +351,48 @@ async function invite() {
       <div class="modal-card wide">
         <header>
           <h3>选一碗汤</h3>
+          <span class="pick-count">{{ S.puzzles.length }} 碗可选</span>
           <button class="close" @click="pickerOpen = false"><Icon name="x" :size="16" /></button>
         </header>
-        <ul class="picklist">
-          <li v-for="item in S.puzzles" :key="item.id" @click="choose(item)" :class="{ on: item.id === card?.id }">
-            <div class="pick-main">
-              <b>{{ item.title }}</b>
-              <div class="pick-tags">
-                <span class="tag">{{ item.series }}</span>
-                <span class="tag mute">{{ item.tone }}</span>
-                <span class="tag mute">难度 {{ item.difficulty }}</span>
+
+        <div class="pick-body">
+          <ul class="picklist" @mouseleave="hovering = null">
+            <li
+              v-for="item in S.puzzles" :key="item.id"
+              :class="{ on: item.id === card?.id, hover: hovering?.id === item.id }"
+              tabindex="0"
+              @mouseenter="hovering = item"
+              @focus="hovering = item"
+              @click="choose(item)"
+            >
+              <div class="pick-main">
+                <b>{{ item.title }}</b>
+                <span v-if="item.series" class="tag">{{ item.series }}</span>
+                <span v-if="item.tone" class="tag mute">{{ item.tone }}</span>
               </div>
-            </div>
-            <p>{{ surfaceText(item).slice(0, 46) }}…</p>
-          </li>
-          <li v-if="!S.puzzles.length" class="pick-empty">题库里暂时没有能用的汤</li>
-        </ul>
+              <p>{{ surfaceText(item).slice(0, 40) }}…</p>
+            </li>
+            <li v-if="!S.puzzles.length" class="pick-empty">题库里暂时没有能用的汤</li>
+          </ul>
+
+          <aside class="pick-detail" :class="{ empty: !hovering }">
+            <template v-if="hovering">
+              <h4>《{{ hovering.title }}》</h4>
+              <div class="d-tags">
+                <span v-for="t in [hovering.series, hovering.tradition, hovering.tone].filter(Boolean)" :key="t" class="tag">{{ t }}</span>
+                <span v-if="hovering.difficulty" class="tag warn">难度 {{ hovering.difficulty }} / 5</span>
+                <span v-if="hovering.per_player" class="tag mute">基准 {{ hovering.per_player }} 问</span>
+              </div>
+              <p v-if="hovering.type" class="d-type">类型 · {{ hovering.type }}</p>
+              <p v-if="maturity(hovering)" class="d-warn">⚠ 题材偏重，可按同桌偏好换题。</p>
+              <div class="d-surface">
+                <p v-for="(line, i) in surfaceLines(hovering)" :key="i">{{ line }}</p>
+              </div>
+              <button class="btn primary wide" @click="choose(hovering)">就这一碗</button>
+            </template>
+            <p v-else class="d-idle">把鼠标放到左边的汤上<br />这里会显示它的完整汤面</p>
+          </aside>
+        </div>
       </div>
     </div>
   </div>
@@ -544,8 +578,8 @@ async function invite() {
 .settings { flex: none; }
 .controls {
   display: grid;
-  grid-template-columns: 120px 150px minmax(0, 1fr) 168px;
-  gap: 20px; padding: 12px 20px 16px;
+  grid-template-columns: 116px 148px minmax(190px, 280px);
+  gap: 10px 20px; padding: 12px 20px 14px;
   align-items: start;
 }
 .controls > label { display: flex; flex-direction: column; gap: 6px; font-size: 11px; color: var(--text-mute); }
@@ -631,20 +665,45 @@ legend { font-size: 11px; color: var(--text-mute); display: flex; align-items: c
 .soup-empty .btn { padding: 8px 16px; font-size: 12px; }
 .qlink { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 8px; font-size: 12px; color: var(--text-dim); }
 .qlink:hover { color: var(--text); background: rgba(197,181,154,.07); }
-.setting-note { font-size: 11px; color: var(--text-mute); align-self: end; padding-bottom: 6px; }
+.setting-note {
+  grid-column: 1 / -1;
+  font-size: 11px; line-height: 1.7; color: var(--text-mute);
+  border-top: 1px dashed rgba(197,181,154,.1); padding-top: 8px;
+}
 .radios input:disabled { opacity: .5; }
 .modal { position: fixed; inset: 0; z-index: 130; display: grid; place-items: center; background: rgba(4,5,6,.74); backdrop-filter: blur(4px); }
 .modal-card { width: 420px; max-height: 70vh; display: flex; flex-direction: column; background: #12171a; border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: 0 30px 70px rgba(0,0,0,.7); }
+.modal-card.wide { width: min(900px, 94vw); max-height: 78vh; }
 .modal-card header { display: flex; align-items: center; padding: 14px 18px; border-bottom: 1px solid var(--line); }
 .modal-card h3 { font-size: 15px; color: #eee5d6; letter-spacing: .08em; }
+.pick-count { margin-left: 10px; font-size: 11px; color: var(--text-mute); }
 .modal-card .close { margin-left: auto; color: var(--text-mute); }
-.picklist { flex: 1; overflow: auto; padding: 8px; }
-.picklist li { padding: 11px 12px; border-radius: 9px; cursor: pointer; border: 1px solid transparent; }
-.picklist li:hover { background: rgba(197,181,154,.06); border-color: var(--line); }
+.pick-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 336px minmax(0, 1fr); }
+.picklist { overflow: auto; padding: 8px; border-right: 1px solid var(--line); }
+.picklist li { padding: 11px 12px; border-radius: 9px; cursor: pointer; border: 1px solid transparent; outline: none; }
+.picklist li:hover, .picklist li.hover { background: rgba(197,181,154,.07); border-color: var(--line); }
 .picklist li.on { border-color: rgba(166,42,47,.55); background: rgba(122,22,26,.2); }
 .pick-main { display: flex; align-items: center; gap: 8px; }
 .pick-main b { font-size: 13px; font-weight: 500; color: #e4dbcb; }
 .pick-tags { display: flex; gap: 5px; }
 .picklist p { font-size: 11px; color: var(--text-mute); margin-top: 4px; }
 .pick-empty { text-align: center; color: var(--text-mute); font-size: 12px; padding: 24px; }
+
+/* 悬停详情：右侧常驻面板，不跟着鼠标跑，避免遮挡列表 */
+.pick-detail { padding: 16px 20px 18px; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
+.pick-detail.empty { display: grid; place-items: center; }
+.d-idle { font-size: 12px; color: var(--text-mute); text-align: center; line-height: 2; }
+.pick-detail h4 { font-size: 19px; letter-spacing: .06em; color: #f2e8d8; }
+.d-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.d-type { font-size: 11.5px; color: var(--text-dim); }
+.d-warn { font-size: 11.5px; color: #e0b06a; }
+.d-surface {
+  flex: 1; min-height: 90px;
+  padding: 12px 14px; border-radius: 8px;
+  background: rgba(11,13,15,.5); border: 1px solid var(--line);
+  font-size: 12.5px; line-height: 1.95; color: #b8b1a3;
+  overflow: auto;
+}
+.d-surface p + p { margin-top: 8px; }
+.pick-detail .btn.wide { margin: 0; padding: 10px; font-size: 12.5px; }
 </style>

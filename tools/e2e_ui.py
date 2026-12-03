@@ -178,6 +178,22 @@ async def main():
         # ---------- 5. 选汤开局 ----------
         await click_text(cdp, "button", "抽取汤题")
         await asyncio.sleep(1.5)
+        # 悬停第一篇，右侧应出现详细汤面
+        await cdp.js("""(() => {
+          const li = document.querySelector('.picklist li:not(.pick-empty)');
+          if (!li) return 'none';
+          li.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+          return 'ok';
+        })()""")
+        await asyncio.sleep(0.8)
+        detail = await cdp.js("""(() => ({
+          title: document.querySelector('.pick-detail h4')?.textContent ?? '',
+          lines: document.querySelectorAll('.d-surface p').length,
+          tags: document.querySelectorAll('.d-tags .tag').length,
+        }))()""")
+        check("选汤悬停显示详情", detail["lines"] > 0 and "《" in (detail["title"] or ""),
+              f'{detail["title"]} / {detail["lines"]} 段 / {detail["tags"]} 个标签')
+        await cdp.shot("03a-picker-detail.png")
         picked = await cdp.js("""(() => {
           const li = document.querySelector('.picklist li:not(.pick-empty)');
           if (!li) return 'none'; li.click(); return li.querySelector('b')?.textContent ?? 'ok';
