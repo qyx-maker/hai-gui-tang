@@ -11,6 +11,8 @@
 
   const S = {
     token: localStorage.getItem("hgt.token") || "",
+    guest: null,
+    invitedRoom: null,
     me: null,
     ws: null,
     roomReady: false,
@@ -24,6 +26,7 @@
     lastSeq: 0,
     composeMode: "ask",
     replyClue: null,
+    discussionRefs: [],
     surfaceQuote: null,
     mechanismMode: "ask",
     readingReturn: null,
@@ -45,12 +48,13 @@
   /* ---------------- 网络 ---------------- */
 
   async function api(path, { method = "GET", body, signal } = {}) {
+    const token = S.token || S.guest?.token;
     const res = await fetch(path, {
       method,
       signal,
       headers: {
         "content-type": "application/json",
-        ...(S.token ? { authorization: "Bearer " + S.token } : {}),
+        ...(token ? { authorization: "Bearer " + token } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
     });
@@ -364,7 +368,7 @@
   }
 
   async function boot() {
-    if (!S.token) return show("auth");
+    if (!S.token) return openInvite();
     showBoot("正在恢复登录…");
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
@@ -374,7 +378,7 @@
       if (error.status === 401 || error.status === 403) {
         S.token = "";
         localStorage.removeItem("hgt.token");
-        show("auth");
+        await openInvite();
       } else {
         showBoot("暂时连不上服务器。", true);
       }
@@ -395,6 +399,99 @@
   }
 
   $("#bootRetry").onclick = boot;
+
+  function invitation() {
+    const url = new URL(location.href);
+    const code = url.searchParams.get("room")?.trim().toLowerCase();
+    if (!/^[a-z0-9]{6}$/.test(code)) return null;
+    return {code, invite: new URLSearchParams(url.hash.slice(1)).get("guest") || ""};
+  }
+
+  function clearInvitation() {
+    const url = new URL(location.href);
+    url.searchParams.delete("room");
+    if (new URLSearchParams(url.hash.slice(1)).has("guest")) url.hash = "";
+    history.replaceState(null, "", url);
+  }
+
+  function guestStatus(text) {
+    $("#guestJoinStatus").textContent = text;
+    $("#guestJoinStatus").hidden = !text;
+  }
+
+  async function openInvite({restore = true, message = ""} = {}) {
+    const link = invitation();
+    show("auth");
+    $("#accountAuth").hidden = false;
+    $("#guestJoinForm").hidden = true;
+    guestStatus(message || (link ? "登录后可直接进入邀请的房间。" : ""));
+    if (!link?.invite) return;
+    if (restore) {
+      try {
+        const saved = JSON.parse(sessionStorage.getItem("hgt.guest"));
+        if (saved?.code === link.code && saved.token) {
+          S.guest = saved;
+          enterRoom(link.code, "", "", {reconnecting: true});
+          return;
+        }
+      } catch {
+        sessionStorage.removeItem("hgt.guest");
+      }
+    }
+    guestStatus(message || "正在检查邀请…");
+    try {
+      const room = await api(`/api/invites/${link.code}/preview`, {method: "POST", body: {invite: link.invite}});
+      if (S.view !== "auth" || S.token) return;
+      $("#guestJoinTitle").textContent = `加入「${room.name}」`;
+      $("#guestPassword").value = "";
+      $("#guestPasswordRow").hidden = !room.has_password;
+      $("#guestPassword").required = room.has_password;
+      $("#guestJoinForm").hidden = false;
+      $("#accountAuth").hidden = true;
+      guestStatus(message);
+    } catch (error) {
+      if (!S.token && S.view === "auth") guestStatus(error.message);
+    }
+  }
+
+  function leaveGuest(message) {
+    closeWs();
+    S.guest = null;
+    S.me = null;
+    S.room = null;
+    S.state = null;
+    S.lastKey = "";
+    sessionStorage.removeItem("hgt.guest");
+    openInvite({restore: false, message});
+  }
+
+  $("#guestAccount").onclick = () => {
+    $("#guestJoinForm").hidden = true;
+    $("#accountAuth").hidden = false;
+    $("#authUser").focus();
+  };
+  $("#guestJoinForm").onsubmit = async (event) => {
+    event.preventDefault();
+    const link = invitation();
+    if (!link?.invite || S.token) return;
+    const button = $("#guestJoinGo");
+    button.disabled = true;
+    guestStatus("正在加入…");
+    try {
+      const {token} = await api(`/api/invites/${link.code}/join`, {method: "POST", body: {
+        invite: link.invite, nickname: $("#guestNickname").value.trim(), password: $("#guestPassword").value,
+      }});
+      if (S.token) return;
+      S.guest = {code: link.code, token};
+      sessionStorage.setItem("hgt.guest", JSON.stringify(S.guest));
+      $("#guestPassword").value = "";
+      enterRoom(link.code, "", "");
+    } catch (error) {
+      guestStatus(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  };
 
   let presenceSocket = null;
   let presenceRetry = null;
@@ -461,16 +558,14 @@
     $("#feed").innerHTML = "";
     $("#whoTag").textContent = S.me.username + (S.me.role === "admin" ? " · 管理员" : "");
     $("#adminBtn").hidden = S.me.role !== "admin";
-    const url = new URL(location.href);
-    const code = url.searchParams.get("room");
-    const invited = /^[a-z0-9]{6}$/.test(code);
-    if (invited) {
-      url.searchParams.delete("room");
-      history.replaceState(null, "", url);
-    }
+    const link = invitation();
+    const invited = !!link;
     show("home");
     const loading = showHomeMode(invited ? "hall" : mode);
-    if (invited) openPwd(null, code);
+    if (invited) {
+      S.invitedRoom = link.code;
+      enterRoom(link.code, "", "", {invited: true});
+    }
     await loading;
   }
 
@@ -758,12 +853,65 @@
     (r || code ? $("#pwdInput") : $("#joinCode")).focus();
   }
 
-  $("#roomInvite").onclick = () => {
+  function renderInviteLink(guestInvite) {
     const url = new URL("/", location.href);
     url.searchParams.set("room", S.room.code);
+    if (guestInvite) url.hash = new URLSearchParams({guest: guestInvite});
     $("#roomInviteLink").value = url.href;
+    $("#roomGuestEnabled").checked = !!guestInvite;
+    $("#roomInviteAccess").textContent = guestInvite
+      ? "朋友可以直接用昵称加入。有房间口令时仍需输入。"
+      : "朋友使用正式账号加入；首次注册需等待批准。";
+    $("#roomInviteShare").hidden = !navigator.share;
+  }
+
+  $("#roomInvite").onclick = async () => {
+    const room = S.room;
+    renderInviteLink(null);
     $("#roomInviteStatus").textContent = "";
+    $("#roomGuestSetting").hidden = !room.canAuthor;
+    $("#roomGuestEnabled").disabled = true;
+    $("#roomInviteCopy").disabled = !!room.canAuthor;
+    $("#roomInviteShare").disabled = !!room.canAuthor;
     $("#roomInviteDialog").showModal();
+    if (!room.canAuthor) return;
+    try {
+      const {invite} = await api(`/api/rooms/${room.code}/guest-invite`);
+      if (S.room?.code === room.code) renderInviteLink(invite);
+    } catch (error) {
+      $("#roomInviteStatus").textContent = error.message;
+    } finally {
+      $("#roomGuestEnabled").disabled = false;
+      $("#roomInviteCopy").disabled = false;
+      $("#roomInviteShare").disabled = false;
+    }
+  };
+
+  $("#roomGuestEnabled").onchange = async (event) => {
+    const box = event.target;
+    box.disabled = true;
+    $("#roomInviteCopy").disabled = true;
+    $("#roomInviteShare").disabled = true;
+    try {
+      const {invite} = await api(`/api/rooms/${S.room.code}/guest-invite`, {method: "PUT", body: {enabled: box.checked}});
+      renderInviteLink(invite);
+      $("#roomInviteStatus").textContent = invite ? "访客链接已更新" : "访客已关闭";
+    } catch (error) {
+      box.checked = !box.checked;
+      $("#roomInviteStatus").textContent = error.message;
+    } finally {
+      box.disabled = false;
+      $("#roomInviteCopy").disabled = false;
+      $("#roomInviteShare").disabled = false;
+    }
+  };
+
+  $("#roomInviteShare").onclick = async () => {
+    try {
+      await navigator.share({title: "海龟汤 · 好友推理派对", url: $("#roomInviteLink").value});
+    } catch (error) {
+      if (error.name !== "AbortError") $("#roomInviteStatus").textContent = "可以改用复制链接";
+    }
   };
 
   $("#roomInviteCopy").onclick = async () => {
@@ -810,14 +958,14 @@
     }
   }
 
-  function enterRoom(code, password, name, {tutorialId = null, reconnecting = false, proof = "", restoring = false} = {}) {
+  function enterRoom(code, password, name, {tutorialId = null, reconnecting = false, proof = "", restoring = false, invited = false} = {}) {
     closeWs();
     $("#roomConnection").hidden = !reconnecting;
-    S.room = { code, password, name, tutorialId, proof };
+    S.room = { code, password, name, tutorialId, proof, invited };
     S.leaving = false;
     const proto = location.protocol === "https:" ? "wss" : "ws";
     const ws = new WebSocket(
-      `${proto}://${location.host}/ws?token=${encodeURIComponent(S.token)}`
+      `${proto}://${location.host}/ws?token=${encodeURIComponent(S.token || S.guest?.token || "")}`
     );
     S.ws = ws;
     const restoreTimeout = restoring ? setTimeout(() => {
@@ -844,6 +992,10 @@
       clearTimeout(restoreTimeout);
       S.ws = null;
       S.roomReady = false;
+      if (S.guest && (!reconnecting && S.view === "auth" || event.code === 4002 || event.code === 4003 || event.code === 4401)) {
+        leaveGuest("暂时未能进入房间，请检查邀请后重试。");
+        return;
+      }
       if (restoring && S.view === "boot") {
         showBoot("暂时无法回到房间。", true);
         return;
@@ -872,6 +1024,11 @@
             enterRoom(room.code, room.password, room.name, {reconnecting: true, proof: room.proof});
           }
         }, 2000);
+      } else if (S.guest && S.view === "auth") {
+        leaveGuest("上次访客会话已结束，可以重新加入。");
+      } else if (invited && S.view === "home") {
+        openPwd(null, code);
+        $("#pwdMsg").textContent = "连接中断，请重试";
       }
     };
   }
@@ -883,9 +1040,10 @@
         break;
       case "entered":
         S.room = { ...S.room, code: msg.room, name: msg.name, practice: !!msg.practice, canAuthor: !!msg.can_author, proof: msg.resume || "" };
-        if (!S.room.practice) {
+        if (!S.guest && !S.room.practice) {
           const { code, name, proof } = S.room;
           localStorage.setItem(lastRoomKey(), JSON.stringify({ code, name, proof }));
+          if (invitation()?.code === code) clearInvitation();
         }
         S.puzzles = null;
         $("#puzzleList").replaceChildren();
@@ -895,6 +1053,8 @@
           for (const [suffix] of catalogFilters) $(`#lobby${suffix}`).value = "";
         }
         $("#roomTag").textContent = " " + msg.name;
+        $("#roomFriends").hidden = !!S.guest;
+        $("#gameFeedbackBtn").hidden = !!S.guest;
         $("#pwdModal").hidden = true;
         if (!restoring && S.view !== "creator") show("game");
         break;
@@ -924,6 +1084,17 @@
         }
         break;
       case "error":
+        if (S.guest && !S.roomReady) {
+          leaveGuest(msg.message);
+          break;
+        }
+        if (S.room?.invited && !S.roomReady) {
+          const code = S.room.code;
+          closeWs();
+          openPwd(null, code);
+          $("#pwdMsg").textContent = msg.code === "room_password" ? "请输入朋友发来的房间口令" : msg.message;
+          break;
+        }
         if (reconnecting && !S.roomReady) {
           const code = S.room?.code;
           const requestPassword = restoring && msg.code === "room_password";
@@ -940,6 +1111,10 @@
         }
         break;
       case "kicked":
+        if (S.guest) {
+          leaveGuest(msg.message || "访客会话已结束");
+          break;
+        }
         toast(msg.message || "你被移出了房间");
         S.leaving = true;
         closeWs();
@@ -947,6 +1122,10 @@
         enterHome();
         break;
       case "left":
+        if (S.guest) {
+          leaveGuest("你已离开房间");
+          break;
+        }
         const mode = S.room?.practice ? "tutorial" : "hall";
         S.leaving = true;
         closeWs();
@@ -1290,6 +1469,7 @@
       $("#revealBox").hidden = true;
       S.composeMode = "ask";
       S.replyClue = null;
+      S.discussionRefs = [];
       S.surfaceQuote = null;
       S.retryQuestion = null;
       S.mechanismMode = "ask";
@@ -1306,6 +1486,7 @@
     budgetTag.textContent = s.budget
       ? `${s.asks_used} / ${s.budget} 问${s.cap ? ` · 每人≤${s.cap}` : ""}`
       : "";
+    if (s.guest_round) budgetTag.textContent += " · 休闲局";
     renderHeaderBtn();
     renderRoomRoster(s);
     renderRoomAmbience(s);
@@ -1321,7 +1502,10 @@
     const roundTitle = $("#roundTitle");
     roundTitle.hidden = $("#surfaceOpen").hidden;
     roundTitle.textContent = roundTitle.hidden ? "" : (s.mechanism || s.card).title;
-    if (changed) setRoundSurface(false);
+    if (changed) {
+      const firstQuestion = !ownSeat()?.asks && !(S.privateRound.questions || []).length;
+      setRoundSurface(s.phase === "playing" && !s.mechanism && firstQuestion && (!!S.guest || s.room === S.invitedRoom));
+    }
     $("#roundSurface").dataset.canCite = String(canCiteSurface());
     $("#roomSideOpen").hidden = !!s.mechanism;
     if (!s.mechanism) $("#mechanismComposer").hidden = true;
@@ -1580,6 +1764,7 @@
     $("#mechanismPending").textContent = waiting ? `${hostName}正在回应你。你仍可操作场景或讨论。`
       : s.mechanism.explain_ending ? "提交结论时，写下你们的推理和依据。" : "";
     $("#mechanismForm button[value='ask']").textContent = `对${hostName}说`;
+    $("#mechanismStarter").textContent = (S.privateRound.questions || []).length ? "怎么开口？" : "开始第一问";
     $("#mechanismForm button[value='submit']").textContent = s.mechanism.ending_button;
     $("#mechanismForm button[value='submit']").hidden = !!timeline.length;
     $("#mechanismTimelineSubmit").textContent = s.mechanism.ending_button;
@@ -1803,6 +1988,7 @@
       body.dataset.roundId = result.round_id;
       body.replaceChildren(el("p", "round-result-label",
         `《${result.title}》 · ${result.solved ? "已通关 · " : ""}局内 ${result.score} 分`));
+      if (result.assist_score) body.append(el("p", "round-result-label", `思路助攻 +${result.assist_score}`));
       if (result.status === "ranked") {
         const { current, before, avg } = result.rank;
         const advancement = before === current.name ? current.name : `${before} → ${current.name}`;
@@ -1815,7 +2001,7 @@
           el("strong", "round-result-total", `排位贡献 ${result.total} / 20`),
           el("p", "round-result-split", [
             `必解点 ${result.breakdown.discovery}`, `问法 ${result.breakdown.quality}`,
-            `讨论 ${result.breakdown.talk}`, `完赛 ${result.breakdown.completion}`,
+            `讨论与助攻 ${result.breakdown.talk}`, `完赛 ${result.breakdown.completion}`,
           ].join(" · ")),
           el("p", "round-result-rank", advancement),
           el("p", "round-result-label", progress),
@@ -1823,6 +2009,8 @@
       } else {
         const reasons = {
           gave_up: "本局已放弃，排位场次保持不变。",
+          guest: "访客积分仅在本局显示。",
+          guest_round: "本桌有访客，已保存普通战绩。",
           replay: "已知汤底或作者复玩，本次只计局内积分。",
           no_contribution: "本局没有有效推理贡献，排位场次保持不变。",
           ended_early: "房主提前结束，本局只记普通战绩。",
@@ -1943,6 +2131,7 @@
     $("#keyboardMembers").hidden = roster.hidden;
     if (roster.hidden) return;
     $("#prankSetting").hidden = !!s.mechanism || S.me?.id !== s.host;
+    $("#roomInvite").hidden = !!S.guest;
     $("#prankEnabled").checked = !!s.pranks_enabled;
     const online = s.players.filter((p) => p.online);
     const label = `${online.length} 人在房`;
@@ -1960,10 +2149,18 @@
       const labels = [
         p.id === s.host && "房主",
         p.id === S.me?.id && "我",
+        p.guest && "访客",
         !p.online && "未连接房间",
         p.online && p.watching && "旁观",
       ].filter(Boolean);
       if (labels.length) member.appendChild(el("span", "room-member-label", labels.join(" · ")));
+      if (p.guest && S.me?.id === s.host && !S.guest) {
+        const remove = el("button", "ghost", "移除");
+        remove.type = "button";
+        remove.dataset.removeGuest = p.id;
+        remove.setAttribute("aria-label", `移除访客 ${p.name}`);
+        member.append(remove);
+      }
       return member;
     }));
     if ($("#keyboardMembersDialog").open) updateKeyboardMembers();
@@ -1971,6 +2168,15 @@
 
   function updateKeyboardMembers() {
     $("#keyboardMembersList").replaceChildren(...[...$("#roomMembers").children].map((row) => row.cloneNode(true)));
+  }
+
+  for (const list of [$("#roomMembers"), $("#keyboardMembersList")]) {
+    list.onclick = (event) => {
+      const button = event.target.closest("[data-remove-guest]");
+      if (button && send({type: "remove_guest", player_id: button.dataset.removeGuest})) {
+        $("#roomInviteDialog").close();
+      }
+    };
   }
 
   $("#keyboardMembers").onclick = () => {
@@ -2317,6 +2523,9 @@
       if (item.repeat) top.appendChild(el("span", "dim small", "· 这条问过了"));
       box.appendChild(top);
       if (item.reply) box.appendChild(quotedClue(item.reply));
+      for (const reference of item.discussion_refs || []) {
+        if (reference.seq !== item.reply?.seq) box.appendChild(quotedClue(reference));
+      }
       if (item.surface_quote) box.appendChild(quotedSurface(item.surface_quote));
       box.appendChild(el("div", "q", item.q));
 
@@ -2329,6 +2538,9 @@
       }
       if (!S.room?.practice) row.append(reviewControl(item));
       box.appendChild(row);
+      if (item.discussion_credits?.length) {
+        box.appendChild(el("div", "note", `思路助攻 · ${item.discussion_credits.map(credit => `${credit.name} +1`).join("、")}`));
+      }
 
       if (item.split) box.appendChild(el("div", "split", item.split));
       if (item.comment) {
@@ -2601,7 +2813,8 @@
     reference.hidden = !clue;
     const mechanism = S.state.mechanism;
     const choices = clue ? [
-      [mechanism ? `追问${mechanism.host_name}` : "追问主持人", "ask", ""], ["和队友聊这条", "talk", ""],
+      [mechanism ? `追问${mechanism.host_name}` : clue.kind === "talk" ? "引用讨论来提问" : "追问主持人", "ask", ""],
+      ["和队友聊这条", "talk", ""],
     ] : mechanism ? [
       ["问眼前的角色是谁", "ask", "你是谁？"],
       ["问问在场能做什么", "ask", "我们可以先查看哪件东西？"],
@@ -2621,8 +2834,13 @@
       button.disabled = mode === "ask" && (mechanism ? waiting : !S.privateRound.asks_available);
       button.onclick = () => {
         if (inputIsBlocked()) return;
+        const citeDiscussion = !mechanism && mode === "ask" && clue?.kind === "talk";
+        if (citeDiscussion && !S.discussionRefs.some(ref => ref.seq === clue.seq)) {
+          if (S.discussionRefs.length >= 3) return toast("每问最多引用三条讨论");
+          S.discussionRefs.push(clue);
+        }
         $("#starterDialog").close();
-        S.replyClue = clue;
+        if (!citeDiscussion) S.replyClue = clue;
         const input = $(mechanism ? "#mechanismInput" : "#askInput");
         if (!input.value) input.value = sample;
         if (mechanism) {
@@ -2776,6 +2994,7 @@
           input.value = question.text;
           S.retryQuestion = question;
           S.replyClue = question.reply || null;
+          S.discussionRefs = question.discussion_refs || [];
           S.surfaceQuote = question.surface_quote || null;
           tracker.open = false;
           if (s.mechanism) {
@@ -2808,11 +3027,33 @@
     $("#composeInput").hidden = !canPlay;
     $("#composeActions").hidden = !canPlay;
     $("#starterOpen").hidden = !canJoinConversation() || blocked;
+    $("#starterOpen").textContent = !seat?.asks && !(S.privateRound.questions || []).length ? "开始第一问" : "怎么开口？";
     $("#talkBtn").disabled = blocked;
     $("#guessBtn").disabled = blocked;
     $("#groupToggle").disabled = blocked;
     $("#replyDraft").hidden = !canPlay || !S.replyClue || S.composeMode === "guess";
     $("#replyDraftLabel").textContent = S.replyClue ? referenceLabel(S.replyClue) : "";
+    const discussions = $("#discussionDraft");
+    discussions.hidden = !canPlay || S.composeMode !== "ask" || !S.discussionRefs.length;
+    const refsKey = JSON.stringify([s.round_id, S.discussionRefs.map(ref => ref.seq)]);
+    if (discussions.dataset.key !== refsKey) {
+      discussions.dataset.key = refsKey;
+      discussions.replaceChildren(...S.discussionRefs.map(ref => {
+        const draft = el("div", "reply-draft");
+        const label = el("span", "", referenceLabel(ref));
+        label.title = label.textContent;
+        const remove = el("button", "ghost", "移除讨论");
+        remove.type = "button";
+        remove.setAttribute("aria-label", `移除 ${referenceLabel(ref)}`);
+        remove.onclick = () => {
+          S.discussionRefs = S.discussionRefs.filter(item => item.seq !== ref.seq);
+          renderComposer(S.state);
+          $("#askInput").focus({preventScroll: true});
+        };
+        draft.append(label, remove);
+        return draft;
+      }));
+    }
     $("#surfaceDraft").hidden = !canPlay || !S.surfaceQuote || S.composeMode === "guess";
     $("#surfaceDraftLabel").textContent = S.surfaceQuote ? `汤面 · ${S.surfaceQuote.text}` : "";
     const giveUp = $("#giveUpBtn");
@@ -2833,7 +3074,7 @@
 
     if (S.composeMode === "talk") {
       line.appendChild(el("b", "", "讨论区。"));
-      line.appendChild(document.createTextNode("讨论不耗问数。觉得哪句有价值，点它右上角的「值得一判」。"));
+      line.appendChild(document.createTextNode("讨论不耗问数。队友引用你的思路问出新事实时，可以获得助攻。"));
       $("#askInput").disabled = blocked;
       $("#askBtn").disabled = blocked || !S.roomReady;
       $("#askInput").placeholder = compactRoom.matches ? "说说你的思路" : "说说你的思路，比如「这两条线索可能是一回事」";
@@ -2848,9 +3089,14 @@
     if (guessing) {
       line.textContent = "答案只交给主持人；共同作答时，受邀队友可以先确认。";
     } else if (available > 0) {
-      line.textContent = `你还可提交 ${available} 问。`;
+      line.textContent = !seat.asks && (S.guest || S.room.code === S.invitedRoom)
+        ? "先读汤面，挑一个反常细节问「是不是」。"
+        : `你还可提交 ${available} 问。`;
     } else {
       line.textContent = s.asks_pending ? "剩余问数正在判定。你也可以先讨论或交答案。" : "提问次数已用完，可以讨论或交答案。";
+    }
+    if (!guessing && S.privateRound.assist_score) {
+      line.append(document.createTextNode(` 思路助攻 +${S.privateRound.assist_score}`));
     }
 
     const canSend = !blocked && (guessing || available > 0);
@@ -3641,6 +3887,8 @@
     $("#managedRoomPassword").value = "";
     $("#clearRoomPassword").checked = false;
     $("#clearRoomPassword").disabled = !room.has_password;
+    $("#managedRoomGuests").checked = !!room.guests_allowed;
+    $("#managedRoomGuests").disabled = room.status !== "active";
     $("#roomManageMsg").textContent = "";
     $("#roomManageClose").textContent = "关闭房间";
     $("#roomManageCreator").hidden = room.mode === "mechanism";
@@ -3651,6 +3899,26 @@
     if (S.view === "admin") loadAdmin();
     else loadRooms();
   }
+
+  $("#managedRoomGuests").onchange = async (event) => {
+    const box = event.target;
+    const room = S.managedRoom;
+    if (!room) return;
+    box.disabled = true;
+    try {
+      const {invite} = await api(`/api/rooms/${room.code}/guest-invite`, {method: "PUT", body: {enabled: box.checked}});
+      room.guests_allowed = !!invite;
+      if (S.managedRoom === room) $("#roomManageMsg").textContent = invite ? "已开启访客加入" : "已关闭访客加入";
+      refreshManagedRooms();
+    } catch (error) {
+      if (S.managedRoom === room) {
+        box.checked = !!room.guests_allowed;
+        $("#roomManageMsg").textContent = error.message;
+      }
+    } finally {
+      if (S.managedRoom === room) box.disabled = false;
+    }
+  };
 
   $("#roomManageCancel").onclick = () => {
     $("#roomManageModal").hidden = true;
@@ -3740,8 +4008,10 @@
 
   function setMode(m) {
     S.composeMode = m;
+    if (m === "ask" && S.discussionRefs.length && S.replyClue?.kind === "talk") S.replyClue = null;
     if (m === "guess") {
       S.replyClue = null;
+      S.discussionRefs = [];
       S.surfaceQuote = null;
     }
     if (m !== "guess") {
@@ -3767,6 +4037,7 @@
       if (payload.type === "ask") {
         payload.round_id = S.state.round_id;
         if (text === S.retryQuestion?.text) payload.retry_id = S.retryQuestion.id;
+        if (S.discussionRefs.length) payload.discussion_refs = S.discussionRefs.map(ref => ref.seq);
       }
       if (payload.type !== "guess" && S.replyClue) {
         payload.reply_to = S.replyClue.seq;
@@ -3781,9 +4052,11 @@
     input.value = "";
     input.style.height = "auto";
     S.replyClue = null;
+    S.discussionRefs = [];
     S.surfaceQuote = null;
     S.retryQuestion = null;
     $("#replyDraft").hidden = true;
+    $("#discussionDraft").hidden = true;
     $("#surfaceDraft").hidden = true;
     if (S.composeMode === "guess") setMode("ask");
   }
@@ -4358,7 +4631,7 @@
 
   async function openPlayerCard(r) {
     const uid = Number(String(r.id || "").replace(/^u/, ""));
-    if (!uid) return toast("这个玩家没有账号");
+    if (!uid || uid < 0 || S.guest) return toast("访客模式不提供账号简档");
     try {
       const { profile } = await api(`/api/players/${uid}/profile`);
       $("#pmName").textContent = profile.username;

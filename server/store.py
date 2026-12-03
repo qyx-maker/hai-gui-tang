@@ -97,6 +97,7 @@ rooms = Table(
     Column("pass_salt", String(64)),
     Column("status", String(16), nullable=False, default="pending"),
     Column("pranks_enabled", Integer, nullable=False, server_default="0"),
+    Column("guest_invite", String(64)),
     Column("mode", String(16), nullable=False, server_default="classic"),
     Column("created_at", Float, nullable=False),
 )
@@ -298,7 +299,8 @@ def _migrate(eng) -> None:
         ],
     )
     _add("rooms", [("pranks_enabled", "INTEGER NOT NULL DEFAULT 0"),
-                   ("mode", "VARCHAR(16) NOT NULL DEFAULT 'classic'")])
+                   ("mode", "VARCHAR(16) NOT NULL DEFAULT 'classic'"),
+                   ("guest_invite", "VARCHAR(64)")])
 
 
 def _row(r) -> dict | None:
@@ -688,6 +690,7 @@ _ROOM_SELECT = select(
     rooms.c.pass_salt,
     rooms.c.status,
     rooms.c.pranks_enabled,
+    rooms.c.guest_invite,
     rooms.c.mode,
     rooms.c.created_at,
     users.c.username.label("host_name"),
@@ -740,6 +743,15 @@ def set_room_pranks(code: str, enabled: bool) -> None:
         if not c.execute(update(rooms).where(rooms.c.code == code, rooms.c.status == "active")
                          .values(pranks_enabled=int(enabled))).rowcount:
             raise ValueError("房间未开放")
+
+
+def set_guest_invite(code: str, actor_id: int, invite: str | None) -> None:
+    with engine().begin() as c:
+        updated = c.execute(update(rooms).where(rooms.c.code == code, rooms.c.status == "active")
+                            .values(guest_invite=invite))
+        if not updated.rowcount:
+            raise ValueError("房间未开放")
+        c.execute(insert(audit_log).values(at=time.time(), actor_id=actor_id, action="room_guest_invite", detail=code))
 
 
 def check_room_password(row: dict, password: str) -> bool:
@@ -903,7 +915,7 @@ def puzzle_seen_counts(user_ids: list[int], puzzle_ids: list[str]) -> dict[str, 
 
 def record_puzzle_reveals(puzzle_id: str, user_ids: list[int], round_id: str) -> None:
     with engine().begin() as c:
-        for uid in sorted(set(user_ids)):
+        for uid in sorted({uid for uid in user_ids if uid > 0}):
             # 按账号串行记录，SQLite 和 MySQL 都只保留第一次看到汤底的来源。
             c.execute(update(users).where(users.c.id == uid).values(id=users.c.id))
             existing = c.scalar(select(puzzle_reveals.c.first_round_id).where(

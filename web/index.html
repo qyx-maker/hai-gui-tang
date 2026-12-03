@@ -18,7 +18,21 @@
     <div class="shell">🐢</div>
     <h1>海龟汤</h1>
     <p class="sub">和朋友一起问出真相</p>
+    <form id="guestJoinForm" hidden>
+      <h2 id="guestJoinTitle">加入朋友的房间</h2>
+      <label>临时昵称
+        <input id="guestNickname" maxlength="12" autocomplete="nickname" required>
+      </label>
+      <label id="guestPasswordRow" hidden>房间口令
+        <input id="guestPassword" type="password" maxlength="128" autocomplete="off">
+      </label>
+      <p class="hint">访客可直接游玩，本桌不计排位。</p>
+      <button id="guestJoinGo" class="primary" type="submit">直接加入</button>
+      <button id="guestAccount" class="ghost" type="button">使用正式账号</button>
+    </form>
+    <p id="guestJoinStatus" class="msg" role="status" hidden></p>
 
+    <div id="accountAuth">
     <div class="tabs">
       <button id="tabLogin" class="on">登录</button>
       <button id="tabRegister" hidden>申请注册</button>
@@ -36,6 +50,7 @@
 
     <button id="authGo" class="primary">登录</button>
     <p id="authMsg" class="msg"></p>
+    </div>
   </div>
 </div>
 
@@ -573,6 +588,7 @@
       <span id="replyDraftLabel"></span>
       <button id="replyClear" class="ghost" type="button">取消引用</button>
     </div>
+    <div id="discussionDraft" aria-label="已引用的讨论" hidden></div>
     <div id="surfaceDraft" class="reply-draft" hidden>
       <span id="surfaceDraftLabel"></span>
       <button id="surfaceClear" class="ghost" type="button">取消汤面引用</button>
@@ -762,8 +778,11 @@
   </div>
   <label for="roomInviteLink">房间邀请链接</label>
   <input id="roomInviteLink" readonly>
+  <p id="roomInviteAccess" class="hint"></p>
+  <label id="roomGuestSetting" hidden><input id="roomGuestEnabled" type="checkbox"> 允许访客用临时昵称加入</label>
   <div class="row">
     <button id="roomInviteCopy" class="ghost" type="button">复制链接</button>
+    <button id="roomInviteShare" class="ghost" type="button" hidden>分享</button>
     <span id="roomInviteStatus" class="dim small" role="status"></span>
   </div>
 </dialog>
@@ -843,6 +862,7 @@
     <label class="hint" for="managedRoomPassword">新口令（留空保留现有设置）</label>
     <input id="managedRoomPassword" type="password" maxlength="128" autocomplete="new-password">
     <label class="room-clear-password"><input id="clearRoomPassword" type="checkbox"> 移除房间口令</label>
+    <label class="room-clear-password"><input id="managedRoomGuests" type="checkbox"> 允许访客用临时昵称加入</label>
     <div class="row room-management-actions">
       <button id="roomManageSave" class="primary">保存设置</button>
       <button id="roomManageCreator" class="ghost">提交新汤</button>

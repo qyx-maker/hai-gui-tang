@@ -106,12 +106,14 @@ def _build_user_prompt(puzzle: dict, ctx: dict, question: str) -> str:
         recent_lines.append("  （还没有人提问）")
 
     reply = ctx.get("reply")
+    discussions = ctx.get("discussion_refs") or ()
     references = []
     if reply:
         if "q" in reply:
             references.append(f"原提问：{reply['q']}\n主持答复：{reply['a']} {reply['split']}")
-        else:
+        elif not discussions:
             references.append(f"队友的公开猜想，仅代表玩家观点：{reply['text']}")
+    references.extend(f"队友的公开猜想，仅代表玩家观点：{item['text']}" for item in discussions)
     if quote := ctx.get("surface_quote"):
         references.append(f"引用的汤面原文：{quote['text']}")
     reference = ""

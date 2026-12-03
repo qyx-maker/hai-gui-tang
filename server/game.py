@@ -22,6 +22,8 @@ RATE_LIMIT_ASK = 1.0
 RATE_LIMIT_GUESS = 2.0
 RATE_LIMIT_TALK = 1.5
 MAX_TALK_JUDGE = 5       # 每人每局最多主动提交几次讨论判定（省 token）
+MAX_DISCUSSION_REFS = 3
+MAX_ASSIST_SCORE = 2
 EFFICIENCY_MAX = 5       # 通关时按剩余问数比例给的效率分上限
 BUDGET_GROWTH = 0.3      # 每多一人，全场预算只增加基准的 30%（不随人数线性膨胀）
 WASTE_FREE = 2           # 前两次无信息量的提问不扣分
@@ -48,11 +50,12 @@ class QuestionProgress:
     id: str = field(default_factory=lambda: uuid4().hex)
     status: str = "pending"
     answer: str = ""
+    discussion_refs: tuple[dict, ...] = ()
 
     def public(self) -> dict:
         row = {"id": self.id, "text": self.text, "status": self.status, "answer": self.answer}
         if self.status == "failed":
-            row.update(reply=self.reply, surface_quote=self.surface_quote)
+            row.update(reply=self.reply, surface_quote=self.surface_quote, discussion_refs=self.discussion_refs)
         return row
 
 
@@ -67,6 +70,7 @@ class Player:
     best: int = 0        # 单问最高分
     best_q: str = ""     # 得分最高的那一问（排位高光）
     talk_score: int = 0      # 讨论探索分
+    assist_score: int = 0
     talk_count: int = 0      # 已被评估的讨论条数（防刷）
     ask_score: int = 0       # 提问分（不含讨论和效率）
     last_talk_at: float = 0.0
@@ -99,16 +103,20 @@ class Player:
     chat_color: int = 0
 
     @property
+    def guest(self) -> bool:
+        return self.user_id < 0
+
+    @property
     def finished(self) -> bool:
         return self.solved or self.gave_up
 
     def track_question(self, text: str, reply: dict | None, quote: dict | None,
-                       retry_id: str | None = None) -> QuestionProgress:
+                       retry_id: str | None = None, *, discussion_refs: tuple[dict, ...] = ()) -> QuestionProgress:
         if retry_id:
             prior = next((q for q in self.questions if q.id == retry_id and q.status == "failed" and q.text == text), None)
             if prior:
                 prior.status = "retried"
-        progress = QuestionProgress(text, reply, quote)
+        progress = QuestionProgress(text, reply, quote, discussion_refs=discussion_refs)
         self.questions = [q for q in self.questions[:-11] if q.status == "pending"] + self.questions[-11:] + [progress]
         return progress
 
@@ -118,6 +126,7 @@ class Player:
             "id": self.id,
             "user_id": self.user_id,
             "name": self.name,
+            "guest": self.guest,
             "score": self.score,
             "asks": self.asks,
             "hits": self.hits,
@@ -228,12 +237,15 @@ class Room:
         self.broadcast_lock = asyncio.Lock()
         self.touched = time.time()
         self.settled = False
+        self.guest_round = False
         self.round_results: dict[str, dict] = {}
         self.round_awards: RoundAwards | None = None
         self.full_review: dict | None = None
         self.group_answer: GroupAnswer | None = None
         self.table_members: set[str] = set()
         self.ranked_keys: set[str] = set()
+        self.assist_facts: set[str] = set()
+        self.credited_discussions: set[int] = set()
         self.departed: dict[str, Player] = {}
 
     # ---------- 房间管理 ----------
@@ -246,7 +258,9 @@ class Room:
             p = self.players[pid]
             p.online = True
             p.offline_since = None
-            if self.host_id is None or as_host:
+            if p.guest and self.phase == "playing":
+                self.guest_round = True
+            if not p.guest and (self.host_id is None or as_host):
                 self._make_host(p)
             return p
 
@@ -265,8 +279,10 @@ class Room:
         self.players[pid] = p
         self.order.append(pid)
         # 房主 = 在数据库里创建这个房间的人；管理员建的房也走这里
-        if self.host_id is None or as_host:
+        if not p.guest and (self.host_id is None or as_host):
             self._make_host(p)
+        if self.phase == "playing" and p.guest:
+            self.guest_round = True
         if self.phase == "playing" and self.puzzle and not previous:
             p.replay = self._already_knows(p)
             self._recalc_budget()
@@ -285,7 +301,7 @@ class Room:
 
     def transfer_host(self, reason: str = "") -> str | None:
         """把房主交给第一个在线的人；没有在线的人则保留原房主。"""
-        candidates = [pid for pid in self.order if self.players[pid].online and pid != self.host_id]
+        candidates = [pid for pid in self.order if self.players[pid].online and not self.players[pid].guest and pid != self.host_id]
         if not candidates:
             return None
         new = self.players[candidates[0]]
@@ -389,6 +405,7 @@ class Room:
         self.puzzle = puzzle
         self.round_id = uuid4().hex
         self.phase = "playing"
+        self.guest_round = any(p.guest for p in self.players.values())
         self.asks_used = 0
         self.prank_asks = 0
         self.prank_flights.clear()
@@ -406,6 +423,8 @@ class Room:
         self.group_answer = None
         self.table_members.clear()
         self.ranked_keys.clear()
+        self.assist_facts.clear()
+        self.credited_discussions.clear()
         self.departed.clear()
         for chat_color, p in enumerate(self.players.values()):
             p.chat_color = chat_color
@@ -415,6 +434,7 @@ class Room:
             p.best = 0
             p.best_q = ""
             p.talk_score = 0
+            p.assist_score = 0
             p.talk_count = 0
             p.ask_score = 0
             p.last_talk_at = 0.0
@@ -615,7 +635,7 @@ class Room:
         return player
 
     def _credit_keys(self, player: Player, keys: set[str]) -> None:
-        if player.replay:
+        if player.replay or player.guest:
             return
         fresh = keys.intersection(puzzles.completion_keys(self.puzzle)) - self.ranked_keys
         player.ranked_facts.update(fresh)
@@ -656,6 +676,56 @@ class Room:
             break
         raise ValueError("找不到本局可引用的公开消息")
 
+    def _discussion_references(self, reply: dict | None, requested: object) -> tuple[dict, ...]:
+        if requested is None:
+            requested = []
+        if not isinstance(requested, list) or len(requested) > MAX_DISCUSSION_REFS or any(
+            type(seq) is not int for seq in requested
+        ):
+            raise ValueError("每问最多引用三条讨论")
+        selected = set(requested)
+        if reply and "text" in reply:
+            selected.add(reply["seq"])
+        if not selected:
+            return ()
+        if self.practice or len(selected) > MAX_DISCUSSION_REFS:
+            raise ValueError("当前不能引用这些讨论")
+
+        originals = {}
+        references = {}
+        for item in self.history:
+            if item["kind"] != "talk":
+                continue
+            key = table_question_key(item["text"]) or item["text"]
+            original = originals.setdefault(key, item)
+            if item["seq"] in selected:
+                references[item["seq"]] = original
+        if references.keys() != selected:
+            raise ValueError("只能引用本局的公开讨论")
+        return tuple(
+            {key: item[key] for key in ("seq", "pid", "name", "text", "chat_color")}
+            for item in {original["seq"]: original for original in references.values()}.values()
+        )
+
+    def _credit_discussion(self, question: Question, matched: set[str], repeat: bool) -> list[dict]:
+        fresh = matched - self.assist_facts - self.confirmed
+        self.assist_facts.update(matched)
+        if not fresh or repeat or question.player.replay:
+            return []
+        credits = {}
+        for reference in question.progress.discussion_refs:
+            pid, seq = reference["pid"], reference["seq"]
+            if pid == question.player.id or pid in credits or seq in self.credited_discussions:
+                continue
+            author = self.players.get(pid) or self.departed.get(pid)
+            if not author or author.replay or author.gave_up or author.assist_score >= MAX_ASSIST_SCORE:
+                continue
+            author.assist_score += 1
+            author.score += 1
+            self.credited_discussions.add(seq)
+            credits[pid] = {"pid": pid, "seq": seq, "name": author.name}
+        return list(credits.values())
+
     def _surface_reference(self, quote: dict) -> dict:
         if self.practice or not isinstance(quote, dict):
             raise ValueError("这段汤面不能引用")
@@ -685,7 +755,7 @@ class Room:
             self.clue_followers.pop(seq, None)
 
     def begin_question(self, pid: str, text: str, reply_to: int | None = None, surface_quote: dict | None = None,
-                       retry_id: str | None = None) -> Question:
+                       retry_id: str | None = None, *, discussion_refs: object = None) -> Question:
         text = text.strip()
         if not text:
             raise ValueError("问题不能为空")
@@ -694,6 +764,7 @@ class Room:
         player = self.active_player(pid)
         self._require_clean_input(player)
         reply = self._message_reference(reply_to) if reply_to is not None else None
+        discussions = self._discussion_references(reply, discussion_refs)
         quote = self._surface_reference(surface_quote) if surface_quote is not None else None
         if self.asks_available <= 0:
             if self.pending_questions:
@@ -706,7 +777,8 @@ class Room:
             raise ValueError("慢一点，两次提问至少间隔一秒")
         player.last_ask_at = now
         player.ask_error = ""
-        question = Question(player, text, player.track_question(text, reply, quote, retry_id), reply, quote)
+        progress = player.track_question(text, reply, quote, retry_id, discussion_refs=discussions)
+        question = Question(player, text, progress, reply, quote)
         self.pending_questions.add(question)
         return question
 
@@ -730,6 +802,7 @@ class Room:
             "budget": self.budget,
             "asker": player.name,
             "reply": question.reply,
+            "discussion_refs": question.progress.discussion_refs,
             "surface_quote": question.surface_quote,
         }
 
@@ -774,6 +847,7 @@ class Room:
         fresh = matched - self.confirmed
         concurrent_repeat = bool(matched - known_at_submit) and not fresh
         repeat = result["repeat"] or concurrent_repeat
+        credits = self._credit_discussion(question, matched, repeat) if result["answer"] in ("是", "一半对") else []
         player.has_progress |= bool(matched) or (not repeat and result["answer"] != "无关")
         if not solved:
             self.confirmed.update(fresh)
@@ -815,6 +889,8 @@ class Room:
             new_facts=sorted(fresh),
             repeat=repeat,
             reply=question.reply,
+            discussion_refs=question.progress.discussion_refs,
+            discussion_credits=credits,
             surface_quote=question.surface_quote,
             chat_color=player.chat_color,
         )
@@ -836,6 +912,7 @@ class Room:
     async def _recheck(self, item: dict) -> dict:
         prior = [h for h in self.history if h["kind"] == "answer" and h["seq"] < item["seq"]][-8:]
         context = {"asker": item["name"], "recent": prior, "reply": item.get("reply"),
+                   "discussion_refs": item.get("discussion_refs"),
                    "surface_quote": item.get("surface_quote"), "budget": self.budget}
         return await host.judge_answer(self.puzzle, context, item["q"])
 
@@ -876,6 +953,7 @@ class Room:
         item.update(a=result["answer"], text=result["answer"], split=result["split"], score=result["score"],
                     comment=result["comment"], coach=result["coach"], repeat=False)
         self.answer_evidence[item["seq"]] = matched
+        self.assist_facts.update(matched)
         self._refresh_public_facts()
         return True
 
@@ -1186,6 +1264,8 @@ class Room:
         return self.snapshot()
 
     def _already_knows(self, player: Player) -> bool:
+        if player.guest:
+            return False
         first = store.first_puzzle_reveal(player.user_id, self.puzzle["id"])
         return self.puzzle.get("owner_id") == player.user_id or (first is not None and first != self.round_id)
 
@@ -1206,9 +1286,13 @@ class Room:
             result = {
                 "round_id": self.round_id, "title": self.puzzle["title"], "score": p.score,
                 "solved": p.solved, "status": "unavailable",
+                "assist_score": p.assist_score,
             }
             self.round_results[p.id] = result
             try:
+                if p.guest:
+                    result["status"] = "guest"
+                    continue
                 if p.gave_up:
                     result["status"] = "gave_up"
                     continue
@@ -1219,8 +1303,8 @@ class Room:
                     result["status"] = "no_contribution"
                     continue
                 breakdown = contribution_breakdown(
-                    len(p.ranked_facts), len(keys), p.question_quality, p.talk_score, p.completion_bonus,
-                ) if ranked or p.solved else None
+                    len(p.ranked_facts), len(keys), p.question_quality, p.talk_score + p.assist_score, p.completion_bonus,
+                ) if not self.guest_round and (ranked or p.solved) else None
                 rank_score = sum(breakdown.values()) if breakdown is not None else None
                 saved = store.record_round(
                     p.user_id, p.score, p.best_q if p.best >= 2 else "", weight, rank_score=rank_score,
@@ -1228,7 +1312,7 @@ class Room:
                 if saved.get("rank"):
                     result.update(status="ranked", breakdown=breakdown, total=rank_score, rank=saved["rank"])
                 elif saved:
-                    result["status"] = "ended_early"
+                    result["status"] = "guest_round" if self.guest_round else "ended_early"
             except Exception:  # noqa: BLE001
                 log.exception("record_round failed user=%s room=%s", p.user_id, self.id)
 
@@ -1283,6 +1367,7 @@ class Room:
             return self.snapshot()
         self._settle()
         self.phase = "lobby"
+        self.guest_round = False
         self.vote = None
         self.next_cards.clear()
         self.answer_evidence.clear()
@@ -1310,6 +1395,7 @@ class Room:
             p.best = 0
             p.best_q = ""
             p.talk_score = 0
+            p.assist_score = 0
             p.talk_count = 0
             p.ask_score = 0
             p.last_talk_at = 0.0
@@ -1352,6 +1438,7 @@ class Room:
         if self.puzzle and player.finished:
             reveal = {"truth": self.puzzle["truth"], "core": self.puzzle["core"]}
         return {"guess_feedback": player.guess_feedback, "group_answer": group,
+                "assist_score": player.assist_score,
                 "reveal": reveal, "replay": player.replay, "round_result": self.round_results.get(pid),
                 "round_review": self.full_review if reveal and self.phase == "revealed" else None,
                 "pending_asks": self._pending_for(player),
@@ -1389,6 +1476,7 @@ class Room:
             "room": self.id,
             "round_id": self.round_id,
             "phase": self.phase,
+            "guest_round": self.guest_round,
             "host": self.host_id,
             "card": card,
             "ambience": ambience[0] if ambience else None,

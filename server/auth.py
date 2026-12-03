@@ -82,6 +82,15 @@ def current(token: str | None) -> dict | None:
     return public_user(row)
 
 
+def verify_guest_password(room: dict, password: str, ip: str) -> None:
+    key = f"guest:{room['code']}"
+    _check_rate(key, ip)
+    if not store.check_room_password(room, password):
+        _note_fail(key, ip)
+        raise ValueError("房间口令不正确")
+    _clear_fail(key, ip)
+
+
 def logout(token: str | None, uid: int | None = None) -> None:
     if token:
         store.drop_session(token)

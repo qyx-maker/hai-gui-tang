@@ -408,6 +408,100 @@ async def check_parallel_questions() -> None:
     print("✓ 并行问答、独立计分、预算预留与换汤后丢弃旧回答")
 
 
+async def check_discussion_assists() -> None:
+    room = Room("discussion-assists")
+    a, b, c = [
+        room.join(store.create_user(name, "test-pass-123", status="active"), name)
+        for name in ("助攻甲", "助攻乙", "助攻丙")
+    ]
+    room.start(a.id, "seven_minutes")
+
+    async def discussion(player, text):
+        player.last_talk_at = 0
+        await room.talk(player.id, text)
+        return room.history[-1]["seq"]
+
+    async def question(fact, refs=None, *, reply=None, answer="是", player=b):
+        player.last_ask_at = 0
+        response = {"answer": answer, "score": 3 if fact else 0, "repeat": False,
+                    "new_facts": [fact] if fact else [], "split": "", "comment": "", "coach": ""}
+        pending = room.begin_question(player.id, "测试提问", reply_to=reply, discussion_refs=refs)
+        with patch.object(host, "judge_answer", AsyncMock(return_value=response)) as judge:
+            item = await room.answer_question(pending)
+        assert judge.await_count == 1
+        assert judge.await_args.args[1]["discussion_refs"] == pending.progress.discussion_refs
+        return item
+
+    with patch.object(host, "judge_answer", AsyncMock()) as judge, patch.object(host, "judge_talk", AsyncMock()) as judge_talk:
+        first = await discussion(a, "光源也许在别处！")
+        copied = await discussion(c, "光源也许在别处")
+        second = await discussion(a, "可能有固定播放时间")
+        third = await discussion(c, "先核对亮灯的时间")
+        self_ref = await discussion(b, "先问窗口")
+        assert judge.await_count == judge_talk.await_count == 0
+    assert room.asks_used == 0 and all(p.score == 0 for p in (a, b, c))
+
+    independent = await question("f1")
+    assert independent["delta"] == 4 and not independent["discussion_credits"]
+    assert not (a.assist_score or b.assist_score or c.assist_score)
+
+    invalid = await question(None, [first], answer="无关")
+    assert invalid["a"] == "无关" and not invalid["discussion_credits"]
+    assert not a.assist_score
+
+    single = await question("f2", [copied, copied], reply=first)
+    assert [ref["seq"] for ref in single["discussion_refs"]] == [first]
+    assert single["discussion_credits"] == [{"pid": a.id, "seq": first, "name": a.name}]
+    assert single["delta"] == 4 and a.score == a.assist_score == 1 and c.score == 0
+
+    shared = await question("f3", [second, third, self_ref])
+    assert {credit["pid"] for credit in shared["discussion_credits"]} == {a.id, c.id}
+    assert shared["delta"] == 4 and (a.assist_score, b.assist_score, c.assist_score) == (2, 0, 1)
+
+    repeated_reference = await question("f4", [first], player=c)
+    assert repeated_reference["new_facts"] == ["f4"] and not repeated_reference["discussion_credits"]
+    unused = await discussion(c, "看这个周期是不是巧合")
+    repeated_fact = await question("f3", [unused], player=a)
+    assert not repeated_fact["new_facts"] and not repeated_fact["discussion_credits"]
+
+    capped = await discussion(a, "也许光源按固定周期切换")
+    beyond_cap = await question("f6", [capped, unused])
+    assert [credit["pid"] for credit in beyond_cap["discussion_credits"]] == [c.id]
+    assert a.assist_score == c.assist_score == 2
+
+    for bad_refs in ([True], [single["seq"]], [room.seq + 1], [first, second, third, self_ref]):
+        try:
+            room.begin_question(a.id, "无效引用", discussion_refs=bad_refs)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("接受了无效的讨论引用")
+
+    room._settle(ranked=True)
+    assert room.round_results[a.id]["breakdown"]["talk"] == 2
+    assert room.round_results[b.id]["breakdown"]["talk"] == 0
+    assert room.round_results[c.id]["breakdown"]["talk"] == 2
+    assert a.talk_score == b.talk_score == c.talk_score == 0
+
+    room.end_round(a.id)
+    room.start(a.id, "seven_minutes")
+    assert not room.credited_discussions and all(p.assist_score == 0 for p in (a, b, c))
+    private_ref = await discussion(a, "先判断光像会不会随着表面移动")
+    verdict = {"answer": "是", "score": 3, "repeat": False, "new_facts": ["f4", "f5"],
+               "split": "", "comment": "", "coach": ""}
+    pending = room.begin_question(b.id, "不能出现在房间里的通关提问", discussion_refs=[private_ref])
+    with patch.object(host, "judge_answer", AsyncMock(return_value=verdict)):
+        assert await room.answer_question(pending) is None
+    assert b.solved and a.assist_score == 1 and room.private_state(a.id)["reveal"] is None
+    assert "不能出现在房间里的通关提问" not in str(room.snapshot())
+    assert not any(item.get("discussion_credits") for item in room.snapshot()["history"])
+
+    late_ref = await discussion(a, "也核对是不是来自另一侧")
+    duplicate_private_fact = await question("f5", [late_ref], player=c)
+    assert not duplicate_private_fact["discussion_credits"] and a.assist_score == 1
+    print("✓ 讨论归因覆盖独立提问、原作者、多方助攻、无效提问、重复引用、重复事实和排位上限")
+
+
 async def check_pranks() -> None:
     room = Room("pranks")
     a, b, c = [
@@ -859,6 +953,7 @@ async def main() -> None:
     await check_leaving()
     await check_failure_paths()
     await check_parallel_questions()
+    await check_discussion_assists()
     await check_pranks()
     await check_private_completion()
     await check_give_up()

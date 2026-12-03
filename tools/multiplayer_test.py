@@ -60,6 +60,117 @@ async def login(username: str, password: str) -> str:
     return r["token"]
 
 
+async def check_guest_invites(admin_token: str, player_token: str, other_room: str) -> None:
+    password = "test-room-pass"
+    status, payload = req("/api/rooms", "POST", {"name": "访客试玩房", "password": password}, admin_token)
+    assert status == 200
+    code = payload["room"]["code"]
+    settings = f"/api/rooms/{code}/guest-invite"
+    preview = f"/api/invites/{code}/preview"
+    join = f"/api/invites/{code}/join"
+    assert req(settings, token=admin_token) == (200, {"invite": None})
+    assert req(settings, "PUT", {"enabled": True}, player_token)[0] == 404
+    assert req(preview, "POST", {"invite": "bogus"})[0] == 404
+    invite = req(settings, "PUT", {"enabled": True}, admin_token)[1]["invite"]
+    assert req(preview, "POST", {"invite": invite}) == (200, {"name": "访客试玩房", "has_password": True})
+    assert req(join, "POST", {"invite": invite, "nickname": "试玩朋友", "password": "wrong"})[0] == 400
+
+    def ticket(nickname, link=None):
+        status, response = req(join, "POST", {"invite": invite if link is None else link,
+                                             "nickname": nickname, "password": password})
+        assert status == 200
+        return response["token"]
+
+    token = ticket("试玩朋友")
+    assert req("/api/me", token=token)[0] == 401
+    assert req("/api/admin/overview", token=token)[0] == 401
+    assert req(settings, "PUT", {"enabled": False}, token)[0] == 401
+    assert req(f"/api/rooms/{code}/puzzles", token=token)[0] == 401
+
+    host_ws, host_pid = await connect(admin_token)
+    guest_ws, guest_pid = await connect(token)
+    try:
+        await host_ws.send(json.dumps({"type": "enter", "room": code, "password": password}))
+        await recv_until(host_ws, "entered")
+        await guest_ws.send(json.dumps({"type": "enter", "room": other_room, "role": "admin"}))
+        assert "只能进入邀请的房间" in (await recv_until(guest_ws, "error"))["message"]
+        await guest_ws.send(json.dumps({"type": "tutorial", "puzzle_id": "seven_minutes"}))
+        assert "只能进入邀请的房间" in (await recv_until(guest_ws, "error"))["message"]
+        await guest_ws.send(json.dumps({"type": "enter", "room": code, "role": "admin", "host": True}))
+        assert not (await recv_until(guest_ws, "entered"))["can_author"]
+        state = (await recv_until(guest_ws, "state"))["state"]
+        assert state["host"] == host_pid and next(p for p in state["players"] if p["id"] == guest_pid)["guest"]
+        await guest_ws.send(json.dumps({"type": "remove_guest", "player_id": host_pid, "role": "admin"}))
+        assert "正式账号" in (await recv_until(guest_ws, "error"))["message"]
+        await guest_ws.send(json.dumps({"type": "start", "puzzle_id": "three_dry_alarms", "pid": host_pid}))
+        assert "正式账号" in (await recv_until(guest_ws, "error"))["message"]
+        assert req(f"/api/rooms/{code}/puzzles", token=token)[0] == 200
+        assert req(f"/api/rooms/{other_room}/puzzles", token=token)[0] == 401
+
+        await host_ws.close()
+        async with asyncio.timeout(5):
+            while True:
+                state = (await recv_until(guest_ws, "state"))["state"]
+                if not next(p for p in state["players"] if p["id"] == host_pid)["online"]:
+                    assert state["host"] != guest_pid
+                    break
+        host_ws, _ = await connect(admin_token)
+        await host_ws.send(json.dumps({"type": "enter", "room": code, "password": password}))
+        await recv_until(host_ws, "entered")
+        await guest_ws.close()
+        guest_ws, resumed_pid = await connect(token)
+        assert resumed_pid == guest_pid
+        await guest_ws.send(json.dumps({"type": "enter", "room": code}))
+        await recv_until(guest_ws, "entered")
+
+        before = req("/api/me/profile", token=admin_token)[1]["profile"]["rank_rounds"]
+        await host_ws.send(json.dumps({"type": "start", "puzzle_id": "three_dry_alarms"}))
+        async with asyncio.timeout(5):
+            while (state := (await recv_until(guest_ws, "state"))["state"])["phase"] != "playing":
+                pass
+        assert state["guest_round"]
+        await guest_ws.send(json.dumps({"type": "ask", "text": "访客第一问"}))
+        async with asyncio.timeout(5):
+            while not any(item.get("q") == "访客第一问" for item in (await recv_until(guest_ws, "state"))["state"]["history"]):
+                pass
+        await host_ws.send(json.dumps({"type": "guess", "text": "正式账号答对"}))
+        await guest_ws.send(json.dumps({"type": "guess", "text": "访客答对"}))
+        async with asyncio.timeout(5):
+            while (result := (await recv_until(guest_ws, "state"))["private"]["round_result"]) is None:
+                pass
+        assert result["status"] == "guest"
+        assert req("/api/me/profile", token=admin_token)[1]["profile"]["rank_rounds"] == before
+
+        await host_ws.send(json.dumps({"type": "remove_guest", "player_id": guest_pid}))
+        assert "移除" in (await recv_until(guest_ws, "kicked"))["message"]
+        assert req(preview, "POST", {"invite": invite})[0] == 404
+        async with websockets.connect(f"{WSURL}?token={token}") as revoked:
+            await revoked.wait_closed()
+            assert revoked.close_code == 4401
+        new_invite = req(settings, token=admin_token)[1]["invite"]
+        unused = ticket("未入席", new_invite)
+        async with websockets.connect(f"{WSURL}?token={unused}") as expired:
+            await recv_until(expired, "hello")
+            assert "已结束" in (await recv_until(expired, "kicked", timeout=5))["message"]
+        next_ticket = ticket("等待加入", new_invite)
+        next_guest, _ = await connect(next_ticket)
+        try:
+            await next_guest.send(json.dumps({"type": "enter", "room": code}))
+            await recv_until(next_guest, "entered")
+            assert req(settings, "PUT", {"enabled": False}, admin_token) == (200, {"invite": None})
+            assert "关闭访客" in (await recv_until(next_guest, "kicked"))["message"]
+        finally:
+            await next_guest.close()
+        assert req(preview, "POST", {"invite": new_invite})[0] == 404
+        async with websockets.connect(f"{WSURL}?token={next_ticket}") as revoked:
+            await revoked.wait_closed()
+            assert revoked.close_code == 4401
+    finally:
+        await host_ws.close()
+        await guest_ws.close()
+    print("✓ 访客邀请、口令、房间绑定、首问、排位隔离、重连、移除和到期回收通过")
+
+
 async def connect(token: str):
     ws = await websockets.connect(f"{WSURL}?token={token}", max_size=4_000_000)
     hello = await recv_until(ws, "hello")
@@ -105,7 +216,9 @@ async def main() -> int:
 import asyncio
 import sys
 import uvicorn
-from server import host, puzzles
+from server import app as app_module, host, puzzles
+
+app_module.GUEST_JOIN_TIMEOUT = 2
 
 release_slow_answer = asyncio.Event()
 
@@ -307,11 +420,28 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
                 pass
         print("✓ 房主开关、全房投掷动画、目标独有遮挡、清洗和主页累计")
 
-        await wo.send(json.dumps({"type": "ask", "text": "一条确认线索"}))
+        await wa.send(json.dumps({"type": "talk", "text": "对照警报响起的时间"}))
+        await wb.send(json.dumps({"type": "talk", "text": "也许与现场动作同时发生"}))
+        async with asyncio.timeout(8):
+            while True:
+                packet = await recv_until(wo, "state")
+                discussions = [item for item in packet["state"]["history"] if item["kind"] == "talk"]
+                if len(discussions) == 2:
+                    break
+        refs = [item["seq"] for item in discussions]
+        await wo.send(json.dumps({"type": "ask", "text": "一条确认线索", "round_id": "old-round", "discussion_refs": refs}))
+        assert "重新选择线索" in (await recv_until(wo, "error"))["message"]
+        await wo.send(json.dumps({"type": "ask", "text": "一条确认线索",
+                                 "round_id": packet["state"]["round_id"], "discussion_refs": refs}))
         async with asyncio.timeout(8):
             while not (round_state := await recv_until(wa, "state"))["state"]["board"]["confirmed"]:
                 pass
         round_id = round_state["state"]["round_id"]
+        answer = next(item for item in round_state["state"]["history"] if item.get("q") == "一条确认线索")
+        assert [reference["seq"] for reference in answer["discussion_refs"]] == refs
+        assert {credit["pid"] for credit in answer["discussion_credits"]} == {id_a, id_b}
+        assert round_state["private"]["assist_score"] == 1 and answer["delta"] == 4
+        print("✓ 同一问可引用两位玩家的讨论，服务端拒绝过期引用并独立结算助攻")
         before_table = round_state["state"]["asks_used"]
         await wa.send(json.dumps({"type": "table_presence", "round_id": "old-round", "present": True}))
         assert "当前多人对局" in (await recv_until(wa, "error"))["message"]
@@ -404,6 +534,7 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         code, r = req("/api/rooms", "POST", {"name": "pa 的房", "password": ""}, ta)
         assert code == 200 and r["room"]["status"] == "pending", (code, r)
         pa_room = r["room"]["code"]
+        assert req(f"/api/rooms/{pa_room}/guest-invite", "PUT", {"enabled": True}, ta)[0] == 409
         assert req("/api/rooms", "POST", {"name": "第二个房间"}, ta)[0] == 409
         assert req(f"/api/rooms/{pa_room}", "PATCH", {"name": "越权改名"}, tb)[0] == 404
         assert req(f"/api/rooms/{pa_room}/puzzles", "POST", draft, tb)[0] == 404
@@ -472,6 +603,8 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         assert practice["private"]["pending_asks"] == 0
         await wp.close()
         print("✓ 教程独立异步问答，非管理员不能读取或管理内置汤底，下架后目录移除")
+
+        await check_guest_invites(atoken, ta, room)
 
         print("\n多人联机与自定义汤权限全部通过。")
         return 0

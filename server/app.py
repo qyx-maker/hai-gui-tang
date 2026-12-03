@@ -18,6 +18,7 @@ import secrets
 import time
 from collections import defaultdict
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -46,6 +47,35 @@ VOTE_TASKS: set[asyncio.Task] = set()
 ASK_TASKS: set[asyncio.Task] = set()
 PRANK_TASKS: set[asyncio.Task] = set()
 AWARD_TASKS: set[asyncio.Task] = set()
+GUEST_TASKS: set[asyncio.Task] = set()
+GUEST_LIFETIME = 4 * 3600
+GUEST_JOIN_TIMEOUT = 60
+GUEST_RECONNECT_TIMEOUT = 180
+GUEST_ACTIONS = {
+    "ask", "talk", "judge_talk", "guess", "group_answer", "group_answer_reply", "hint", "reveal", "give_up",
+    "vote_soup", "next_suggest", "next_vote", "review_answer", "clue_follow", "table_presence",
+    "watch", "unwatch", "leave", "resync", "ping", "table_slap", "prank_throw", "prank_wash", "prank_reflect",
+    "mechanism_role", "mechanism_inspect", "mechanism_share", "mechanism_timeline", "mechanism_talk",
+    "mechanism_follow", "mechanism_ask", "mechanism_submit",
+}
+
+
+@dataclass
+class GuestSession:
+    token: str
+    uid: int
+    code: str
+    name: str
+    expires_at: float
+    password_proof: str
+    timer: asyncio.TimerHandle | None = None
+    deadline: float = 0
+
+    def user(self) -> dict:
+        return {"id": self.uid, "username": self.name, "role": "guest"}
+
+
+GUESTS: dict[str, GuestSession] = {}
 
 
 PW_FILE = BASE / "data" / "admin_password.txt"
@@ -109,7 +139,11 @@ async def lifespan(_: FastAPI):
     try:
         yield
     finally:
-        tasks = tuple(ASK_TASKS | PRANK_TASKS | AWARD_TASKS | VOTE_TASKS)
+        for guest in GUESTS.values():
+            if guest.timer:
+                guest.timer.cancel()
+        GUESTS.clear()
+        tasks = tuple(ASK_TASKS | PRANK_TASKS | AWARD_TASKS | VOTE_TASKS | GUEST_TASKS)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -164,6 +198,19 @@ class NewRoom(BaseModel):
 
 class CreateRoom(NewRoom):
     mode: Literal["classic", "mechanism", "guided"] = "classic"
+
+
+class GuestInvite(BaseModel):
+    invite: str = Field(max_length=64)
+
+
+class GuestJoin(GuestInvite):
+    nickname: str = Field(min_length=1, max_length=12)
+    password: str = Field(default="", max_length=128)
+
+
+class GuestSettings(BaseModel):
+    enabled: bool = Field(strict=True)
 
 
 class MechanismDraft(BaseModel):
@@ -293,6 +340,11 @@ def _puzzle_cards(user: dict, room: dict | None = None) -> dict:
 
 @app.get("/api/rooms/{code}/puzzles")
 async def api_room_puzzles(code: str, req: Request):
+    guest = guest_session(bearer(req))
+    if guest and code == guest.code and USER_ROOM.get(guest.uid) == code:
+        row = store.get_room(code)
+        if row and row["status"] == "active" and row["guest_invite"]:
+            return _puzzle_cards(guest.user(), row)
     user = cur_user(req)
     return _puzzle_cards(user, _room_access(code, user))
 
@@ -757,6 +809,7 @@ def _room_public(row, viewer: dict) -> dict:
         "status": row["status"],
         "mode": row["mode"],
         "has_password": bool(row["pass_hash"]),
+        "guests_allowed": bool(row["guest_invite"]),
         "mine": row["host_id"] == viewer["id"],
         "can_manage": _manages_room(row, viewer),
         "online": sum(player.online for player in live.players.values()) if live else 0,
@@ -856,10 +909,146 @@ async def api_update_room(code: str, body: NewRoom, req: Request):
         store.update_room(room["code"], user["id"], name=body.name, password=body.password)
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
+    if body.password is not None:
+        await revoke_room_guests(room["code"], "房间口令已变更，请重新加入")
     return {"room": _room_public(store.get_room(room["code"]), user), "message": "房间设置已保存"}
 
 
+def guest_session(token: str | None) -> GuestSession | None:
+    guest = GUESTS.get(token or "")
+    if guest and guest.deadline > time.monotonic():
+        return guest
+    return None
+
+
+def arm_guest(guest: GuestSession, deadline: float) -> None:
+    if guest.timer:
+        guest.timer.cancel()
+    guest.deadline = min(deadline, guest.expires_at)
+
+    async def expire_if_due() -> None:
+        if GUESTS.get(guest.token) is not guest or guest.timer is not timer:
+            return
+        if guest.deadline > time.monotonic():
+            arm_guest(guest, guest.deadline)
+        else:
+            await revoke_guest(guest, "访客会话已结束，请重新打开邀请链接")
+
+    def expire() -> None:
+        task = asyncio.create_task(expire_if_due())
+        GUEST_TASKS.add(task)
+        task.add_done_callback(GUEST_TASKS.discard)
+
+    timer = asyncio.get_running_loop().call_later(max(0, guest.deadline - time.monotonic()), expire)
+    guest.timer = timer
+
+
+def forget_guest(guest: GuestSession) -> None:
+    GUESTS.pop(guest.token, None)
+    if guest.timer:
+        guest.timer.cancel()
+
+
+async def revoke_guest(guest: GuestSession, reason: str) -> None:
+    if GUESTS.get(guest.token) is not guest:
+        return
+    forget_guest(guest)
+    pid = f"u{guest.uid}"
+    ws = USER_WS.pop(guest.uid, None)
+    USER_ROOM.pop(guest.uid, None)
+    if guest.code in CONN:
+        CONN[guest.code].pop(pid, None)
+    room = registry.get(guest.code)
+    if room and pid in room.players:
+        room.leave(pid, hard=True)
+    if ws:
+        try:
+            await ws.send_json({"type": "kicked", "message": reason})
+            await ws.close(code=4003)
+        except Exception:  # 连接可能已断开
+            pass
+    if room:
+        await broadcast(room)
+        registry.drop_if_empty(room.id)
+
+
+async def revoke_room_guests(code: str, reason: str) -> None:
+    for guest in tuple(GUESTS.values()):
+        if guest.code == code:
+            await revoke_guest(guest, reason)
+
+
+def invited_room(code: str, invite: str) -> dict:
+    row = store.get_room(code.strip().lower())
+    if not row or row["status"] != "active" or not row["guest_invite"] or not invite.isascii() or not hmac.compare_digest(
+        row["guest_invite"], invite
+    ):
+        raise HTTPException(404, "访客邀请已失效，请向房主索取新链接或使用正式账号")
+    return row
+
+
+@app.post("/api/invites/{code}/preview")
+async def api_invite_preview(code: str, body: GuestInvite):
+    row = invited_room(code, body.invite)
+    return {"name": row["name"], "has_password": bool(row["pass_hash"])}
+
+
+@app.post("/api/invites/{code}/join")
+async def api_invite_join(code: str, body: GuestJoin, req: Request):
+    row = invited_room(code, body.invite)
+    code = row["code"]
+    nickname = body.nickname.strip()
+    if not nickname or not nickname.isprintable():
+        raise HTTPException(400, "请输入 1–12 字的临时昵称")
+    guests = [guest for guest in GUESTS.values() if guest.code == code]
+    live = registry.get(code)
+    seats = live.players if live else {}
+    limit = 5 if row["mode"] == "mechanism" else MAX_PLAYERS
+    reserved = sum(f"u{guest.uid}" not in seats for guest in guests)
+    if len(seats) + reserved >= limit:
+        raise HTTPException(409, "房间当前没有空座")
+    if any(guest.name.casefold() == nickname.casefold() for guest in guests) or any(
+        player.name.casefold() == nickname.casefold() for player in seats.values()
+    ):
+        raise HTTPException(409, "房里已有这个昵称，请换一个")
+    try:
+        auth.verify_guest_password(row, body.password, req.client.host if req.client else "")
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    uid = -secrets.randbelow(2_000_000_000) - 1
+    while any(guest.uid == uid for guest in GUESTS.values()) or f"u{uid}" in seats or (
+        live and f"u{uid}" in live.departed
+    ):
+        uid = -secrets.randbelow(2_000_000_000) - 1
+    token = "guest_" + secrets.token_urlsafe(32)
+    now = time.monotonic()
+    guest = GuestSession(token, uid, code, nickname, now + GUEST_LIFETIME, _room_resume_proof(row, token))
+    GUESTS[token] = guest
+    arm_guest(guest, now + GUEST_JOIN_TIMEOUT)
+    return {"token": token}
+
+
+@app.get("/api/rooms/{code}/guest-invite")
+async def api_guest_invite(code: str, req: Request):
+    row = _room_access(code, cur_user(req), manage=True)
+    return {"invite": row["guest_invite"] if row["status"] == "active" else None}
+
+
+@app.put("/api/rooms/{code}/guest-invite")
+async def api_guest_settings(code: str, body: GuestSettings, req: Request):
+    user = cur_user(req)
+    row = _room_access(code, user, manage=True)
+    if row["status"] != "active":
+        raise HTTPException(409, "房间批准后才能邀请访客")
+    invite = (row["guest_invite"] or secrets.token_urlsafe(24)) if body.enabled else None
+    store.set_guest_invite(row["code"], user["id"], invite)
+    if not body.enabled:
+        await revoke_room_guests(row["code"], "房主已关闭访客加入")
+    return {"invite": invite}
+
+
 async def _detach_room(code: str) -> None:
+    await revoke_room_guests(code, "这个房间已关闭")
     if live := registry.rooms.pop(code, None):
         live.vote = None
         if live.host_id is not None:
@@ -1085,7 +1274,7 @@ async def _judge_round_awards(room: Room, result: RoundAwards) -> None:
     try:
         nominations = await host.judge_awards(result.events)
         awards = validate_awards(result.events, nominations)
-        store.save_round_awards(result.round_id, result.title, awards)
+        store.save_round_awards(result.round_id, result.title, [award for award in awards if award["user_id"] > 0])
         result.awards = [{key: value for key, value in award.items() if key != "user_id"} for award in awards]
         result.status = "complete"
     except Exception:  # noqa: BLE001
@@ -1207,16 +1396,17 @@ def _finish_soup_vote(room: Room, vote: SoupVote) -> bool:
         return False
     room.vote = None
     if isinstance(room, MechanismRoom):
+        current_host = room.players.get(room.host_id)
         for case_id in vote.winners():
-            if room.host_id:
+            if current_host and current_host.online:
                 try:
-                    room.begin_scene(room.host_id, case_id, next_round=True)
+                    room.begin_scene(current_host.id, case_id, next_round=True)
                 except ValueError:
                     continue
                 return True
         room.notice = "当前人手不足或场景已变更，可以重新投票。"
         return True
-    if room.host_id and any(p.online for p in room.players.values()):
+    if room.host_id and any(p.online and not p.guest for p in room.players.values()):
         for pid in vote.winners():
             winner = store.get_puzzle(pid)
             if _votable(winner, room.id):
@@ -1345,8 +1535,11 @@ async def ws_web_presence(ws: WebSocket, token: str = ""):
 
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket, token: str = ""):
-    user = auth.current(token)
+    guest = guest_session(token)
+    user = guest.user() if guest else auth.current(token)
     if not user:
+        if token.startswith("guest_"):
+            await ws.accept()
         await ws.close(code=4401)
         return
 
@@ -1374,11 +1567,14 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
     try:
         while True:
             msg = await ws.receive_json()
-            if USER_WS.get(uid) is not ws:
+            if USER_WS.get(uid) is not ws or (guest and guest_session(token) is not guest):
                 break
             kind = msg.get("type")
 
             if kind == "tutorial":
+                if guest:
+                    await err("访客会话只能进入邀请的房间")
+                    continue
                 if room is not None:
                     await err("请先离开当前房间")
                     continue
@@ -1401,6 +1597,10 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                 code = str(msg.get("room") or "").strip().lower()
                 pwd = str(msg.get("password") or "")
                 row = store.get_room(code)
+                if guest and (code != guest.code or not row or row["status"] != "active" or not row["guest_invite"] or
+                              guest.password_proof != _room_resume_proof(row, token)):
+                    await err("访客会话只能进入邀请的房间，或房间设置已变更")
+                    continue
                 if not row or row["status"] == "closed":
                     await err("房间码或口令不正确，或房间暂不可加入")
                     continue
@@ -1410,7 +1610,7 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                 proof = msg.get("resume")
                 expected = _room_resume_proof(row, token)
                 authorized = expected and isinstance(proof, str) and proof.isascii() and hmac.compare_digest(expected, proof)
-                if not authorized and not store.check_room_password(row, pwd):
+                if not guest and not authorized and not store.check_room_password(row, pwd):
                     await ws.send_json({"type": "error", "code": "room_password", "message": "房间码或口令不正确，或房间暂不可加入"})
                     continue
 
@@ -1426,9 +1626,11 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     continue
                 CONN[code][pid] = ws
                 USER_ROOM[uid] = code
+                if guest:
+                    arm_guest(guest, guest.expires_at)
                 # 先告诉进入者"你进来了"，再广播状态，前端才知道该切到游戏视图
                 await ws.send_json({"type": "entered", "room": code, "name": row["name"],
-                                    "can_author": _manages_room(row, user), "resume": expected})
+                                    "can_author": not guest and _manages_room(row, user), "resume": "" if guest else expected})
                 await broadcast(room)
                 continue
 
@@ -1439,7 +1641,22 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                 break
 
             try:
-                has_reference = kind in ("ask", "talk") and (msg.get("reply_to") is not None or msg.get("surface_quote") is not None)
+                if guest and (not isinstance(kind, str) or kind not in GUEST_ACTIONS):
+                    raise ValueError("这项操作只对正式账号开放")
+                if kind == "remove_guest":
+                    if not room.is_host(pid):
+                        raise ValueError("只有房主可以移除访客")
+                    target = msg.get("player_id")
+                    removed = next((session for session in GUESTS.values()
+                                    if session.code == room.id and f"u{session.uid}" == target), None)
+                    if removed is None:
+                        raise ValueError("该访客已离开")
+                    store.set_guest_invite(room.id, uid, secrets.token_urlsafe(24))
+                    await revoke_guest(removed, "房主已移除你的访客席位")
+                    continue
+                has_reference = (
+                    kind in ("ask", "talk") and (msg.get("reply_to") is not None or msg.get("surface_quote") is not None)
+                ) or (kind == "ask" and msg.get("discussion_refs") is not None)
                 if (kind == "clue_follow" or has_reference) and msg.get("round_id") != room.round_id:
                     raise ValueError("对局已切换，请重新选择线索")
                 if kind in ("guided_advance", "guided_reveal", "guided_continue"):
@@ -1494,7 +1711,8 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     if "round_id" in msg and msg["round_id"] != room.round_id:
                         raise ValueError("对局已更新，请在当前汤提问")
                     question = room.begin_question(pid, str(msg.get("text") or ""), msg.get("reply_to"),
-                                                   msg.get("surface_quote"), msg.get("retry_id"))
+                                                   msg.get("surface_quote"), msg.get("retry_id"),
+                                                   discussion_refs=msg.get("discussion_refs"))
                     task = asyncio.create_task(_answer_question(room, question, room.round_id, ws))
                     ASK_TASKS.add(task)
                     task.add_done_callback(ASK_TASKS.discard)
@@ -1587,6 +1805,8 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     room.leave(pid, hard=True)
                     CONN[code].pop(pid, None)
                     USER_ROOM.pop(uid, None)
+                    if guest:
+                        forget_guest(guest)
                     await ws.send_json({"type": "left"})
                     await broadcast(room)
                     if room.practice:
@@ -1611,7 +1831,8 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
     except Exception:  # noqa: BLE001
         log.exception("ws loop crashed")
     finally:
-        if USER_WS.get(uid) is ws:
+        owns_connection = USER_WS.get(uid) is ws
+        if owns_connection:
             USER_WS.pop(uid, None)
         if room is not None and CONN[room.id].get(pid) is ws:
             CONN[room.id].pop(pid, None)
@@ -1623,3 +1844,5 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                 CONN.pop(room.id, None)
             else:
                 registry.drop_if_empty(room.id)
+        if guest and room is not None and owns_connection and uid not in USER_WS and GUESTS.get(token) is guest:
+            arm_guest(guest, time.monotonic() + GUEST_RECONNECT_TIMEOUT)
