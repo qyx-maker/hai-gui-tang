@@ -3,6 +3,9 @@ import { computed, ref } from "vue";
 import Icon from "../components/Icon.vue";
 import BrandMark from "../components/BrandMark.vue";
 import CoverArt from "../components/CoverArt.vue";
+import { loadRoomPuzzles, S, toast } from "../store";
+import { surfaceText } from "../lib/format";
+import { request } from "../entry";
 import type { GameState, HistoryItem, Me, RoomPublic } from "../types/game";
 
 const props = defineProps<{
@@ -14,34 +17,70 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  (e: "prepare"): void;
-  (e: "start"): void;
+  (e: "start", puzzleId: string): void;
   (e: "leave"): void;
-  (e: "invite"): void;
-  (e: "draw"): void;
+  (e: "talk", text: string): void;
 }>();
 
 const tab = ref<"chat" | "log">("chat");
-const prepared = ref(true);
-const privacy = ref(false);
-const rounds = ref("3 轮");
-const hints = ref("3 次");
-const mode = ref("classic");
+const draft = ref("");
+const picked = ref<any>(null);
+const pickerOpen = ref(false);
 
-const seats = computed(() => props.state.players);
-const filled = computed(() => seats.value.length);
+const isHost = computed(() => props.state?.host === props.me.id);
+const seats = computed(() => props.state?.players ?? []);
+const card = computed(() => picked.value ?? props.state?.card ?? null);
 const capacity = 6;
-const isHost = computed(() => props.room.mine);
-const canStart = computed(() => prepared.value && isHost.value);
+const filled = computed(() => seats.value.length);
 
-const logs = [
-  { t: "20:24", who: "系统", text: "三明治 加入了房间", sys: true },
-  { t: "20:26", who: "乌托邦", text: "经典模式三轮，大家都 OK 吗？", sys: false },
-  { t: "20:27", who: "推理爱好者", text: "已把汤题抽好了，看一眼封面。", sys: false },
-  { t: "20:28", who: "系统", text: "白噪音 准备好了", sys: true },
-];
+const logs = computed(() =>
+  (props.state?.history ?? [])
+    .filter((m: any) => m.kind !== "talk")
+    .slice(-12)
+    .map((m: any) => ({ t: "", who: m.name || "系统", text: m.text || "", sys: !m.name }))
+);
 
-const initial = (name: string) => name.slice(0, 1);
+function initial(name: string) {
+  return (name || "?").slice(0, 1);
+}
+
+function typed(text: string) {
+  return (text || "").replace(/[-\d]{3,}/g, "");
+}
+
+function send() {
+  const text = draft.value.trim();
+  if (!text) return;
+  emit("talk", text);
+  draft.value = "";
+}
+
+async function openPicker() {
+  pickerOpen.value = true;
+  if (!S.puzzles.length) await loadRoomPuzzles(props.room.code);
+}
+
+function choose(item: any) {
+  picked.value = item;
+  pickerOpen.value = false;
+}
+
+function start() {
+  const id = card.value?.id;
+  if (!id) return toast("先选一碗汤");
+  emit("start", id);
+}
+
+async function invite() {
+  try {
+    const data = await request<{ invite: string }>(`/api/rooms/${props.room.code}/guest-invite`, undefined, S.token);
+    const url = `${location.origin}/preview/?room=${props.room.code}` + (data.invite ? `#guest=${data.invite}` : "");
+    await navigator.clipboard?.writeText(url);
+    toast("邀请链接已复制");
+  } catch (e) {
+    toast(e instanceof Error ? e.message : "邀请链接生成失败");
+  }
+}
 </script>
 
 <template>
@@ -49,20 +88,18 @@ const initial = (name: string) => name.slice(0, 1);
     <div class="vignette"></div>
 
     <div class="stage">
-      <!-- 顶栏 -->
       <header class="topbar">
         <BrandMark />
         <div class="room-head">
           <Icon name="door" :size="18" />
           <div>
-            <h2>房间内部</h2>
-            <p>等待玩家准备 · 即将开始新一轮海龟汤</p>
+            <h2>{{ room.name || "房间内部" }}</h2>
+            <p>{{ state.phase === "lobby" ? "等待玩家准备 · 即将开始新一轮海龟汤" : "对局进行中" }}</p>
           </div>
         </div>
         <nav class="quick">
-          <button><Icon name="help" :size="15" /> 玩法说明</button>
+          <a class="qlink" href="/"><Icon name="help" :size="15" /> 经典界面</a>
           <button><Icon name="book" :size="15" /> 题库</button>
-          <button><Icon name="gear" :size="15" /> 设置</button>
         </nav>
         <div class="me">
           <div class="avatar">{{ initial(me.name) }}</div>
@@ -72,7 +109,6 @@ const initial = (name: string) => name.slice(0, 1);
       </header>
 
       <div class="grid">
-        <!-- 左：房间玩家 -->
         <section class="panel seat-panel">
           <div class="panel-head">
             <Icon name="users" :size="16" />
@@ -94,94 +130,94 @@ const initial = (name: string) => name.slice(0, 1);
                 <span v-if="!p.online" class="tag mute">离线</span>
               </div>
               <Icon :name="p.online ? 'mic' : 'micOff'" :size="15" class="mic" :class="{ off: !p.online }" />
-              <span class="state" :class="{ ok: ready[p.id] }">
-                <template v-if="ready[p.id]"><Icon name="check" :size="12" /> 已准备</template>
-                <template v-else>未准备</template>
+              <span class="state">
+                <template v-if="p.solved"><Icon name="check" :size="12" /> 已通关</template>
+                <template v-else-if="!p.online">离线</template>
+                <template v-else>在座</template>
               </span>
             </li>
 
             <li class="seat empty" v-if="filled < capacity">
               <div class="avatar-wrap"><div class="avatar ghost"><Icon name="users" :size="16" /></div></div>
               <div class="who"><span class="muted">空位 ({{ capacity - filled }})</span></div>
-              <button class="invite" @click="emit('invite')"><Icon name="plus" :size="13" /> 邀请</button>
+              <button class="invite" @click="invite"><Icon name="plus" :size="13" /> 邀请</button>
             </li>
           </ul>
 
           <div class="seat-foot">
-            <span class="tag ok"><Icon name="check" :size="11" /> {{ Object.values(ready).filter(Boolean).length }} 人就绪</span>
+            <span class="tag ok"><Icon name="check" :size="11" /> {{ filled }} 人在座</span>
             <span class="dim small">房主开局后自动锁房</span>
           </div>
         </section>
 
-        <!-- 中：汤题 / 设置 / 聊天 -->
         <div class="mid">
           <section class="panel soup">
             <div class="tabs">
               <button class="on"><Icon name="flame" :size="14" /> 本轮汤题</button>
-              <button><Icon name="book" :size="14" /> 题库浏览</button>
+              <button @click="openPicker"><Icon name="book" :size="14" /> 题库浏览</button>
             </div>
 
-            <div class="soup-body" v-if="state.card">
+            <div class="soup-body" v-if="card">
               <figure class="photo">
                 <span class="pin"></span>
-                <CoverArt :tone="state.card.tone" :seed="3" />
+                <CoverArt :tone="card.tone" :seed="3" />
               </figure>
 
               <div class="info">
-                <h3>{{ state.card.title }}</h3>
+                <h3>{{ card.title }}</h3>
                 <div class="tags">
-                  <span v-for="t in state.card.flavor.split(' / ')" :key="t" class="tag">{{ t }}</span>
-                  <span class="tag wine">{{ state.card.series }}</span>
+                  <span v-for="t in (card.flavor || '').split(' / ')" :key="t" class="tag">{{ t }}</span>
+                  <span class="tag wine">{{ card.series }}</span>
                 </div>
-                <p class="surface">{{ state.card.surface }}</p>
+                <p class="surface">{{ surfaceText(card) }}</p>
 
                 <dl class="facts">
                   <div>
                     <dt><Icon name="star" :size="13" /> 难度</dt>
                     <dd class="stars">
-                      <i v-for="n in 5" :key="n" :class="{ lit: n <= state.card!.difficulty }"></i>
+                      <i v-for="n in 5" :key="n" :class="{ lit: n <= (card.difficulty || 0) }"></i>
                     </dd>
                   </div>
                   <div>
                     <dt><Icon name="clock" :size="13" /> 预计时长</dt>
-                    <dd>{{ state.card.per_player }} - {{ state.card.per_player + 15 }} 分钟</dd>
+                    <dd>{{ card.per_player || 15 }} - {{ (card.per_player || 15) + 15 }} 分钟</dd>
                   </div>
                   <div>
                     <dt><Icon name="book" :size="13" /> 类型</dt>
-                    <dd>{{ state.card.tradition ?? "变格" }} · {{ state.card.tone }}</dd>
+                    <dd>{{ card.tradition || "变格" }} · {{ card.tone }}</dd>
                   </div>
                 </dl>
               </div>
             </div>
+
+            <div class="soup-empty" v-else>
+              <Icon name="flame" :size="26" />
+              <p>这一轮还没选汤</p>
+              <button class="btn" @click="openPicker">从题库抽一碗</button>
+            </div>
           </section>
 
           <section class="panel settings">
-            <div class="panel-head"><Icon name="gear" :size="15" /> 房间设置 <span class="spacer"></span><span class="tag mute">房主可改</span></div>
-            <div class="controls">
-              <label>
-                <span>轮数</span>
-                <select v-model="rounds" class="mini" :disabled="!isHost">
-                  <option>1 轮</option><option>3 轮</option><option>5 轮</option>
-                </select>
-              </label>
-              <label>
-                <span>提示次数（每轮）</span>
-                <select v-model="hints" class="mini" :disabled="!isHost">
-                  <option>1 次</option><option>3 次</option><option>5 次</option>
-                </select>
-              </label>
-              <fieldset>
+            <div class="panel-head">
+              <Icon name="gear" :size="15" /> 房间设置
+              <span class="spacer"></span>
+              <span class="tag mute">后端未实现，先占位</span>
+            </div>
+            <div class="controls off">
+              <label><span>轮数</span><select class="mini" disabled><option>3 轮</option></select></label>
+              <label><span>提示次数（每轮）</span><select class="mini" disabled><option>3 次</option></select></label>
+              <fieldset disabled>
                 <legend>模式 <Icon name="help" :size="12" /></legend>
                 <div class="radios">
-                  <label><input type="radio" value="classic" v-model="mode" :disabled="!isHost" /> 经典模式</label>
-                  <label><input type="radio" value="timed" v-model="mode" :disabled="!isHost" /> 限时模式</label>
+                  <label><input type="radio" checked disabled /> 经典模式</label>
+                  <label><input type="radio" disabled /> 限时模式</label>
                 </div>
               </fieldset>
-              <fieldset>
+              <fieldset disabled>
                 <legend>交流方式 <Icon name="help" :size="12" /></legend>
                 <div class="radios">
-                  <label><input type="radio" value="voice" v-model="mode" :disabled="!isHost" /> 语音 + 文字</label>
-                  <label><input type="radio" value="text" v-model="mode" :disabled="!isHost" /> 仅文字</label>
+                  <label><input type="radio" checked disabled /> 语音 + 文字</label>
+                  <label><input type="radio" disabled /> 仅文字</label>
                 </div>
               </fieldset>
             </div>
@@ -195,7 +231,6 @@ const initial = (name: string) => name.slice(0, 1);
 
             <ul v-if="tab === 'chat'" class="msgs">
               <li v-for="(m, i) in chat" :key="i" :class="{ sys: m.kind === 'system' }">
-                <span class="t">{{ (m as any).ui_time }}</span>
                 <template v-if="m.kind === 'system'">
                   <span class="sysline">系统：{{ m.text }}</span>
                 </template>
@@ -203,71 +238,90 @@ const initial = (name: string) => name.slice(0, 1);
                   <b class="name">{{ m.name }}：</b><span>{{ m.text }}</span>
                 </template>
               </li>
+              <li v-if="!chat.length" class="sysline">还没有人说话，打个招呼吧。</li>
             </ul>
 
             <ul v-else class="msgs">
               <li v-for="(l, i) in logs" :key="i" :class="{ sys: l.sys }">
-                <span class="t">{{ l.t }}</span>
                 <span class="sysline">{{ l.who }}：{{ l.text }}</span>
               </li>
+              <li v-if="!logs.length" class="sysline">暂无活动记录。</li>
             </ul>
 
             <div class="composer">
               <div class="field">
                 <Icon name="chat" :size="15" class="dim" />
-                <input placeholder="输入聊天内容…" />
-                <button class="ico"><Icon name="smile" :size="15" /></button>
-                <button class="ico"><Icon name="paperclip" :size="15" /></button>
+                <input v-model="draft" placeholder="输入聊天内容…" maxlength="500" @keydown.enter="send" />
               </div>
-              <button class="send"><Icon name="send" :size="15" /></button>
+              <button class="send" @click="send"><Icon name="send" :size="15" /></button>
             </div>
           </section>
         </div>
 
-        <!-- 右：房间控制 -->
         <section class="panel control">
           <div class="panel-head"><Icon name="sliders" :size="15" /> 房间控制</div>
 
           <div class="rows">
-            <button class="row" @click="emit('invite')">
+            <button class="row" @click="invite">
               <Icon name="users" :size="16" />
-              <span class="row-main"><b>邀请好友</b></span>
+              <span class="row-main"><b>邀请好友</b><em>复制访客链接</em></span>
               <Icon name="chevronRight" :size="15" class="dim" />
             </button>
-            <button class="row">
-              <Icon name="book" :size="16" />
-              <span class="row-main"><b>更换主题</b><em>当前：校园悬疑</em></span>
-              <Icon name="chevronRight" :size="15" class="dim" />
-            </button>
-            <button class="row" @click="emit('draw')" :disabled="!isHost">
+            <button class="row" @click="openPicker" :disabled="!isHost">
               <Icon name="refresh" :size="16" />
-              <span class="row-main"><b>抽取汤题</b></span>
+              <span class="row-main"><b>抽取汤题</b><em>{{ card ? '换一碗' : '选一碗开汤' }}</em></span>
               <Icon name="chevronRight" :size="15" class="dim" />
             </button>
+            <a class="row" href="/">
+              <Icon name="book" :size="16" />
+              <span class="row-main"><b>经典界面</b><em>建房 / 汤库 / 档案</em></span>
+              <Icon name="chevronRight" :size="15" class="dim" />
+            </a>
           </div>
 
           <div class="split"></div>
 
-          <div class="privacy" :class="{ on: privacy }">
+          <div class="privacy">
             <div>
-              <b><Icon name="lock" :size="14" /> 私密房间 <Icon name="help" :size="11" class="dim" /></b>
-              <p>开启后仅可通过邀请链接加入</p>
+              <b><Icon name="lock" :size="14" /> 私密房间</b>
+              <p>在后端加房间设置后才能开关</p>
             </div>
-            <button class="switch" :class="{ on: privacy }" @click="privacy = !privacy" :aria-pressed="privacy">
-              <span></span>
-            </button>
+            <button class="switch" disabled><span></span></button>
           </div>
 
           <div class="push"></div>
 
-          <button class="btn wide" :class="{ ready: prepared }" @click="prepared = !prepared">
-            <Icon name="check" :size="16" /> {{ prepared ? "已准备" : "准备" }}
+          <button class="btn wide" disabled title="后端还没有准备状态">
+            准备（待上线）
           </button>
-          <button class="btn wide primary" :disabled="!canStart" @click="emit('start')">
-            开始游戏 <Icon name="chevronRight" :size="16" />
+          <button class="btn wide primary" :disabled="!isHost || !card" @click="start">
+            {{ isHost ? "开始游戏" : "等房主开始" }} <Icon name="chevronRight" :size="16" />
           </button>
           <button class="btn wide ghost" @click="emit('leave')">退出房间</button>
         </section>
+      </div>
+    </div>
+
+    <div v-if="pickerOpen" class="modal" @click.self="pickerOpen = false">
+      <div class="modal-card wide">
+        <header>
+          <h3>选一碗汤</h3>
+          <button class="close" @click="pickerOpen = false"><Icon name="x" :size="16" /></button>
+        </header>
+        <ul class="picklist">
+          <li v-for="item in S.puzzles" :key="item.id" @click="choose(item)" :class="{ on: item.id === card?.id }">
+            <div class="pick-main">
+              <b>{{ item.title }}</b>
+              <div class="pick-tags">
+                <span class="tag">{{ item.series }}</span>
+                <span class="tag mute">{{ item.tone }}</span>
+                <span class="tag mute">难度 {{ item.difficulty }}</span>
+              </div>
+            </div>
+            <p>{{ surfaceText(item).slice(0, 46) }}…</p>
+          </li>
+          <li v-if="!S.puzzles.length" class="pick-empty">题库里暂时没有能用的汤</li>
+        </ul>
       </div>
     </div>
   </div>
@@ -530,4 +584,29 @@ legend { font-size: 11px; color: var(--text-mute); display: flex; align-items: c
 .push { flex: 1; min-height: 12px; }
 .btn.wide { margin: 0 16px 8px; padding: 11px; border-radius: 9px; font-size: 13px; }
 .btn.wide.ready { color: #9ed4b3; border-color: rgba(78,155,107,.45); background: rgba(78,155,107,.12); }
+</style>
+
+<style scoped>
+.soup-empty {
+  display: grid; place-items: center; gap: 10px;
+  padding: 38px 20px; color: var(--text-mute); font-size: 12px;
+}
+.soup-empty .btn { padding: 8px 16px; font-size: 12px; }
+.qlink { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 8px; font-size: 12px; color: var(--text-dim); }
+.qlink:hover { color: var(--text); background: rgba(197,181,154,.07); }
+.controls.off { opacity: .55; }
+.modal { position: fixed; inset: 0; z-index: 130; display: grid; place-items: center; background: rgba(4,5,6,.74); backdrop-filter: blur(4px); }
+.modal-card { width: 420px; max-height: 70vh; display: flex; flex-direction: column; background: #12171a; border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: 0 30px 70px rgba(0,0,0,.7); }
+.modal-card header { display: flex; align-items: center; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+.modal-card h3 { font-size: 15px; color: #eee5d6; letter-spacing: .08em; }
+.modal-card .close { margin-left: auto; color: var(--text-mute); }
+.picklist { flex: 1; overflow: auto; padding: 8px; }
+.picklist li { padding: 11px 12px; border-radius: 9px; cursor: pointer; border: 1px solid transparent; }
+.picklist li:hover { background: rgba(197,181,154,.06); border-color: var(--line); }
+.picklist li.on { border-color: rgba(166,42,47,.55); background: rgba(122,22,26,.2); }
+.pick-main { display: flex; align-items: center; gap: 8px; }
+.pick-main b { font-size: 13px; font-weight: 500; color: #e4dbcb; }
+.pick-tags { display: flex; gap: 5px; }
+.picklist p { font-size: 11px; color: var(--text-mute); margin-top: 4px; }
+.pick-empty { text-align: center; color: var(--text-mute); font-size: 12px; padding: 24px; }
 </style>

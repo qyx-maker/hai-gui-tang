@@ -8,6 +8,8 @@ type Notice = { kind: 'error' | 'success', message: string }
 
 const invitation = readInvitation()
 const legacy = classicHref(invitation)
+const previewHref = (inv: { code: string } | null) =>
+  '/preview/' + (inv ? `?room=${inv.code}` : '')
 const mode = ref<Mode>('login')
 const registrationOpen = ref(false)
 const invitedRoom = ref<InvitationDetails | null>(null)
@@ -54,8 +56,8 @@ async function submit() {
         nickname: nickname.value.trim(),
         password: roomPassword.value,
       })
-      sessionStorage.setItem('hgt.guest', JSON.stringify({ code: invitation.code, token }))
-      window.location.assign(legacy)
+      sessionStorage.setItem('hgt.guest', JSON.stringify({ code: invitation.code, token, name: nickname.value.trim() }))
+      window.location.assign(previewHref(invitation))
     } else if (mode.value === 'register') {
       const result = await request<{ message: string }>('/api/register', {
         username: username.value.trim(),
@@ -70,7 +72,7 @@ async function submit() {
         password: password.value,
       })
       localStorage.setItem('hgt.token', token)
-      window.location.assign(legacy)
+      window.location.assign(previewHref(invitation))
     }
   } catch (error) {
     notice.value = { kind: 'error', message: error instanceof Error ? error.message : '暂时连不上游戏，请稍后重试。' }
@@ -169,7 +171,7 @@ onMounted(async () => {
             </button>
           </form>
 
-          <button v-if="invitedRoom" type="button" class="secondary entry-alternative" :disabled="pending"
+          <button v-if="invitedRoom && !savedUser" type="button" class="secondary entry-alternative" :disabled="pending"
             @click="changeMode(mode === 'guest' ? 'login' : 'guest')">
             {{ mode === 'guest' ? '使用正式账号' : '访客进入' }} <span class="chevron" aria-hidden="true"></span>
           </button>

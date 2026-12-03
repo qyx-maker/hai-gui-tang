@@ -29,6 +29,8 @@ export async function request<T>(path: string, body?: object, token?: string): P
       ...(token ? { Authorization: 'Bearer ' + token } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
+  }).catch(() => {
+    throw new RequestError('暂时连不上游戏，请稍后重试。', 0)
   })
   const result = await response.json().catch(() => null)
   if (!response.ok || result === null) {

@@ -1,5 +1,6 @@
 import { createApp } from 'vue'
-import LoginView from './LoginView.vue'
+import App from './App.vue'
 import './theme.css'
+import './styles/tokens.css'
 
-createApp(LoginView).mount('#app')
+createApp(App).mount('#app')

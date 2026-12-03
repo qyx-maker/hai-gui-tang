@@ -4,6 +4,7 @@ import Icon from "../components/Icon.vue";
 import BrandMark from "../components/BrandMark.vue";
 import CoverArt from "../components/CoverArt.vue";
 import type { ClueRow, GameState } from "../types/game";
+import { surfaceText } from "../lib/format";
 
 const props = defineProps<{
   state: GameState;
@@ -62,7 +63,7 @@ const shortLabel = (c: ClueRow) => (c.label || c.q).slice(0, 18);
               <span class="no">No.{{ state.round_id.replace('r-', '') }}</span>
             </div>
             <h2>{{ state.card?.title }}</h2>
-            <p class="surface">{{ state.card?.surface }}</p>
+            <p class="surface">{{ surfaceText(state.card) }}</p>
             <dl class="attrs">
               <div>
                 <dt><Icon name="star" :size="12" /> 难度</dt>

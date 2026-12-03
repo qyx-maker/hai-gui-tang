@@ -1,83 +1,86 @@
-# 新版桌面端界面 · 交接说明
+# 新版桌面端界面 · 已接后端
 
-分支 `ui-desktop-v2`。只做了**电脑端**的两块新界面，旧版 `web/` 一行未动。
+分支 `ui-desktop-v2`。旧前端 `web/` 一行未改，也没删。
 
-## 1. 跑起来
+## 已经能跑通的路径
 
-```bash
-cd frontend
-npm install
-npx vite --port 5199
-# 预览（三个视图可在右下角切换）
-open http://localhost:5199/preview/demo.html?view=room    # 房间内
-open http://localhost:5199/preview/demo.html?view=desk    # 推理桌 · 卡片墙
-open http://localhost:5199/preview/demo.html?view=quiz    # 推理桌 · 问答
-```
+登录 → 大厅 → 进房间 → 选汤 → 开局 → 提问 / 发言 / 提示 / 交答 → 退出房间。
 
-加 `&chrome=0` 可隐藏右下角切换器（截图用）。
-`vue-tsc --noEmit` 当前零错误。
+`tools/e2e_ui.py` 是这条链路的真实端到端脚本（CDP 驱动 headless Chrome，
+真登录、真建房、真提问），跑法见文末。
 
-## 2. 文件
+## 目录
 
 ```
 frontend/
-  demo.html                    预览入口（独立，不动 index.html）
-  src/demo.ts                  预览挂载
-  src/Demo.vue                 三视图切换壳（只给 demo 用，接入时删）
-  src/styles/tokens.css        设计 token：色板 / 字体 / 8pt 间距 / .panel .btn .field
-  src/types/game.ts            与 server/game.py snapshot() 对齐的类型
-  src/mock/scene.ts            演示数据，字段名与后端一致
-  src/components/
-    BrandMark.vue              「海龟汤 / Mystery Soup」标识
-    Icon.vue                   内联 SVG 图标集（无图标库依赖）
-    CoverArt.vue               程序化封面插画（雨夜楼体），真实封面到位后可替换
-  src/views/
-    RoomInterior.vue           房间内（对应设计稿 4）
-    DeductionTable.vue         推理桌 · 卡片墙（设计稿 2）
-    QuizDesk.vue               推理桌 · 问答（设计稿 3）
+  index.html / src/main.ts      新前端入口（挂在 App.vue）
+  demo.html / src/Demo.vue      静态预览（mock 数据，不连后端，用于对比设计稿）
+  src/store.ts                  全局状态 + WS 动作 + 视图状态机
+  src/lib/ws.ts                 WS 客户端（心跳、断线重连、4002/4401 不重连）
+  src/lib/format.ts             汤面数组/字符串归一、难度文案
+  src/entry.ts                  登录页用的 fetch 封装（Codex 写的，沿用）
+  src/LoginView.vue             登录/注册/访客（Codex 写的；只改了登录成功后的跳转）
+  src/App.vue                   boot → login → lobby → room 的壳
+  src/views/Lobby.vue           大厅：房间列表 / 房间码加入 / 回到上次的桌子
+  src/views/RoomInterior.vue    房间内（phase=lobby）
+  src/views/QuizDesk.vue        推理桌问答（phase=playing / revealed）
+  src/views/DeductionTable.vue  推理桌卡片墙（设计稿形态，暂未接路由，见下）
+  src/styles/tokens.css         设计 token
+  src/types/game.ts             对齐 server/game.py 的类型
 ```
 
-## 3. 数据映射（视图 props ← WS 快照）
+## 数据与协议
 
-| 界面元素 | 来源字段 | 状态 |
+WS：`/ws?token=<token>`，进房发 `{type:"enter", room, password, resume}`。
+动作全部走 `store.ts`，与 `server/app.py ws_endpoint()` 一一对应：
+
+| 界面动作 | 发出的消息 | 后端方法 |
 | --- | --- | --- |
-| 房间玩家列表 / 房主标 / 在线 | `state.players[]`、`state.host` | ✅ 现成 |
-| 本轮汤题卡（标题/简介/标签/难度/时长） | `state.card`（`puzzles.public_card()`） | ✅ 现成 |
-| 聊天与活动记录 | `state.history[]`（`kind`: system/talk/answer/score/hint/coach/prank） | ✅ 现成 |
-| 汤面正文 + 目标 | `state.card.surface` | ✅ 现成 |
-| 问答记录 | `msg.private.questions[]` 或 `state.history` 中 `kind==="answer"` | ✅ 现成 |
-| 是/否/无关/一半对 判定 | `Clue.a` | ✅ 现成 |
-| 卡片墙三列（已确认/已排除/待验证） | `state.table.cards.{confirmed,excluded,pending}`（`Room.table_cards()`） | ✅ 现成 |
-| 已钉事实进度 | `state.board.confirmed / total` | ✅ 现成 |
-| 提问次数 / 预算 / 上限 | `state.asks_used`、`asks_pending`、`budget`、`cap`、`hint_cost` | ✅ 现成 |
-| 玩家推理进度条 / 百分比 | — | ⚠️ 后端无此字段，需新增 |
-| 讨论倒计时 | — | ⚠️ 后端无讨论阶段计时，需新增 |
-| 房间设置（轮数 / 每轮提示次数 / 模式 / 交流方式） | — | ⚠️ 后端无此结构，需新增 |
-| 准备状态（已准备 / 未准备） | — | ⚠️ 后端无 ready 概念，需新增 |
-| 我的推理进度 checklist（关键信息 3/5 等） | — | ⚠️ 设计稿独有，建议由 `board.confirmed/total` + 事实分组推导 |
-| 线索发现 3/8 | `state.board.clues` 长度可近似 | ⚠️ 需确认口径 |
-| 发言队列 | — | ⚠️ 无语音链路，建议先隐藏或改成"最近发言者" |
+| 选汤开局 | `start {puzzle_id}` | `Room.start` |
+| 提问 | `ask {text, round_id}` | `Room.begin_question` + AI 裁决 |
+| 发言 | `talk {text}` | `Room.talk` |
+| 使用提示 | `hint {cost}` | `Room.hint` |
+| 提交推理 | `guess {text}` | `Room.guess` |
+| 结束本轮 | `end` | `Room.end_round` |
+| 退出房间 | `leave` | `Room.leave` |
 
-## 4. 接入建议（给 Codex）
+渲染用的字段：`state.players / card / history / board / table / asks_*`，
+个人侧 `msg.private.asks_available / guess_feedback / questions / can_give_up`。
+汤面 `surface` 在库里是**逐行数组**，`lib/format.ts` 统一收口。
 
-1. **路由与门禁**：沿用 `vite.config.ts` 的 `base: "/preview/"`，构建产物放 `/preview/`；主站入口按 UA/视口宽度分流——桌面端进 `/preview/room`，移动端继续走 `web/`。不要在 `web/app.js` 里加判断以外的逻辑。
-2. **连接**：三个视图的 props 已经是快照形状，接 `onWs` 的 `msg.type === "state"` 与 `msg.private` 即可，不需要改视图内部。
-3. **需要后端先补的字段**（建议一次性加在 `Room.snapshot()` 顶层，旧前端忽略即可）：
-   ```jsonc
-   {
-     "settings": {"rounds": 3, "hints_per_round": 3, "ruleset": "standard", "channel": "voice_text"},
-     "ready": {"u1": true, "u2": false},
-     "discussion": {"deadline_ms": 0, "stage": "free|vote|reveal"},
-     "progress": {"u1": 0.42}
-   }
-   ```
-   前两项是房间内视图变成"真能开局"的前提；后两项缺了可以先用静态值顶上（demo 里就是静态值）。
-4. **互动事件**：`RoomInterior` 已 emit `prepare / start / leave / invite / draw`，`DeductionTable` emit `speak / vote / open-clues / end`，接 WS 消息即可，视图不用改。
+## 这一版故意没做的（后端没有，按钮置灰并标注）
 
-## 5. 已知未做 / 建议下一步
+- 房间设置：轮数 / 每轮提示次数 / 模式 / 交流方式 — 需要房间级配置 + 开局冻结
+- 准备状态：后端只有房主直接开局，没有 ready 概念
+- 私密房间开关：后端只在建房时定 `guest_invite`
+- 讨论阶段（倒计时 / 发言队列 / 投票 / 结束讨论）：`phase` 只有 lobby/playing/revealed
+- 玩家推理进度百分比：无字段，当前用 `hits / 事实总数` 近似
+- 语音：没有音频链路，界面上的麦克风只是在线状态提示
 
-- **移动端**：按约定不做。三栏布局在 1280 以下会挤，需要另写单列版的响应式或直接回落旧前端。
-- **动效与音效**：设计稿的"沉浸"里有一大半是氛围音和纸片动效，这一版是静态视觉。
-- **真实美术**：`CoverArt.vue` 是程序化占位（雨夜楼体剪影）。要真做到设计稿质感，需要：① 一张无 UI 的桌面场景底图（当前用登录页效果图修补的 `room-backdrop.png`，中间有涂抹痕迹）；② 每碗汤的封面图；③ 纸张纹理贴图。
-- **字体**：标题走宋体栈（Songti SC / 思源宋体）。设计稿里的书法标题是字体或手写素材，纯 CSS 只能近似。
-- **无障碍**：`prefers-reduced-motion`、键盘 Tab 顺序、对比度复核都没做。
+## 入口与切换
+
+- 新前端：`/preview/`（vite `base: "/preview/"`）
+- 旧前端：`/`（未改动，仍在服务）
+- 登录成功后跳 `/preview/`；登录页保留「返回经典界面」链接
+- 大厅里「打开经典界面」去 `/`，那边的建房 / 汤库 / 档案 / 后台继续用旧版
+- **没有改 `/` 路由**。要让桌面端默认进新版，在 nginx 里按 UA 或宽度分流到 `/preview/`，
+  或者直接给用户新地址；这一步涉及线上路由，没有擅自改。
+
+## 本地验收
+
+```bash
+# 1. 后端（已有 .env 的管理员账号）
+./run.sh
+
+# 2. 新前端
+cd frontend && npm install && npx vite --port 5199
+
+# 3. 静态预览（mock，不连后端）
+open http://localhost:5199/preview/demo.html?view=room
+
+# 4. 端到端（真登录 / 真建房 / 真提问，截图落在 /tmp/e2e）
+.venv/bin/python tools/e2e_ui.py
+```
+
+`tools/e2e_ui.py` 会自己建房，结束时不会自动清理——跑完记得在经典界面把
+「新版界面验收」这些测试房关掉。

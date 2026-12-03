@@ -34,7 +34,7 @@ const tabs = [
       :ready="roomReady"
     />
     <DeductionTable v-else-if="view === 'desk'" :state="deskState" :talk="deskTalk" />
-    <QuizDesk v-else :state="quizState" :me="me" :qa="quizQa" :clues="quizClues" />
+    <QuizDesk v-else :state="quizState" :priv="{}" :me="me" :qa="quizQa" :clues="quizClues" />
 
     <div v-if="showSwitch" class="switcher">
       <button

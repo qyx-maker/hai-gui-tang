@@ -1,32 +1,93 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import Icon from "../components/Icon.vue";
 import BrandMark from "../components/BrandMark.vue";
 import CoverArt from "../components/CoverArt.vue";
 import type { GameState, Me } from "../types/game";
+import { surfaceLines } from "../lib/format";
 
 const props = defineProps<{
   state: GameState;
+  priv: any;
   me: Me;
   qa: Array<{ name: string; self: boolean; time: string; q: string; a: string }>;
   clues: Array<{ text: string; found: boolean }>;
 }>();
 
-const progress = 42;
+const emit = defineEmits<{
+  (e: "ask", text: string): void;
+  (e: "talk", text: string): void;
+  (e: "guess", text: string): void;
+  (e: "hint"): void;
+  (e: "end"): void;
+  (e: "leave"): void;
+}>();
+
+const mode = ref<"ask" | "talk" | "guess">("ask");
+const draft = ref("");
+const hinting = ref(false);
+
+const modes = [
+  { key: "ask", label: "提问", hint: "Enter", icon: "help" },
+  { key: "talk", label: "发言", hint: "", icon: "chat" },
+] as const;
+
+const confirmed = computed(() => props.state?.board?.confirmed?.length ?? 0);
+const totalFacts = computed(() => props.state?.board?.total ?? 0);
+const progress = computed(() =>
+  totalFacts.value ? Math.round((confirmed.value / totalFacts.value) * 100) : 0
+);
+const percent = computed(() => {
+  const found = props.clues.filter((c) => c.found).length;
+  return props.clues.length ? Math.round((found / props.clues.length) * 100) : 0;
+});
 const found = computed(() => props.clues.filter((c) => c.found).length);
 const total = computed(() => props.clues.length);
-const percent = computed(() => Math.round((found.value / total.value) * 100));
+const ring = computed(() => `conic-gradient(#c0453c 0 ${progress.value}%, rgba(197,181,154,.14) ${progress.value}% 100%)`);
+const revealed = computed(() => props.state?.phase === "revealed");
+const asksUsed = computed(() => props.state?.asks_used ?? 0);
+const budget = computed(() => props.state?.budget ?? null);
+const asksLeft = computed(() => props.priv?.asks_available ?? null);
+const lines = computed(() => surfaceLines(props.state?.card));
 
-const checks = [
-  { label: "关键信息", done: 3, all: 5 },
-  { label: "核心动机", done: 0, all: 1 },
-  { label: "事件顺序", done: 0, all: 1 },
-  { label: "最终真相", done: 0, all: 1 },
-];
+const playerProgress = computed(() => {
+  const rows: Record<string, number> = {};
+  for (const p of props.state?.players ?? []) {
+    rows[p.id] = p.asks ? Math.min(99, Math.round((p.hits / Math.max(1, totalFacts.value || 1)) * 100)) : 0;
+  }
+  return rows;
+});
 
-const ring = computed(() => `conic-gradient(#c0453c 0 ${progress}%, rgba(197,181,154,.14) ${progress}% 100%)`);
+function playerNote(p: any) {
+  if (p.solved) return "已通关";
+  if (p.watching) return "旁观中";
+  return `${p.asks} 问 · ${p.hits} 钉住`;
+}
 
-const playerProgress: Record<string, number> = { u1: 42, u2: 38, u3: 27, u4: 40 };
+function submit() {
+  const text = draft.value.trim();
+  if (!text) return;
+  if (mode.value === "guess") emit("guess", text);
+  else if (mode.value === "talk") emit("talk", text);
+  else emit("ask", text);
+  draft.value = "";
+  if (mode.value === "guess") mode.value = "ask";
+}
+
+function submitAs(key: "ask" | "talk" | "guess") {
+  mode.value = key;
+  submit();
+}
+
+function hint() {
+  if (hinting.value) return;
+  hinting.value = true;
+  emit("hint");
+  window.setTimeout(() => (hinting.value = false), 1600);
+}
+
+const verdictClass = (a: string) =>
+  a === "是" || a === "是。" ? "yes" : a === "否" || a === "否。" || a === "不是。" ? "no" : "mid";
 </script>
 
 <template>
@@ -37,47 +98,43 @@ const playerProgress: Record<string, number> = { u1: 42, u2: 38, u3: 27, u4: 40 
       <header class="topbar">
         <BrandMark />
         <nav class="nav">
-          <button><Icon name="door" :size="15" /> 大厅</button>
+          <button @click="emit('leave')"><Icon name="door" :size="15" /> 退出房间</button>
           <button class="on"><Icon name="target" :size="15" /> 推理对局</button>
-          <button><Icon name="archive" :size="15" /> 案件库</button>
-          <button><Icon name="trophy" :size="15" /> 成就</button>
-          <button><Icon name="gear" :size="15" /> 设置</button>
+          <a href="/"><Icon name="archive" :size="15" /> 案件库</a>
         </nav>
         <div class="meta">
-          <button class="ico"><Icon name="bell" :size="16" /><span class="dot"></span></button>
+          <span class="tag mute">房间 {{ state.room }}</span>
+          <span class="tag mute">第 {{ asksUsed }} 问{{ budget ? ` / ${budget}` : "" }}</span>
           <div class="me">
             <div class="avatar">{{ me.name.slice(0, 1) }}</div>
             <div class="me-txt">
               <b>{{ me.name }}</b>
-              <span>Lv.{{ me.level }}</span>
+              <span>{{ revealed ? "本局已揭底" : "推理中" }}</span>
             </div>
           </div>
         </div>
       </header>
 
       <div class="grid">
-        <!-- 左 -->
         <aside class="col-left">
           <section class="panel roomcard">
             <div class="rc-head">
               <span>推理对局 · 房间 #{{ state.room }}</span>
-              <button class="ico"><Icon name="gear" :size="13" /></button>
             </div>
-            <h2>经典海龟汤 · {{ state.players.length }}人局</h2>
+            <h2>{{ state.players?.length || 0 }} 人局</h2>
             <div class="badges">
-              <span class="tag wine"><i class="live"></i> 进行中</span>
-              <span class="tag mute">第 2 / 3 轮</span>
-              <span class="tag mute"><Icon name="clock" :size="11" /> 26:17</span>
+              <span class="tag wine"><i class="live"></i> {{ revealed ? "已揭底" : "进行中" }}</span>
+              <span v-if="asksLeft !== null" class="tag mute">我可问 {{ asksLeft }} 次</span>
             </div>
             <ol class="steps">
-              <li class="done"><i><Icon name="check" :size="10" /></i>热身汤</li>
+              <li class="done"><i><Icon name="check" :size="10" /></i>热身</li>
               <li class="now"><i>2</i>本轮汤面</li>
-              <li><i>3</i>最终推理</li>
+              <li :class="{ done: revealed }"><i>3</i>公布真相</li>
             </ol>
           </section>
 
           <section class="panel roster">
-            <div class="panel-head"><Icon name="users" :size="14" /> 玩家 <span class="count">4/4</span></div>
+            <div class="panel-head"><Icon name="users" :size="14" /> 玩家 <span class="count">{{ state.players?.length || 0 }}</span></div>
             <ul>
               <li v-for="p in state.players" :key="p.id">
                 <div class="avatar">{{ p.name.slice(0, 1) }}</div>
@@ -88,10 +145,9 @@ const playerProgress: Record<string, number> = { u1: 42, u2: 38, u3: 27, u4: 40 
                     <span v-if="p.id === me.id" class="me-flag">（我）</span>
                     <span class="dot-state" :class="{ off: !p.online }"></span>
                   </div>
-                  <div class="p-bar"><span :style="{ width: (playerProgress[p.id] ?? 20) + '%' }"></span></div>
-                  <small>推理进度 {{ playerProgress[p.id] ?? 20 }}%</small>
+                  <div class="p-bar"><span :style="{ width: (playerProgress[p.id] ?? 0) + '%' }"></span></div>
+                  <small>{{ playerNote(p) }}</small>
                 </div>
-                <button class="ico more">⋯</button>
               </li>
             </ul>
           </section>
@@ -99,21 +155,22 @@ const playerProgress: Record<string, number> = { u1: 42, u2: 38, u3: 27, u4: 40 
           <section class="panel info">
             <div class="panel-head"><Icon name="help" :size="13" /> 本局信息</div>
             <dl>
-              <div><dt>汤面难度</dt><dd><span class="tag wine">困难</span></dd></div>
+              <div><dt>汤面难度</dt><dd><span class="tag wine">{{ (state.card?.difficulty || 0) >= 4 ? "困难" : "普通" }}</span></dd></div>
               <div><dt>题材标签</dt><dd>{{ state.card?.flavor }}</dd></div>
-              <div><dt>预计时长</dt><dd>30 - 45 分钟</dd></div>
+              <div><dt>已钉事实</dt><dd>{{ confirmed }} / {{ totalFacts }}</dd></div>
             </dl>
           </section>
         </aside>
 
-        <!-- 中：汤面纸 -->
         <main class="mid">
           <article class="sheet">
             <span class="clip"></span>
             <div class="sheet-inner">
               <span class="kicker">汤面</span>
               <h1>{{ state.card?.title }}</h1>
-              <p class="body-text">{{ state.card?.surface }}</p>
+              <div class="body-text">
+                <p v-for="(line, i) in lines" :key="i">{{ line }}</p>
+              </div>
               <p class="goal">
                 <b>【目标】</b>通过提问获得「是 / 否 / 无关」等回答，还原事件的真实经过，揭开「汤底」。
               </p>
@@ -121,38 +178,46 @@ const playerProgress: Record<string, number> = { u1: 42, u2: 38, u3: 27, u4: 40 
             <figure class="polaroid">
               <CoverArt :tone="state.card?.tone" :seed="9" />
             </figure>
-            <div class="draft">
-              <span class="draft-label">推理草稿</span>
-              <p class="draft-lines">
-                浴缸、微笑、不敢回头 —— 这三件事之间一定有因果。<br />
-                先把「为什么微笑」和「为什么活着」分开问。
-              </p>
-            </div>
-            <span class="seal">汤<br />面</span>
             <div class="stains"></div>
           </article>
 
+          <p v-if="priv?.guess_feedback" class="feedback">
+            <Icon name="crown" :size="12" /> {{ priv.guess_feedback }}
+          </p>
+
           <footer class="ask-bar">
             <div class="field big">
-              <Icon name="chat" :size="15" class="dim" />
-              <input placeholder="请输入你的问题（建议使用是 / 否问句，简洁明确）" />
-              <span class="counter">0 / 100</span>
+              <Icon :name="mode === 'guess' ? 'target' : mode === 'talk' ? 'chat' : 'help'" :size="15" class="dim" />
+              <input
+                v-model="draft"
+                :placeholder="mode === 'guess' ? '写出你的推理，答全关键事实就算通关' : mode === 'talk' ? '和同桌说点什么' : '请输入你的问题（建议使用是 / 否问句，简洁明确）'"
+                maxlength="100"
+                @keydown.enter.prevent="submit"
+              />
+              <span class="counter">{{ draft.length }} / 100</span>
             </div>
             <div class="ask-actions">
-              <button class="btn primary"><Icon name="help" :size="14" /> 提问 <kbd>Enter</kbd></button>
-              <button class="btn"><Icon name="refresh" :size="14" /> 追问 <kbd>Shift + Enter</kbd></button>
-              <button class="btn"><Icon name="bulb" :size="14" /> 使用提示（剩余 2 次）</button>
-              <button class="btn primary submit">提交推理 <Icon name="chevronRight" :size="15" /></button>
+              <button class="btn" :class="{ primary: mode === 'ask' }" @click="submitAs('ask')">
+                <Icon name="help" :size="14" /> 提问 <kbd>Enter</kbd>
+              </button>
+              <button class="btn" :class="{ primary: mode === 'talk' }" @click="submitAs('talk')">
+                <Icon name="chat" :size="14" /> 发言
+              </button>
+              <button class="btn" :disabled="hinting" @click="hint">
+                <Icon name="bulb" :size="14" /> 使用提示（{{ state.hint_cost }} 问）
+              </button>
+              <button class="btn primary submit" :class="{ on: mode === 'guess' }" @click="submitAs('guess')">
+                提交推理 <Icon name="chevronRight" :size="15" />
+              </button>
             </div>
           </footer>
         </main>
 
-        <!-- 右 -->
         <aside class="col-right">
           <section class="panel qa">
             <div class="tabs">
               <button class="on"><Icon name="chat" :size="13" /> 问答记录</button>
-              <button><Icon name="users" :size="13" /> 玩家推理（0）</button>
+              <button><Icon name="users" :size="13" /> 玩家推理</button>
             </div>
             <ul class="qalist">
               <li v-for="(item, i) in qa" :key="i">
@@ -161,16 +226,15 @@ const playerProgress: Record<string, number> = { u1: 42, u2: 38, u3: 27, u4: 40 
                   <div class="q-head">
                     <b>{{ item.name }}</b>
                     <span v-if="item.self" class="self">我</span>
-                    <span class="t">{{ item.time }}</span>
                   </div>
                   <p class="q">{{ item.q }}</p>
                   <div class="a-row">
                     <span class="judge"><Icon name="crown" :size="10" /> 主持人（AI 裁决）</span>
-                    <span class="t">{{ item.time }}</span>
                   </div>
-                  <span class="verdict" :class="item.a === '不是。' ? 'no' : item.a === '是。' ? 'yes' : 'mid'">{{ item.a }}</span>
+                  <span class="verdict" :class="verdictClass(item.a)">{{ item.a }}</span>
                 </div>
               </li>
+              <li v-if="!qa.length" class="qa-empty">还没有人提问。第一个问题往往最值钱。</li>
             </ul>
           </section>
 
@@ -181,28 +245,38 @@ const playerProgress: Record<string, number> = { u1: 42, u2: 38, u3: 27, u4: 40 
                 <div class="ring-in"><b>{{ progress }}%</b></div>
               </div>
               <ul class="checks">
-                <li v-for="c in checks" :key="c.label" :class="{ on: c.done > 0 }">
-                  <i><Icon v-if="c.done > 0" name="check" :size="9" /></i>
-                  {{ c.label }}（{{ c.done }}/{{ c.all }}）
+                <li :class="{ on: confirmed > 0 }">
+                  <i><Icon v-if="confirmed > 0" name="check" :size="9" /></i>
+                  已钉事实（{{ confirmed }}/{{ totalFacts }}）
+                </li>
+                <li :class="{ on: revealed }">
+                  <i><Icon v-if="revealed" name="check" :size="9" /></i>
+                  本轮揭底
                 </li>
               </ul>
             </div>
             <div class="clue-head">
-              <span><Icon name="key" :size="12" /> 线索发现</span>
+              <span><Icon name="key" :size="12" /> 公开线索</span>
               <span class="n">{{ found }} / {{ total }}</span>
             </div>
             <ul class="clues">
-              <li v-for="(c, i) in clues" :key="i" :class="{ off: !c.found }">
+              <li v-for="(c, i) in clues.slice(0, 6)" :key="i" :class="{ off: !c.found }">
                 <Icon :name="c.found ? 'check' : 'lock'" :size="11" /> {{ c.text }}
               </li>
-              <li class="more" v-if="percent < 100">…… 还有 {{ total - found }} 条未发现</li>
+              <li v-if="!clues.length" class="off">问到关键问题后，这里会出现公开线索。</li>
             </ul>
           </section>
 
-          <section class="panel hintbox">
-            <div class="panel-head"><Icon name="bulb" :size="13" /> 提示（剩余 2 次）<span class="spacer"></span><Icon name="help" :size="12" class="dim" /></div>
-            <p>获取一个方向性提示，帮助你缩小推理范围。</p>
-            <button class="btn wide">使用提示</button>
+          <section class="panel hintbox" v-if="state.phase === 'playing'">
+            <div class="panel-head"><Icon name="bulb" :size="13" /> 提示</div>
+            <p>花 {{ state.hint_cost }} 次问数，让主持人给一个方向。</p>
+            <button class="btn wide" :disabled="hinting" @click="hint">使用提示</button>
+          </section>
+
+          <section class="panel hintbox" v-else>
+            <div class="panel-head"><Icon name="trophy" :size="13" /> 本局结束</div>
+            <p>房主可以结束这一桌，换下一碗。</p>
+            <button class="btn wide" @click="emit('end')">回到大厅</button>
           </section>
         </aside>
       </div>
@@ -345,13 +419,14 @@ const playerProgress: Record<string, number> = { u1: 42, u2: 38, u3: 27, u4: 40 
   content: ""; position: absolute; left: 8px; right: 8px; top: 9px; height: 2px;
   background: rgba(255,255,255,.25); border-radius: 1px;
 }
-.sheet-inner { position: relative; z-index: 1; max-width: 74%; }
+.sheet-inner { position: relative; z-index: 1; max-width: calc(100% - 258px); }
 .kicker {
   display: inline-block; padding: 1px 8px; margin-bottom: 8px;
   font-size: 10.5px; letter-spacing: .3em; color: #f3e6d6;
   background: rgba(140,26,30,.85); border-radius: 2px;
 }
 .sheet h1 { font-size: 38px; letter-spacing: .1em; color: #1d170e; margin-bottom: 18px; text-shadow: 0 1px 0 rgba(255,250,235,.5); }
+.body-text p + p { margin-top: 10px; }
 .body-text { font-size: 14.5px; line-height: 2.15; color: #2e2517; letter-spacing: .02em; white-space: pre-line; }
 .goal { margin-top: 22px; padding-top: 14px; border-top: 1px dashed rgba(90,70,40,.35); font-size: 12.5px; line-height: 1.9; color: #5a4630; }
 .goal b { color: #8c2f28; }
@@ -433,4 +508,21 @@ const playerProgress: Record<string, number> = { u1: 42, u2: 38, u3: 27, u4: 40 
 .hintbox { flex: none; padding-bottom: 12px; }
 .hintbox p { padding: 8px 16px 10px; font-size: 11px; line-height: 1.7; color: var(--text-mute); }
 .btn.wide { margin: 0 16px; padding: 9px; font-size: 12px; }
+</style>
+
+<style scoped>
+/* 交答反馈 */
+.feedback {
+  flex: none; margin-bottom: 8px;
+  display: flex; align-items: center; gap: 7px;
+  padding: 9px 14px; border-radius: 8px;
+  background: rgba(122, 22, 26, .22);
+  border: 1px solid rgba(166, 42, 47, .4);
+  color: #e0c3bd; font-size: 12.5px; line-height: 1.6;
+}
+.nav a { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-radius: 8px; font-size: 13px; color: var(--text-dim); text-decoration: none; }
+.nav a:hover { color: var(--text); background: rgba(197,181,154,.06); }
+.ask-actions .btn.primary { border-color: rgba(217,162,108,.45); }
+.ask-actions .btn.on { background: linear-gradient(180deg, #b93136 0%, #8a1a1f 100%); }
+.qa-empty { color: var(--text-mute); font-size: 11.5px; padding: 8px 2px; }
 </style>

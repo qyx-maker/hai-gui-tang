@@ -14,7 +14,7 @@ export interface PuzzleCard {
   flavor: string;
   difficulty: number;
   per_player: number;
-  surface: string;
+  surface: string | string[];
   series: string;
   tone: "黑汤" | "红汤" | "清汤";
   tradition: string | null;
