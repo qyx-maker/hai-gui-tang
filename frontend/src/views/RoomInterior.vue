@@ -1,0 +1,533 @@
+<script setup lang="ts">
+import { computed, ref } from "vue";
+import Icon from "../components/Icon.vue";
+import BrandMark from "../components/BrandMark.vue";
+import CoverArt from "../components/CoverArt.vue";
+import type { GameState, HistoryItem, Me, RoomPublic } from "../types/game";
+
+const props = defineProps<{
+  room: RoomPublic;
+  state: GameState;
+  me: Me;
+  chat: HistoryItem[];
+  ready: Record<string, boolean>;
+}>();
+
+const emit = defineEmits<{
+  (e: "prepare"): void;
+  (e: "start"): void;
+  (e: "leave"): void;
+  (e: "invite"): void;
+  (e: "draw"): void;
+}>();
+
+const tab = ref<"chat" | "log">("chat");
+const prepared = ref(true);
+const privacy = ref(false);
+const rounds = ref("3 轮");
+const hints = ref("3 次");
+const mode = ref("classic");
+
+const seats = computed(() => props.state.players);
+const filled = computed(() => seats.value.length);
+const capacity = 6;
+const isHost = computed(() => props.room.mine);
+const canStart = computed(() => prepared.value && isHost.value);
+
+const logs = [
+  { t: "20:24", who: "系统", text: "三明治 加入了房间", sys: true },
+  { t: "20:26", who: "乌托邦", text: "经典模式三轮，大家都 OK 吗？", sys: false },
+  { t: "20:27", who: "推理爱好者", text: "已把汤题抽好了，看一眼封面。", sys: false },
+  { t: "20:28", who: "系统", text: "白噪音 准备好了", sys: true },
+];
+
+const initial = (name: string) => name.slice(0, 1);
+</script>
+
+<template>
+  <div class="scene">
+    <div class="vignette"></div>
+
+    <div class="stage">
+      <!-- 顶栏 -->
+      <header class="topbar">
+        <BrandMark />
+        <div class="room-head">
+          <Icon name="door" :size="18" />
+          <div>
+            <h2>房间内部</h2>
+            <p>等待玩家准备 · 即将开始新一轮海龟汤</p>
+          </div>
+        </div>
+        <nav class="quick">
+          <button><Icon name="help" :size="15" /> 玩法说明</button>
+          <button><Icon name="book" :size="15" /> 题库</button>
+          <button><Icon name="gear" :size="15" /> 设置</button>
+        </nav>
+        <div class="me">
+          <div class="avatar">{{ initial(me.name) }}</div>
+          <span>{{ me.name }}</span>
+          <Icon name="chevronDown" :size="14" />
+        </div>
+      </header>
+
+      <div class="grid">
+        <!-- 左：房间玩家 -->
+        <section class="panel seat-panel">
+          <div class="panel-head">
+            <Icon name="users" :size="16" />
+            房间玩家
+            <span class="count">{{ filled }}/{{ capacity }}</span>
+            <span class="spacer"></span>
+            <Icon name="sliders" :size="15" class="dim" />
+          </div>
+
+          <ul class="seats">
+            <li v-for="p in seats" :key="p.id" class="seat" :class="{ offline: !p.online }">
+              <div class="avatar-wrap">
+                <div class="avatar">{{ initial(p.name) }}</div>
+                <span v-if="p.id === state.host" class="crown"><Icon name="crown" :size="10" /></span>
+              </div>
+              <div class="who">
+                <b>{{ p.name }}</b>
+                <span v-if="p.id === state.host" class="tag wine">房主</span>
+                <span v-if="!p.online" class="tag mute">离线</span>
+              </div>
+              <Icon :name="p.online ? 'mic' : 'micOff'" :size="15" class="mic" :class="{ off: !p.online }" />
+              <span class="state" :class="{ ok: ready[p.id] }">
+                <template v-if="ready[p.id]"><Icon name="check" :size="12" /> 已准备</template>
+                <template v-else>未准备</template>
+              </span>
+            </li>
+
+            <li class="seat empty" v-if="filled < capacity">
+              <div class="avatar-wrap"><div class="avatar ghost"><Icon name="users" :size="16" /></div></div>
+              <div class="who"><span class="muted">空位 ({{ capacity - filled }})</span></div>
+              <button class="invite" @click="emit('invite')"><Icon name="plus" :size="13" /> 邀请</button>
+            </li>
+          </ul>
+
+          <div class="seat-foot">
+            <span class="tag ok"><Icon name="check" :size="11" /> {{ Object.values(ready).filter(Boolean).length }} 人就绪</span>
+            <span class="dim small">房主开局后自动锁房</span>
+          </div>
+        </section>
+
+        <!-- 中：汤题 / 设置 / 聊天 -->
+        <div class="mid">
+          <section class="panel soup">
+            <div class="tabs">
+              <button class="on"><Icon name="flame" :size="14" /> 本轮汤题</button>
+              <button><Icon name="book" :size="14" /> 题库浏览</button>
+            </div>
+
+            <div class="soup-body" v-if="state.card">
+              <figure class="photo">
+                <span class="pin"></span>
+                <CoverArt :tone="state.card.tone" :seed="3" />
+              </figure>
+
+              <div class="info">
+                <h3>{{ state.card.title }}</h3>
+                <div class="tags">
+                  <span v-for="t in state.card.flavor.split(' / ')" :key="t" class="tag">{{ t }}</span>
+                  <span class="tag wine">{{ state.card.series }}</span>
+                </div>
+                <p class="surface">{{ state.card.surface }}</p>
+
+                <dl class="facts">
+                  <div>
+                    <dt><Icon name="star" :size="13" /> 难度</dt>
+                    <dd class="stars">
+                      <i v-for="n in 5" :key="n" :class="{ lit: n <= state.card!.difficulty }"></i>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt><Icon name="clock" :size="13" /> 预计时长</dt>
+                    <dd>{{ state.card.per_player }} - {{ state.card.per_player + 15 }} 分钟</dd>
+                  </div>
+                  <div>
+                    <dt><Icon name="book" :size="13" /> 类型</dt>
+                    <dd>{{ state.card.tradition ?? "变格" }} · {{ state.card.tone }}</dd>
+                  </div>
+                </dl>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel settings">
+            <div class="panel-head"><Icon name="gear" :size="15" /> 房间设置 <span class="spacer"></span><span class="tag mute">房主可改</span></div>
+            <div class="controls">
+              <label>
+                <span>轮数</span>
+                <select v-model="rounds" class="mini" :disabled="!isHost">
+                  <option>1 轮</option><option>3 轮</option><option>5 轮</option>
+                </select>
+              </label>
+              <label>
+                <span>提示次数（每轮）</span>
+                <select v-model="hints" class="mini" :disabled="!isHost">
+                  <option>1 次</option><option>3 次</option><option>5 次</option>
+                </select>
+              </label>
+              <fieldset>
+                <legend>模式 <Icon name="help" :size="12" /></legend>
+                <div class="radios">
+                  <label><input type="radio" value="classic" v-model="mode" :disabled="!isHost" /> 经典模式</label>
+                  <label><input type="radio" value="timed" v-model="mode" :disabled="!isHost" /> 限时模式</label>
+                </div>
+              </fieldset>
+              <fieldset>
+                <legend>交流方式 <Icon name="help" :size="12" /></legend>
+                <div class="radios">
+                  <label><input type="radio" value="voice" v-model="mode" :disabled="!isHost" /> 语音 + 文字</label>
+                  <label><input type="radio" value="text" v-model="mode" :disabled="!isHost" /> 仅文字</label>
+                </div>
+              </fieldset>
+            </div>
+          </section>
+
+          <section class="panel chat">
+            <div class="tabs">
+              <button :class="{ on: tab === 'chat' }" @click="tab = 'chat'"><Icon name="chat" :size="14" /> 房间聊天</button>
+              <button :class="{ on: tab === 'log' }" @click="tab = 'log'"><Icon name="archive" :size="14" /> 活动记录</button>
+            </div>
+
+            <ul v-if="tab === 'chat'" class="msgs">
+              <li v-for="(m, i) in chat" :key="i" :class="{ sys: m.kind === 'system' }">
+                <span class="t">{{ (m as any).ui_time }}</span>
+                <template v-if="m.kind === 'system'">
+                  <span class="sysline">系统：{{ m.text }}</span>
+                </template>
+                <template v-else>
+                  <b class="name">{{ m.name }}：</b><span>{{ m.text }}</span>
+                </template>
+              </li>
+            </ul>
+
+            <ul v-else class="msgs">
+              <li v-for="(l, i) in logs" :key="i" :class="{ sys: l.sys }">
+                <span class="t">{{ l.t }}</span>
+                <span class="sysline">{{ l.who }}：{{ l.text }}</span>
+              </li>
+            </ul>
+
+            <div class="composer">
+              <div class="field">
+                <Icon name="chat" :size="15" class="dim" />
+                <input placeholder="输入聊天内容…" />
+                <button class="ico"><Icon name="smile" :size="15" /></button>
+                <button class="ico"><Icon name="paperclip" :size="15" /></button>
+              </div>
+              <button class="send"><Icon name="send" :size="15" /></button>
+            </div>
+          </section>
+        </div>
+
+        <!-- 右：房间控制 -->
+        <section class="panel control">
+          <div class="panel-head"><Icon name="sliders" :size="15" /> 房间控制</div>
+
+          <div class="rows">
+            <button class="row" @click="emit('invite')">
+              <Icon name="users" :size="16" />
+              <span class="row-main"><b>邀请好友</b></span>
+              <Icon name="chevronRight" :size="15" class="dim" />
+            </button>
+            <button class="row">
+              <Icon name="book" :size="16" />
+              <span class="row-main"><b>更换主题</b><em>当前：校园悬疑</em></span>
+              <Icon name="chevronRight" :size="15" class="dim" />
+            </button>
+            <button class="row" @click="emit('draw')" :disabled="!isHost">
+              <Icon name="refresh" :size="16" />
+              <span class="row-main"><b>抽取汤题</b></span>
+              <Icon name="chevronRight" :size="15" class="dim" />
+            </button>
+          </div>
+
+          <div class="split"></div>
+
+          <div class="privacy" :class="{ on: privacy }">
+            <div>
+              <b><Icon name="lock" :size="14" /> 私密房间 <Icon name="help" :size="11" class="dim" /></b>
+              <p>开启后仅可通过邀请链接加入</p>
+            </div>
+            <button class="switch" :class="{ on: privacy }" @click="privacy = !privacy" :aria-pressed="privacy">
+              <span></span>
+            </button>
+          </div>
+
+          <div class="push"></div>
+
+          <button class="btn wide" :class="{ ready: prepared }" @click="prepared = !prepared">
+            <Icon name="check" :size="16" /> {{ prepared ? "已准备" : "准备" }}
+          </button>
+          <button class="btn wide primary" :disabled="!canStart" @click="emit('start')">
+            开始游戏 <Icon name="chevronRight" :size="16" />
+          </button>
+          <button class="btn wide ghost" @click="emit('leave')">退出房间</button>
+        </section>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.scene {
+  position: relative;
+  min-height: 100vh;
+  background: #07090a url("../assets/room-backdrop.png") center / cover no-repeat;
+  overflow: hidden;
+}
+/* 台灯暖光：浮在最上层但不挡交互，给整屏一点"桌面被照亮"的温度 */
+.scene::after {
+  content: "";
+  position: absolute; inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  background: radial-gradient(44% 40% at 46% 66%, rgba(222, 166, 108, 0.13), rgba(140, 90, 50, 0.04) 55%, transparent 78%);
+  mix-blend-mode: screen;
+}
+.vignette {
+  position: absolute; inset: 0;
+  background:
+    radial-gradient(85% 65% at 40% 28%, rgba(0,0,0,.05), rgba(4,5,6,.62) 92%),
+    linear-gradient(180deg, rgba(4,6,7,.35), rgba(4,6,7,.08) 35%, rgba(4,6,7,.72));
+  pointer-events: none;
+}
+.stage {
+  position: relative;
+  z-index: 1;
+  height: 100vh;
+  max-width: 1640px;
+  margin: 0 auto;
+  padding: 0 24px 20px;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---------- 顶栏 ---------- */
+.topbar {
+  height: 78px;
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  flex: none;
+}
+.room-head { display: flex; align-items: center; gap: 10px; color: var(--c-paper); }
+.room-head h2 { font-size: 17px; letter-spacing: .1em; color: #ece4d6; }
+.room-head p { font-size: 11px; color: var(--text-mute); letter-spacing: .04em; }
+.quick { margin-left: auto; display: flex; gap: 4px; }
+.quick button {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 10px; border-radius: 8px;
+  font-size: 12px; color: var(--text-dim);
+  transition: .16s;
+}
+.quick button:hover { color: var(--text); background: rgba(197,181,154,.07); }
+.me {
+  display: flex; align-items: center; gap: 8px;
+  padding-left: 18px; border-left: 1px solid var(--line);
+  font-size: 13px; color: var(--text-dim);
+}
+.me .avatar { width: 30px; height: 30px; font-size: 13px; }
+
+/* ---------- 三栏 ---------- */
+.grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 306px minmax(0, 1fr) 282px;
+  gap: 20px;
+}
+.panel { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.seat-panel, .control { align-self: start; max-height: 100%; }
+.seat-panel { height: 100%; }
+.mid { display: grid; grid-template-rows: auto auto minmax(140px, 1fr); gap: 16px; min-height: 0; }
+
+/* ---------- 玩家 ---------- */
+.seats { flex: 1; overflow: auto; padding: 6px 10px; }
+.seat {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 8px;
+  border-radius: 10px;
+  transition: background .16s;
+}
+.seat:hover { background: rgba(197,181,154,.05); }
+.seat.offline { opacity: .55; }
+.avatar-wrap { position: relative; flex: none; }
+.avatar-wrap .crown {
+  position: absolute; right: -2px; top: -4px;
+  width: 16px; height: 16px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: linear-gradient(180deg, #8a6a2f, #5d4520);
+  color: #f2dfae; border: 1px solid rgba(242,223,174,.5);
+}
+.seat .avatar { width: 34px; height: 34px; font-size: 13px; }
+.avatar.ghost { border-style: dashed; background: transparent; color: var(--text-mute); }
+.who { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+.who b { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.who .tag { padding: 0 5px; font-size: 10px; line-height: 1.5; }
+.mic { color: var(--c-paper); opacity: .8; flex: none; }
+.mic.off { color: var(--text-mute); }
+.state {
+  font-size: 11px; color: var(--text-mute);
+  display: flex; align-items: center; gap: 3px; flex: none;
+}
+.state.ok { color: #7fc79a; }
+.muted { color: var(--text-mute); font-size: 12px; }
+.invite {
+  display: flex; align-items: center; gap: 4px;
+  padding: 4px 10px; border-radius: 6px;
+  font-size: 11px; color: var(--c-paper);
+  border: 1px dashed rgba(197,181,154,.3);
+}
+.invite:hover { background: rgba(197,181,154,.08); }
+.seat-foot {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 16px; border-top: 1px solid var(--line);
+  font-size: 11px;
+}
+
+/* ---------- 汤题卡 ---------- */
+.soup { flex: none; }
+.tabs {
+  display: flex; align-items: center; gap: 22px;
+  padding: 0 18px; border-bottom: 1px solid var(--line);
+}
+.tabs button {
+  display: flex; align-items: center; gap: 6px;
+  padding: 12px 0; font-size: 13px; color: var(--text-mute);
+  border-bottom: 2px solid transparent; margin-bottom: -1px;
+  transition: .16s;
+}
+.tabs button:hover { color: var(--text-dim); }
+.tabs button.on { color: #f0e6d6; border-color: var(--c-wine-lit); }
+.soup-body { display: grid; grid-template-columns: 224px minmax(0,1fr); gap: 24px; padding: 18px 20px; }
+.photo {
+  position: relative; margin: 0;
+  min-height: 168px;
+  border-radius: 3px;
+  padding: 6px 6px 18px;
+  background: linear-gradient(160deg, #d8cbaf, #b9a888);
+  box-shadow: 0 10px 26px rgba(0,0,0,.6), inset 0 0 0 1px rgba(120,100,70,.35);
+  transform: rotate(-1.2deg);
+  overflow: hidden;
+}
+.photo > :deep(svg) { border-radius: 1px; }
+.photo .pin {
+  position: absolute; left: 50%; top: -3px; z-index: 2;
+  width: 46px; height: 13px; margin-left: -23px;
+  background: linear-gradient(180deg, rgba(230,225,215,.5), rgba(150,145,135,.35));
+  border-radius: 2px; transform: rotate(-3deg);
+  box-shadow: 0 1px 3px rgba(0,0,0,.4);
+}
+.info { min-width: 0; display: flex; flex-direction: column; }
+.info h3 {
+  font-size: 26px; letter-spacing: .06em; color: #f2e8d8;
+  display: inline-block;
+  position: relative;
+  margin-bottom: 4px;
+}
+.info h3::after {
+  content: ""; position: absolute; left: -2%; right: 12%; bottom: 2px; height: 6px;
+  background: linear-gradient(90deg, rgba(150,26,30,.55), rgba(150,26,30,0));
+  filter: blur(2px);
+}
+.tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 10px; }
+.surface {
+  font-size: 12.5px; line-height: 1.85; color: #b6b0a3;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+  margin-bottom: 12px;
+}
+.facts { display: flex; flex-wrap: wrap; gap: 10px 24px; margin: auto 0 0; padding-top: 10px; border-top: 1px dashed rgba(197,181,154,.13); }
+.facts > div { display: flex; flex-direction: column; gap: 3px; min-width: 104px; }
+.facts dt { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--text-mute); }
+.facts dd { margin: 0; font-size: 12px; color: #cdc5b6; }
+.stars { display: flex; gap: 3px; }
+.stars i { width: 8px; height: 8px; border-radius: 50%; background: rgba(197,181,154,.2); }
+.stars i.lit { background: var(--c-wine-lit); box-shadow: 0 0 6px rgba(166,42,47,.8); }
+
+/* ---------- 房间设置 ---------- */
+.settings { flex: none; }
+.controls {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 20px; padding: 12px 20px 16px;
+  align-items: start;
+}
+.controls > label { display: flex; flex-direction: column; gap: 6px; font-size: 11px; color: var(--text-mute); }
+.controls select.mini { width: 100%; }
+fieldset { border: none; margin: 0; padding: 0; }
+legend { font-size: 11px; color: var(--text-mute); display: flex; align-items: center; gap: 4px; margin-bottom: 7px; padding: 0; }
+.radios { display: flex; gap: 14px; font-size: 12px; color: #cdc5b6; }
+.radios label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.radios input {
+  appearance: none; width: 13px; height: 13px; border-radius: 50%;
+  border: 1px solid rgba(197,181,154,.35); position: relative; margin: 0;
+}
+.radios input:checked { border-color: var(--c-wine-lit); }
+.radios input:checked::after {
+  content: ""; position: absolute; inset: 3px; border-radius: 50%;
+  background: var(--c-wine-lit); box-shadow: 0 0 6px rgba(166,42,47,.9);
+}
+
+/* ---------- 聊天 ---------- */
+.chat { min-height: 0; }
+.msgs {
+  flex: 1; overflow: auto; padding: 12px 18px;
+  display: flex; flex-direction: column; gap: 6px;
+  font-size: 12.5px; line-height: 1.7;
+}
+.msgs li { display: flex; gap: 8px; align-items: baseline; color: #b8b1a3; }
+.msgs .t { font-family: var(--font-mono); font-size: 11px; color: #6f6a60; flex: none; }
+.msgs .name { color: #ded5c5; font-weight: 500; }
+.msgs .sysline { color: #7d766a; font-size: 12px; }
+.composer { display: flex; gap: 8px; padding: 10px 14px 14px; }
+.composer .field { flex: 1; }
+.ico { color: var(--text-mute); display: grid; place-items: center; }
+.ico:hover { color: var(--c-paper); }
+.send {
+  width: 38px; border-radius: var(--r-md);
+  display: grid; place-items: center;
+  background: linear-gradient(180deg, var(--c-wine-lit), var(--c-wine));
+  border: 1px solid rgba(217,162,108,.4); color: #f6ece0;
+}
+
+/* ---------- 右侧控制 ---------- */
+.control { padding-bottom: 14px; }
+.rows { padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; }
+.row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 10px; border-radius: 9px;
+  text-align: left; color: #cdc5b6; font-size: 13px;
+  border: 1px solid transparent;
+  transition: .16s;
+}
+.row:hover { background: rgba(197,181,154,.06); border-color: var(--line); }
+.row:disabled { opacity: .4; }
+.row-main { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.row-main b { font-weight: 500; }
+.row-main em { font-style: normal; font-size: 10.5px; color: var(--text-mute); }
+.split { height: 1px; background: var(--line); margin: 6px 16px; }
+.privacy { display: flex; align-items: center; gap: 10px; padding: 10px 18px; }
+.privacy > div { flex: 1; }
+.privacy b { display: flex; align-items: center; gap: 5px; font-size: 12.5px; color: #cdc5b6; font-weight: 500; }
+.privacy p { font-size: 10.5px; color: var(--text-mute); margin-top: 3px; }
+.switch {
+  width: 40px; height: 22px; border-radius: 11px; flex: none;
+  background: rgba(197,181,154,.16); border: 1px solid var(--line);
+  position: relative; transition: .2s;
+}
+.switch span {
+  position: absolute; top: 2px; left: 2px;
+  width: 16px; height: 16px; border-radius: 50%;
+  background: #8b8578; transition: .2s;
+}
+.switch.on { background: rgba(166,42,47,.55); border-color: rgba(217,162,108,.5); }
+.switch.on span { left: 20px; background: #f0dcc0; box-shadow: 0 0 8px rgba(240,220,192,.6); }
+.push { flex: 1; min-height: 12px; }
+.btn.wide { margin: 0 16px 8px; padding: 11px; border-radius: 9px; font-size: 13px; }
+.btn.wide.ready { color: #9ed4b3; border-color: rgba(78,155,107,.45); background: rgba(78,155,107,.12); }
+</style>
