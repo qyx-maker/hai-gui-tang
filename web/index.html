@@ -333,7 +333,7 @@
         <button id="roomFriends" class="pill pillbtn" type="button" aria-haspopup="dialog">好友</button>
         <button id="roomAmbienceToggle" class="pill pillbtn" type="button" aria-pressed="false" hidden>音画氛围</button>
         <button id="roomScareToggle" class="pill pillbtn" type="button" aria-pressed="false"
-          title="在关键线索出现时播放流血和扑脸效果" hidden>强化惊吓</button>
+          title="在推理桌播放玻璃后的拍击和血迹下滑效果" hidden>强化惊吓</button>
         <button id="nextRoundOpen" class="pill pillbtn" type="button" hidden>再来一局</button>
         <button id="guidedReveal" class="pill pillbtn" type="button" hidden>全桌揭底</button>
         <button id="roundResultOpen" class="pill pillbtn" type="button" hidden>本局结算</button>
@@ -343,7 +343,6 @@
         <button id="leaveBtn" class="pill pillbtn">离开房间</button>
       </div>
     </div>
-    <div id="roomAmbienceMark" aria-hidden="true" hidden></div>
   </header>
 
   <p id="roomConnection" class="room-connection" role="status" hidden>连接中断，正在重连。你可以继续编辑草稿。</p>
@@ -482,6 +481,14 @@
 
     <section id="deductionRoom" aria-label="推理桌" hidden>
       <div id="tableScene" class="table-scene">
+        <div id="tableGlass" class="table-glass" aria-hidden="true" hidden>
+          <div class="table-glass-traces">
+            <i class="glass-print glass-print-open"></i>
+            <i class="glass-print glass-print-grip"></i>
+            <i class="glass-print glass-print-streak"></i>
+            <i class="glass-drip"></i>
+          </div>
+        </div>
         <div class="table-lamp" aria-hidden="true"><i></i></div>
         <div class="table-host">
           <span class="table-figure" aria-hidden="true"></span>
@@ -532,7 +539,6 @@
 
   <div id="prankStage" class="prank-stage" aria-hidden="true"></div>
   <div id="prankFlightStage" class="prank-stage prank-flight-stage" aria-hidden="true"></div>
-  <div id="roomScareLayer" aria-hidden="true" hidden></div>
   <div id="readingTools" hidden>
     <div>
       <button id="readingBack" class="ghost" type="button" hidden>返回阅读处</button>

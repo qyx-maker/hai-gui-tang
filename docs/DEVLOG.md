@@ -5,13 +5,21 @@
 
 ---
 
+## 2026-12-03 · 推理桌玻璃后的手印
+
+《纸人》《镜子》的手印移到推理桌侧边的玻璃内。关键线索确认后，张开的掌印先贴住玻璃，随后一只抓住边缘的手向下滑，反光变暗时剩下几道指痕和血迹。桌边保留现场残留，离桌再进只看见留下的痕迹，减少动态效果模式直接显示静态结果。
+
+三姿态透明贴图由内置 ImageGen 生成，提示词要求三个独立的玻璃接触痕迹，分别是张开的左掌、蜷曲抓握的右手和斜向的三条残余指痕，各自占一列并保留透明间距。[玻璃手印素材](../web/ambience-glass-prints.png)
+
+---
+
 ## 2026-12-02 · 恐怖汤的线索触发音画
 
 《镜子》和《纸人》可开启低声配乐与暗红手印，另有流血和移向屏幕的短暂强化效果。《回声》采用冷色调与声音变化。每碗用指定的公开事实控制一次触发，玩家可在房间菜单单独开关。后台暂停声音，换汤和离房释放播放资源。设备启用减少动态效果时提供静态手印。
 
 冒烟和双端浏览器回归验证，普通答案保持背景，关键答案只触发一次，玩家间互不影响，特效层不接收触摸和点击。
 
-素材使用内置 ImageGen 生成，压缩为透明 PNG：[手印](../web/ambience-handprint.png)。提示词：Game UI atmospheric overlay sprite on transparent background. One isolated naturally shaped dark dried-crimson handprint stamped onto unseen glass, five splayed human finger marks and palm, slightly angled, rough imperfect contact edges and subtle transparent stippled dry texture, restrained low contrast, legible as one handprint at tiny scale. Fictional gothic mood effect, no actual hand or other body parts, no injury, no pooled blood, no writing, no backdrop, no floor or wall. Center with small transparent margins.
+素材使用内置 ImageGen 生成，压缩为透明 PNG：[早期手印](https://github.com/qyx-maker/hai-gui-tang/blob/4d39de3/web/ambience-handprint.png)。提示词：Game UI atmospheric overlay sprite on transparent background. One isolated naturally shaped dark dried-crimson handprint stamped onto unseen glass, five splayed human finger marks and palm, slightly angled, rough imperfect contact edges and subtle transparent stippled dry texture, restrained low contrast, legible as one handprint at tiny scale. Fictional gothic mood effect, no actual hand or other body parts, no injury, no pooled blood, no writing, no backdrop, no floor or wall. Center with small transparent margins.
 
 ---
 

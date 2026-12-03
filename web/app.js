@@ -91,8 +91,7 @@
   let ambienceGain = null;
   let cueRound = "";
   let cueSeen = false;
-  let scareStart;
-  let scareEnd;
+  let glassStage = "quiet";
 
   function availableAmbience(state) {
     return S.view === "game" && state?.phase === "playing" && Object.hasOwn(ambienceProfiles, state.ambience)
@@ -123,29 +122,26 @@
       ambienceGain.setTargetAtTime(0.18, time + 1.1, 0.6);
     }
     if (profile === "echo") return;
-    const mark = $("#roomAmbienceMark");
-    mark.hidden = false;
-    if (!$("#app").dataset.strongScare || reducedMotion.matches) return;
-    mark.dataset.drips = "on";
-    scareStart = setTimeout(() => {
-      if (document.hidden || !availableAmbience(S.state) || reducedMotion.matches) return;
-      const layer = $("#roomScareLayer");
-      layer.hidden = false;
-      scareEnd = setTimeout(() => { layer.hidden = true; }, 820);
-    }, 250);
+    glassStage = "waiting";
+    syncTableGlass();
   }
 
-  function clearScare() {
-    clearTimeout(scareStart);
-    clearTimeout(scareEnd);
-    $("#roomScareLayer").hidden = true;
+  function syncTableGlass() {
+    const glass = $("#tableGlass");
+    const profile = $("#app").dataset.ambience;
+    glass.hidden = !S.tableOpen || !profile || profile === "echo";
+    if (glassStage === "motion" && (glass.hidden || document.hidden || reducedMotion.matches)) glassStage = "still";
+    if (glassStage === "waiting" && !glass.hidden && !document.hidden) {
+      glassStage = $("#app").dataset.strongScare && !reducedMotion.matches ? "motion" : "still";
+    }
+    if (glass.dataset.stage !== glassStage) glass.dataset.stage = glassStage;
   }
 
   function stopScare() {
-    clearScare();
-    delete $("#roomAmbienceMark").dataset.drips;
+    if (glassStage === "motion") glassStage = "still";
     delete $("#app").dataset.strongScare;
     $("#roomScareToggle").setAttribute("aria-pressed", "false");
+    syncTableGlass();
   }
 
   function stopRoomAmbience() {
@@ -155,7 +151,8 @@
     ambienceGain = null;
     ambienceRound = "";
     delete $("#app").dataset.ambience;
-    $("#roomAmbienceMark").hidden = true;
+    glassStage = "quiet";
+    syncTableGlass();
     $("#roomAmbienceToggle").setAttribute("aria-pressed", "false");
     if (audio) audio.close().catch(() => {});
   }
@@ -163,6 +160,8 @@
   function startRoomAmbience(profile) {
     ambienceRound = `${S.state.room}/${S.state.round_id}`;
     $("#app").dataset.ambience = profile;
+    glassStage = S.state.ambience_cue ? "still" : "quiet";
+    syncTableGlass();
     $("#roomAmbienceToggle").setAttribute("aria-pressed", "true");
     const Audio = window.AudioContext || window.webkitAudioContext;
     if (!Audio) return toast("当前浏览器无法播放氛围配乐");
@@ -234,7 +233,7 @@
     renderRoomAmbience(S.state);
   });
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) clearScare();
+    syncTableGlass();
     const audio = ambienceAudio;
     if (audio) (document.hidden ? audio.suspend() : audio.resume()).catch(() => {});
   });
@@ -1095,6 +1094,7 @@
     renderReadingTools();
     $("#app").classList.toggle("table-mode", open);
     $("#deductionRoom").hidden = !open;
+    syncTableGlass();
     const toggle = $("#tableToggle");
     toggle.setAttribute("aria-pressed", String(open));
     toggle.textContent = open ? "回到聊天" : "推理桌";
