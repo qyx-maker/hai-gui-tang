@@ -1,0 +1,786 @@
+<script setup lang="ts">
+import { computed, ref } from "vue";
+import Icon from "../components/Icon.vue";
+import BrandMark from "../components/BrandMark.vue";
+import CoverArt from "../components/CoverArt.vue";
+import type { GameState, Me } from "../types/game";
+import { surfaceLines } from "../lib/format";
+
+const props = defineProps<{
+  state: GameState;
+  priv: any;
+  me: Me;
+  qa: Array<{ seq: number; name: string; self: boolean; q: string; a: string; review?: string | null; corrected?: boolean; original?: string }>;
+  clues: Array<{ text: string; found: boolean }>;
+}>();
+
+const emit = defineEmits<{
+  (e: "ask", text: string, extra?: { reply_to?: number; surface_quote?: object }): void;
+  (e: "talk", text: string): void;
+  (e: "guess", text: string, teammates?: string[]): void;
+  (e: "hint"): void;
+  (e: "end"): void;
+  (e: "leave"): void;
+  (e: "review", seq: number): void;
+  (e: "give-up"): void;
+  (e: "throw", targetId: string, cost: number, power: number): void;
+  (e: "reflect", flightId: string): void;
+  (e: "wash"): void;
+  (e: "slap"): void;
+  (e: "watch"): void;
+  (e: "unwatch"): void;
+}>();
+
+const mode = ref<"ask" | "talk" | "guess">("ask");
+const draft = ref("");
+const hinting = ref(false);
+const replyTo = ref<{ seq: number; name: string; q: string } | null>(null);
+const surfaceQuote = ref<{ line: number; text: string } | null>(null);
+const groupMode = ref(false);
+const teammates = ref<Set<string>>(new Set());
+const targetPicker = ref(false);
+
+const isHost = computed(() => (props.state as any)?.host === props.me.id);
+const roundIndex = computed(() => (props.state as any)?.round_index ?? 0);
+const rounds = computed(() => (props.state as any)?.settings?.rounds ?? 3);
+
+const confirmed = computed(() => props.state?.board?.confirmed?.length ?? 0);
+const totalFacts = computed(() => props.state?.board?.total ?? 0);
+const progress = computed(() => (totalFacts.value ? Math.round((confirmed.value / totalFacts.value) * 100) : 0));
+const found = computed(() => props.clues.filter((c) => c.found).length);
+const total = computed(() => props.clues.length);
+const ring = computed(() => `conic-gradient(#c0453c 0 ${progress.value}%, rgba(197,181,154,.14) ${progress.value}% 100%)`);
+const revealed = computed(() => props.state?.phase === "revealed");
+const asksUsed = computed(() => props.state?.asks_used ?? 0);
+const budget = computed(() => props.state?.budget ?? null);
+const asksLeft = computed(() => props.priv?.asks_available ?? null);
+const lines = computed(() => surfaceLines(props.state?.card));
+const hints = computed(() =>
+  ((props.state as any)?.history ?? [])
+    .filter((m: any) => m.kind === "hint")
+    .map((m: any) => String(m.text || "").replace(/^.*?方向\s*\d+／\d+：\s*/, ""))
+);
+
+const myseat = computed(() => (props.state?.players ?? []).find((p: any) => p.id === props.me.id) ?? { name: props.me.name, id: props.me.id, watching: false, solved: false, gave_up: false });
+const pranks = computed(() => props.priv?.pranks ?? null);
+const pranksOn = computed(() => !!(props.state as any)?.pranks_enabled);
+const incoming = computed(() =>
+  ((props.state as any)?.prank_flights ?? []).find((f: any) => f.target_id === props.me.id) ?? null
+);
+const splats = computed(() => pranks.value?.splats ?? 0);
+const uncovered = computed(() => !!pranks.value && (pranks.value.unlock_ms ?? 0) > 0);
+const peers = computed(() =>
+  (props.state?.players ?? []).filter(
+    (p: any) => p.id !== props.me.id && p.online && !p.solved && !p.gave_up && !p.watching
+  )
+);
+
+const playerProgress = computed(() => {
+  const rows: Record<string, number> = {};
+  for (const p of props.state?.players ?? []) {
+    rows[p.id] = p.asks ? Math.min(99, Math.round((p.hits / Math.max(1, totalFacts.value || 1)) * 100)) : 0;
+  }
+  return rows;
+});
+
+function playerNote(p: any) {
+  if (p.solved) return "已通关";
+  if (p.watching) return "旁观中";
+  if (p.gave_up) return "已放弃";
+  return `${p.asks} 问 · ${p.hits} 钉住`;
+}
+
+function submit() {
+  const text = draft.value.trim();
+  if (!text) return;
+  if (mode.value === "guess") {
+    emit("guess", text, groupMode.value ? [...teammates.value] : undefined);
+  } else if (mode.value === "talk") {
+    emit("talk", text);
+  } else {
+    const extra: { reply_to?: number; surface_quote?: object } = {};
+    if (replyTo.value) extra.reply_to = replyTo.value.seq;
+    if (surfaceQuote.value) extra.surface_quote = surfaceQuote.value;
+    emit("ask", text, extra);
+  }
+  draft.value = "";
+  replyTo.value = null;
+  surfaceQuote.value = null;
+  if (mode.value === "guess") mode.value = "ask";
+}
+
+function submitAs(key: "ask" | "talk" | "guess") {
+  mode.value = key;
+  submit();
+}
+
+function quoteAnswer(item: any) {
+  if (item.self) return;
+  replyTo.value = replyTo.value?.seq === item.seq ? null : { seq: item.seq, name: item.name, q: item.q };
+  mode.value = "ask";
+}
+
+function quoteLine(index: number, text: string) {
+  const same = surfaceQuote.value?.line === index;
+  surfaceQuote.value = same ? null : { line: index, text };
+  mode.value = "ask";
+}
+
+function toggleTeammate(id: string) {
+  const next = new Set(teammates.value);
+  next.has(id) ? next.delete(id) : next.add(id);
+  teammates.value = next;
+}
+
+function hint() {
+  if (hinting.value) return;
+  hinting.value = true;
+  emit("hint");
+  window.setTimeout(() => (hinting.value = false), 1600);
+}
+
+function throwAt(targetId: string) {
+  const cost = pranks.value?.throw_cost ?? 1;
+  emit("throw", targetId, cost, 50);
+  targetPicker.value = false;
+}
+
+const verdictClass = (a: string) =>
+  a === "是" || a === "是。" ? "yes" : a === "否" || a === "否。" || a === "不是。" ? "no" : "mid";
+
+const reviewLabel = (r?: string | null) => {
+  if (r === "pending") return "复核中…";
+  if (r === "confirmed") return "已确认";
+  if (r === "corrected") return "已改判";
+  if (r === "failed") return "复核失败";
+  return "";
+};
+</script>
+
+<template>
+  <div class="scene">
+    <div class="vignette"></div>
+
+    <div class="stage">
+      <header class="topbar">
+        <BrandMark />
+        <nav class="nav">
+          <button @click="emit('leave')"><Icon name="door" :size="15" /> 退出房间</button>
+          <button class="on"><Icon name="target" :size="15" /> 推理对局</button>
+          <a href="/"><Icon name="archive" :size="15" /> 案件库</a>
+        </nav>
+        <div class="meta">
+          <span class="tag mute">房间 {{ state.room }}</span>
+          <span class="tag mute">第 {{ roundIndex }}/{{ rounds }} 碗</span>
+          <span class="tag mute">{{ asksUsed }} 问{{ budget ? ` / ${budget}` : "" }}</span>
+          <button v-if="isHost" class="end-round" @click="emit('end')">
+            <Icon name="door" :size="13" /> 结束本轮
+          </button>
+          <div class="me">
+            <div class="avatar">{{ myseat.name.slice(0, 1) }}</div>
+            <div class="me-txt">
+              <b>{{ myseat.name }}</b>
+              <span>{{ revealed ? "本局已揭底" : "推理中" }}</span>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <div class="grid">
+        <aside class="col-left">
+          <section class="panel roomcard">
+            <div class="rc-head"><span>推理对局 · 房间 #{{ state.room }}</span></div>
+            <h2>{{ state.players?.length || 0 }} 人局</h2>
+            <div class="badges">
+              <span class="tag wine"><i class="live"></i> {{ revealed ? "已揭底" : "进行中" }}</span>
+              <span v-if="asksLeft !== null" class="tag mute">我可问 {{ asksLeft }} 次</span>
+              <span v-if="pranksOn" class="tag warn">丢大便已开</span>
+            </div>
+            <ol class="steps">
+              <li class="done"><i><Icon name="check" :size="10" /></i>热身</li>
+              <li class="now"><i>2</i>本轮汤面</li>
+              <li :class="{ done: revealed }"><i>3</i>公布真相</li>
+            </ol>
+          </section>
+
+          <section class="panel roster">
+            <div class="panel-head"><Icon name="users" :size="14" /> 玩家 <span class="count">{{ state.players?.length || 0 }}</span></div>
+            <ul>
+              <li v-for="p in state.players" :key="p.id">
+                <div class="avatar">{{ p.name.slice(0, 1) }}</div>
+                <div class="p-body">
+                  <div class="p-head">
+                    <b>{{ p.name }}</b>
+                    <span v-if="p.id === state.host" class="tag wine">房主</span>
+                    <span v-if="p.id === myseat.id" class="me-flag">（我）</span>
+                    <span class="dot-state" :class="{ off: !p.online }"></span>
+                  </div>
+                  <div class="p-bar"><span :style="{ width: (playerProgress[p.id] ?? 0) + '%' }"></span></div>
+                  <small>{{ playerNote(p) }}</small>
+                </div>
+              </li>
+            </ul>
+          </section>
+
+          <section class="panel info">
+            <div class="panel-head"><Icon name="help" :size="13" /> 本局信息</div>
+            <dl>
+              <div><dt>汤面难度</dt><dd><span class="tag wine">{{ (state.card?.difficulty || 0) >= 4 ? "困难" : "普通" }}</span></dd></div>
+              <div><dt>题材标签</dt><dd>{{ state.card?.flavor }}</dd></div>
+              <div><dt>已钉事实</dt><dd>{{ confirmed }} / {{ totalFacts }}</dd></div>
+            </dl>
+            <div v-if="pranksOn && pranks" class="prank-stat">
+              <span>💩 命中 {{ splats }} 次</span>
+              <span v-if="pranks.shell_used" class="dim">本局已缩壳</span>
+            </div>
+          </section>
+
+          <section class="panel watchbox" v-if="myseat.watching || myseat.solved || myseat.gave_up">
+            <div class="panel-head"><Icon name="eye" :size="13" /> 你在旁观</div>
+            <p>可以继续看别人推理，随时回到牌桌。</p>
+            <button class="btn wide" @click="emit('unwatch')">回到牌桌</button>
+          </section>
+        </aside>
+
+        <main class="mid">
+          <article class="sheet">
+            <span class="clip"></span>
+            <div class="sheet-inner">
+              <span class="kicker">汤面</span>
+              <h1>{{ state.card?.title }}</h1>
+              <div class="body-text">
+                <p
+                  v-for="(line, i) in lines" :key="i"
+                  class="q-line" :class="{ quoted: surfaceQuote?.line === i }"
+                  @click="quoteLine(i, line)"
+                >{{ line }}</p>
+              </div>
+              <p class="goal">
+                <b>【目标】</b>通过提问获得「是 / 否 / 无关」等回答，还原事件的真实经过，揭开「汤底」。
+              </p>
+            </div>
+            <figure class="polaroid"><CoverArt :tone="state.card?.tone" :seed="9" /></figure>
+            <div class="stains"></div>
+          </article>
+
+          <p v-if="priv?.guess_feedback" class="feedback">
+            <Icon name="crown" :size="12" /> {{ priv.guess_feedback }}
+          </p>
+
+          <div v-if="incoming" class="prank-incoming">
+            <span class="p-mark">💩</span>
+            <div class="p-body">
+              <b>{{ incoming.thrower }} 朝你扔了一坨</b>
+              <small>{{ (incoming.remaining_ms / 1000).toFixed(1) }} 秒后到达，缩壳窗口很短</small>
+            </div>
+            <button class="btn shell" @click="emit('reflect', incoming.id)">🐢 现在缩壳</button>
+          </div>
+
+          <footer class="ask-bar">
+            <div v-if="uncovered" class="prank-cover">
+              <span>💩 输入框被糊住了</span>
+              <button class="btn" @click="emit('wash')">清水清洗（{{ pranks.wash_cost }} 问）</button>
+            </div>
+
+            <div v-if="replyTo" class="draft-chip">
+              <Icon name="chat" :size="12" />
+              引用 {{ replyTo.name }} 的提问「{{ replyTo.q.slice(0, 22) }}…」
+              <button @click="replyTo = null"><Icon name="x" :size="11" /></button>
+            </div>
+            <div v-if="surfaceQuote" class="draft-chip">
+              <Icon name="book" :size="12" />
+              引用汤面「{{ surfaceQuote.text.slice(0, 22) }}…」
+              <button @click="surfaceQuote = null"><Icon name="x" :size="11" /></button>
+            </div>
+
+            <div v-if="mode === 'guess' && peers.length" class="team-chip">
+              <span>共同作答：</span>
+              <button
+                v-for="p in peers" :key="p.id" class="tm"
+                :class="{ on: teammates.has(p.id) }" @click="toggleTeammate(p.id)"
+              >{{ p.name }}</button>
+            </div>
+
+            <div class="field big">
+              <Icon :name="mode === 'guess' ? 'target' : mode === 'talk' ? 'chat' : 'help'" :size="15" class="dim" />
+              <input
+                v-model="draft"
+                :disabled="uncovered"
+                :placeholder="mode === 'guess' ? '写出你的推理，答全关键事实就算通关' : mode === 'talk' ? '和同桌说点什么' : '请输入你的问题（建议使用是 / 否问句，简洁明确）'"
+                maxlength="100"
+                @keydown.enter.prevent="submit"
+              />
+              <span class="counter">{{ draft.length }} / 100</span>
+            </div>
+
+            <div class="ask-actions">
+              <button class="btn" :class="{ primary: mode === 'ask' }" @click="submitAs('ask')">
+                <Icon name="help" :size="14" /> 提问 <kbd>Enter</kbd>
+              </button>
+              <button class="btn" :class="{ primary: mode === 'talk' }" @click="submitAs('talk')">
+                <Icon name="chat" :size="14" /> 发言
+              </button>
+              <button class="btn" :disabled="hinting" @click="hint">
+                <Icon name="bulb" :size="14" /> 提示（{{ state.hint_cost ? state.hint_cost + " 问" : "免费" }}）
+              </button>
+              <button class="btn primary submit" :class="{ on: mode === 'guess' }" @click="submitAs('guess')">
+                提交推理 <Icon name="chevronRight" :size="15" />
+              </button>
+            </div>
+
+            <div class="side-actions">
+              <button v-if="pranksOn && pranks && pranks.throw_cost" class="mini-act" @click="targetPicker = true">
+                💩 丢大便（{{ pranks.throw_cost }} 问）
+              </button>
+              <button v-if="pranksOn" class="mini-act" @click="emit('slap')">✋ 拍桌</button>
+              <button v-if="priv?.can_give_up" class="mini-act warn" @click="emit('give-up')">放弃并看汤底</button>
+              <button v-if="!myseat.watching && !myseat.solved && !myseat.gave_up" class="mini-act" @click="emit('watch')">先旁观</button>
+            </div>
+          </footer>
+        </main>
+
+        <aside class="col-right">
+          <section class="panel qa">
+            <div class="tabs">
+              <button class="on"><Icon name="chat" :size="13" /> 问答记录</button>
+              <button><Icon name="users" :size="13" /> 玩家推理</button>
+            </div>
+            <ul class="qalist">
+              <li v-for="item in qa" :key="item.seq" :class="{ quoted: replyTo?.seq === item.seq }">
+                <div class="avatar">{{ item.name.slice(0, 1) }}</div>
+                <div class="q-body">
+                  <div class="q-head">
+                    <b>{{ item.name }}</b>
+                    <span v-if="item.self" class="self">我</span>
+                    <span class="q-actions">
+                      <button v-if="!item.self" class="re" @click="quoteAnswer(item)">引用</button>
+                      <button
+                        v-if="!item.self && !item.review" class="re"
+                        title="让主持人重判这一条" @click="emit('review', item.seq)"
+                      >值得一判</button>
+                    </span>
+                  </div>
+                  <p class="q">{{ item.q }}</p>
+                  <div class="a-row">
+                    <span class="judge"><Icon name="crown" :size="10" /> 主持人（AI 裁决）</span>
+                  </div>
+                  <span class="verdict" :class="verdictClass(item.a)">{{ item.a }}</span>
+                  <span v-if="item.review" class="review-flag" :class="item.review">{{ reviewLabel(item.review) }}</span>
+                  <span v-if="item.corrected && item.original" class="review-note">原判「{{ item.original }}」</span>
+                </div>
+              </li>
+              <li v-if="!qa.length" class="qa-empty">还没有人提问。第一个问题往往最值钱。</li>
+            </ul>
+          </section>
+
+          <section class="panel progress">
+            <div class="panel-head"><Icon name="target" :size="14" /> 我的推理进度</div>
+            <div class="prog-body">
+              <div class="ring" :style="{ background: ring }">
+                <div class="ring-in"><b>{{ progress }}%</b></div>
+              </div>
+              <ul class="checks">
+                <li :class="{ on: confirmed > 0 }">
+                  <i><Icon v-if="confirmed > 0" name="check" :size="9" /></i>
+                  已钉事实（{{ confirmed }}/{{ totalFacts }}）
+                </li>
+                <li :class="{ on: revealed }">
+                  <i><Icon v-if="revealed" name="check" :size="9" /></i>
+                  本轮揭底
+                </li>
+              </ul>
+            </div>
+            <div class="clue-head">
+              <span><Icon name="key" :size="12" /> 公开线索</span>
+              <span class="n">{{ found }} / {{ total }}</span>
+            </div>
+            <ul class="clues">
+              <li v-for="(c, i) in clues.slice(0, 6)" :key="i" :class="{ off: !c.found }">
+                <Icon :name="c.found ? 'check' : 'lock'" :size="11" /> {{ c.text }}
+              </li>
+              <li v-if="!clues.length" class="off">问到关键问题后，这里会出现公开线索。</li>
+            </ul>
+          </section>
+
+          <section class="panel hints" v-if="hints.length">
+            <div class="panel-head"><Icon name="bulb" :size="13" /> 本轮方向</div>
+            <ul><li v-for="(h, i) in hints" :key="i">{{ h }}</li></ul>
+          </section>
+
+          <section class="panel hintbox" v-if="state.phase === 'playing'">
+            <div class="panel-head"><Icon name="bulb" :size="13" /> 提示</div>
+            <p>花 {{ state.hint_cost }} 次问数，让主持人给一个方向。</p>
+            <button class="btn wide" :disabled="hinting" @click="hint">使用提示</button>
+          </section>
+
+          <section class="panel hintbox" v-else>
+            <div class="panel-head"><Icon name="trophy" :size="13" /> 本局结束</div>
+            <p>房主可以结束这一桌，换下一碗。</p>
+            <button class="btn wide" @click="emit('end')">回到大厅</button>
+          </section>
+        </aside>
+      </div>
+
+      <div v-if="targetPicker" class="modal" @click.self="targetPicker = false">
+        <div class="modal-card">
+          <header><h3>丢给谁</h3><button class="close" @click="targetPicker = false"><Icon name="x" :size="16" /></button></header>
+          <ul class="targets">
+            <li v-for="p in peers" :key="p.id" @click="throwAt(p.id)">
+              <div class="avatar">{{ p.name.slice(0, 1) }}</div>
+              <b>{{ p.name }}</b>
+              <span class="cost">{{ pranks?.throw_cost }} 问</span>
+            </li>
+            <li v-if="!peers.length" class="pick-empty">现在没有可以丢的人</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.scene {
+  position: relative;
+  min-height: 100vh;
+  background: #07090a url("../assets/room-backdrop.png") center / cover no-repeat;
+  overflow: hidden;
+}
+/* 台灯暖光：浮在最上层但不挡交互，给整屏一点"桌面被照亮"的温度 */
+.scene::after {
+  content: "";
+  position: absolute; inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  background: radial-gradient(44% 40% at 46% 66%, rgba(222, 166, 108, 0.13), rgba(140, 90, 50, 0.04) 55%, transparent 78%);
+  mix-blend-mode: screen;
+}
+.vignette {
+  position: absolute; inset: 0;
+  background: radial-gradient(85% 68% at 45% 30%, rgba(0,0,0,.10), rgba(3,4,5,.66) 95%);
+  pointer-events: none;
+}
+.stage {
+  position: relative; z-index: 1;
+  height: 100vh; max-width: 1660px; margin: 0 auto;
+  padding: 0 24px 16px;
+  display: flex; flex-direction: column;
+}
+
+/* topbar */
+.topbar { height: 64px; display: flex; align-items: center; gap: 30px; flex: none; }
+.nav { display: flex; gap: 2px; }
+.nav button { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-radius: 8px; font-size: 13px; color: var(--text-dim); }
+.nav button:hover { color: var(--text); background: rgba(197,181,154,.06); }
+.nav button.on { color: #f0e6d6; background: rgba(122,22,26,.26); box-shadow: inset 0 -2px 0 var(--c-wine-lit); }
+.meta { margin-left: auto; display: flex; align-items: center; gap: 16px; }
+.ico { position: relative; color: var(--text-dim); padding: 6px; border-radius: 6px; }
+.ico:hover { color: var(--text); background: rgba(197,181,154,.07); }
+.dot { position: absolute; right: 5px; top: 5px; width: 5px; height: 5px; border-radius: 50%; background: #c0453c; }
+.me { display: flex; align-items: center; gap: 9px; padding-left: 16px; border-left: 1px solid var(--line); }
+.me .avatar { width: 32px; height: 32px; font-size: 12px; }
+.me-txt { display: flex; flex-direction: column; line-height: 1.3; }
+.me-txt b { font-size: 12px; font-weight: 500; color: #ded5c5; max-width: 96px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.me-txt span { font-size: 10px; color: var(--c-paper); }
+
+.grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 288px minmax(0,1fr) 332px; gap: 18px; }
+.col-left, .col-right { display: flex; flex-direction: column; gap: 14px; min-height: 0; overflow: hidden; }
+
+/* 左 */
+.roomcard { padding: 12px 16px 14px; }
+.rc-head { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--c-paper); letter-spacing: .08em; }
+.roomcard h2 { font-size: 18px; letter-spacing: .08em; color: #f0e6d6; margin: 8px 0 10px; }
+.badges { display: flex; gap: 6px; flex-wrap: wrap; }
+.tag .live { width: 5px; height: 5px; border-radius: 50%; background: #e0705f; box-shadow: 0 0 6px #e0705f; }
+.steps { display: flex; align-items: center; margin-top: 14px; position: relative; }
+.steps::before { content: ""; position: absolute; left: 12px; right: 34%; top: 11px; height: 1px; background: rgba(197,181,154,.2); }
+.steps li { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 5px; font-size: 10.5px; color: var(--text-mute); position: relative; z-index: 1; }
+.steps i {
+  width: 22px; height: 22px; border-radius: 50%;
+  display: grid; place-items: center;
+  font-family: var(--font-mono); font-size: 10px; font-style: normal;
+  background: #0e1214; border: 1px solid rgba(197,181,154,.25); color: var(--text-mute);
+}
+.steps li.done i { color: #9ed4b3; border-color: rgba(78,155,107,.5); }
+.steps li.now { color: #f0e6d6; }
+.steps li.now i { background: linear-gradient(180deg, var(--c-wine-lit), var(--c-wine)); border-color: rgba(217,162,108,.6); color: #f6ece0; box-shadow: 0 0 14px rgba(166,42,47,.5); }
+
+.roster { flex: none; }
+.roster ul { padding: 6px 10px 10px; }
+.roster li { display: flex; align-items: flex-start; gap: 9px; padding: 7px 6px; border-radius: 9px; }
+.roster li:hover { background: rgba(197,181,154,.05); }
+.roster .avatar { width: 32px; height: 32px; font-size: 12px; margin-top: 2px; }
+.p-body { flex: 1; min-width: 0; }
+.p-head { display: flex; align-items: center; gap: 5px; }
+.p-head b { font-size: 12.5px; font-weight: 500; color: #ded5c5; }
+.p-head .tag { font-size: 9.5px; padding: 0 4px; }
+.me-flag { font-size: 10px; color: var(--text-mute); }
+.dot-state { width: 5px; height: 5px; border-radius: 50%; background: #6fbf8b; margin-left: auto; }
+.dot-state.off { background: #6b665c; }
+.p-bar { height: 2px; border-radius: 1px; background: rgba(197,181,154,.14); margin: 6px 0 3px; overflow: hidden; }
+.p-bar span { display: block; height: 100%; background: linear-gradient(90deg, rgba(166,42,47,.6), #c0453c); }
+.p-body small { font-size: 10px; color: var(--text-mute); }
+.ico.more { color: var(--text-mute); font-size: 12px; letter-spacing: 1px; }
+
+.info dl { padding: 8px 16px 12px; display: flex; flex-direction: column; gap: 7px; }
+.info dl > div { display: flex; align-items: center; justify-content: space-between; font-size: 11px; }
+.info dt { color: var(--text-mute); }
+.info dd { margin: 0; color: #c6beb0; text-align: right; }
+
+/* 中：汤面纸 */
+.mid { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+.sheet {
+  position: relative;
+  flex: 1; min-height: 0;
+  padding: 34px 52px 40px 44px;
+  border-radius: 4px;
+  background:
+    radial-gradient(120% 80% at 20% 0%, rgba(255,246,225,.08), transparent 55%),
+    linear-gradient(168deg, #cdc0a2 0%, #bcae8e 45%, #a3947a 100%);
+  box-shadow: 0 30px 70px rgba(0,0,0,.65), inset 0 0 0 1px rgba(120,100,70,.3), inset 0 0 80px rgba(120,96,60,.25);
+  overflow: hidden;
+  transform: rotate(-.15deg);
+}
+.draft {
+  position: absolute; left: 44px; right: 268px; bottom: 40px;
+  padding: 14px 18px; border: 1px dashed rgba(90,70,40,.4); border-radius: 3px;
+}
+.draft-label { font-size: 10.5px; letter-spacing: .28em; color: #8c2f28; }
+.draft-lines { margin-top: 8px; font-size: 12.5px; line-height: 2; color: #5c4a33; font-family: var(--font-display); }
+.seal {
+  position: absolute; right: 262px; bottom: 44px;
+  width: 54px; height: 54px;
+  display: grid; place-items: center; text-align: center;
+  font-family: var(--font-display); font-size: 15px; line-height: 1.25; letter-spacing: 0;
+  color: rgba(150, 30, 30, .78);
+  border: 2px solid rgba(150, 30, 30, .6);
+  border-radius: 4px; transform: rotate(-8deg);
+  opacity: .8;
+}
+.stains {
+  position: absolute; inset: 0; pointer-events: none;
+  background:
+    radial-gradient(28% 22% at 12% 88%, rgba(122,44,28,.14), transparent 70%),
+    radial-gradient(18% 14% at 78% 12%, rgba(122,80,30,.12), transparent 70%),
+    repeating-linear-gradient(0deg, rgba(90,70,40,.03) 0 2px, transparent 2px 4px);
+}
+.clip {
+  position: absolute; left: 50%; top: -8px; width: 74px; height: 26px; margin-left: -37px;
+  border-radius: 3px;
+  background: linear-gradient(180deg, #6b6b6b, #3a3a3a);
+  box-shadow: 0 3px 8px rgba(0,0,0,.5);
+}
+.clip::after {
+  content: ""; position: absolute; left: 8px; right: 8px; top: 9px; height: 2px;
+  background: rgba(255,255,255,.25); border-radius: 1px;
+}
+.sheet-inner { position: relative; z-index: 1; max-width: calc(100% - 258px); }
+.kicker {
+  display: inline-block; padding: 1px 8px; margin-bottom: 8px;
+  font-size: 10.5px; letter-spacing: .3em; color: #f3e6d6;
+  background: rgba(140,26,30,.85); border-radius: 2px;
+}
+.sheet h1 { font-size: 38px; letter-spacing: .1em; color: #1d170e; margin-bottom: 18px; text-shadow: 0 1px 0 rgba(255,250,235,.5); }
+.body-text p + p { margin-top: 10px; }
+.body-text { font-size: 14.5px; line-height: 2.15; color: #2e2517; letter-spacing: .02em; white-space: pre-line; }
+.goal { margin-top: 22px; padding-top: 14px; border-top: 1px dashed rgba(90,70,40,.35); font-size: 12.5px; line-height: 1.9; color: #5a4630; }
+.goal b { color: #8c2f28; }
+.polaroid {
+  position: absolute; right: 34px; top: 74px; margin: 0;
+  width: 200px; aspect-ratio: 4/4.6;
+  padding: 7px 7px 26px;
+  background: linear-gradient(165deg, #e6dcc4, #cdbfa0);
+  box-shadow: 0 14px 30px rgba(0,0,0,.5);
+  transform: rotate(2.2deg);
+  z-index: 2;
+}
+
+/* 底部提问条 */
+.ask-bar { flex: none; display: flex; flex-direction: column; gap: 10px; }
+.field.big { padding: 11px 14px; }
+.counter { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-mute); }
+.ask-actions { display: flex; gap: 10px; }
+.ask-actions .btn { flex: 1; padding: 10px 10px; font-size: 12.5px; white-space: nowrap; }
+.ask-actions kbd {
+  font-family: var(--font-mono); font-size: 9.5px; padding: 1px 5px;
+  border-radius: 3px; border: 1px solid rgba(255,255,255,.18); opacity: .7;
+}
+.btn.submit { flex: 1.2; letter-spacing: .08em; }
+
+/* 右 */
+.qa { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.tabs { display: flex; gap: 16px; padding: 0 14px; border-bottom: 1px solid var(--line); }
+.tabs button { display: flex; align-items: center; gap: 5px; padding: 10px 0; font-size: 11.5px; color: var(--text-mute); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tabs button.on { color: #f0e6d6; border-color: var(--c-wine-lit); }
+.qalist { flex: 1; overflow: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 12px; }
+.qalist li { display: flex; gap: 8px; }
+.qalist .avatar { width: 26px; height: 26px; font-size: 10.5px; }
+.q-body { min-width: 0; flex: 1; }
+.q-head { display: flex; align-items: center; gap: 5px; margin-bottom: 4px; }
+.q-head b { font-size: 11px; color: #cfc7b8; font-weight: 500; }
+.q-head .self { font-size: 9.5px; padding: 0 4px; border-radius: 3px; background: rgba(122,22,26,.4); color: #e6b0ac; }
+.q-head .t { margin-left: auto; font-family: var(--font-mono); font-size: 9.5px; color: var(--text-mute); }
+.q { font-size: 11.5px; line-height: 1.65; color: #b3aca0; }
+.a-row { display: flex; align-items: center; gap: 6px; margin: 7px 0 4px; }
+.judge { display: flex; align-items: center; gap: 3px; font-size: 10px; color: #a9987d; }
+.a-row .t { font-family: var(--font-mono); font-size: 9.5px; color: var(--text-mute); }
+.verdict {
+  display: inline-block; padding: 2px 10px; border-radius: 4px;
+  font-size: 11.5px; letter-spacing: .06em;
+  background: rgba(197,181,154,.08); border: 1px solid rgba(197,181,154,.2); color: #cdc5b6;
+}
+.verdict.yes { color: #9ed4b3; border-color: rgba(78,155,107,.42); background: rgba(78,155,107,.12); }
+.verdict.no { color: #e39b95; border-color: rgba(184,72,72,.42); background: rgba(184,72,72,.12); }
+
+.progress { flex: none; }
+.prog-body { display: flex; align-items: center; gap: 16px; padding: 12px 16px 8px; }
+.ring { width: 78px; height: 78px; border-radius: 50%; display: grid; place-items: center; flex: none; }
+.ring-in {
+  width: 62px; height: 62px; border-radius: 50%;
+  background: #0d1113; display: grid; place-items: center;
+  font-family: var(--font-mono); font-size: 17px; color: #f0dcc0;
+}
+.checks { display: flex; flex-direction: column; gap: 6px; font-size: 10.5px; color: var(--text-mute); }
+.checks li { display: flex; align-items: center; gap: 6px; }
+.checks li i {
+  width: 13px; height: 13px; border-radius: 3px; flex: none;
+  border: 1px solid rgba(197,181,154,.25); display: grid; place-items: center;
+}
+.checks li.on { color: #b8b1a3; }
+.checks li.on i { background: rgba(78,155,107,.2); border-color: rgba(78,155,107,.5); color: #9ed4b3; }
+.clue-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 16px 6px; border-top: 1px dashed rgba(197,181,154,.12);
+  font-size: 11px; color: var(--c-paper);
+}
+.clue-head span { display: flex; align-items: center; gap: 5px; }
+.clue-head .n { font-family: var(--font-mono); color: var(--text-mute); }
+.clues { padding: 0 16px 12px; display: flex; flex-direction: column; gap: 4px; font-size: 11px; }
+.clues li { display: flex; align-items: center; gap: 6px; color: #b8b1a3; }
+.clues li.off { color: #5f5a52; }
+.clues li.more { color: var(--text-mute); font-style: italic; }
+
+.hintbox { flex: none; padding-bottom: 12px; }
+.hintbox p { padding: 8px 16px 10px; font-size: 11px; line-height: 1.7; color: var(--text-mute); }
+.btn.wide { margin: 0 16px; padding: 9px; font-size: 12px; }
+</style>
+
+<style scoped>
+/* 交答反馈 */
+.feedback {
+  flex: none; margin-bottom: 8px;
+  display: flex; align-items: center; gap: 7px;
+  padding: 9px 14px; border-radius: 8px;
+  background: rgba(122, 22, 26, .22);
+  border: 1px solid rgba(166, 42, 47, .4);
+  color: #e0c3bd; font-size: 12.5px; line-height: 1.6;
+}
+.hints ul { padding: 8px 16px 12px; display: flex; flex-direction: column; gap: 7px; }
+.hints li { font-size: 11.5px; line-height: 1.7; color: #cbbfa8; border-left: 2px solid rgba(217,162,108,.45); padding-left: 9px; }
+.end-round {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 5px 11px; border-radius: 7px; font-size: 11.5px;
+  color: #e39b95; border: 1px solid rgba(184,72,72,.42); background: rgba(122,22,26,.2);
+}
+.end-round:hover { background: rgba(122,22,26,.34); border-color: rgba(184,72,72,.7); }
+.nav a { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-radius: 8px; font-size: 13px; color: var(--text-dim); text-decoration: none; }
+.nav a:hover { color: var(--text); background: rgba(197,181,154,.06); }
+.ask-actions .btn.primary { border-color: rgba(217,162,108,.45); }
+.ask-actions .btn.on { background: linear-gradient(180deg, #b93136 0%, #8a1a1f 100%); }
+.qa-empty { color: var(--text-mute); font-size: 11.5px; padding: 8px 2px; }
+</style>
+
+<style scoped>
+/* ---------- 引用 / 组队 ---------- */
+.q-line { cursor: pointer; border-radius: 3px; padding: 1px 3px; margin: 0 -3px; transition: background .14s; }
+.q-line:hover { background: rgba(140, 26, 30, .1); }
+.q-line.quoted { background: rgba(140, 26, 30, .18); box-shadow: inset 3px 0 0 rgba(140, 26, 30, .7); }
+
+.draft-chip, .team-chip {
+  flex: none; display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+  padding: 6px 10px; margin-bottom: 6px; border-radius: 7px;
+  background: rgba(122, 22, 26, .18); border: 1px solid rgba(166, 42, 47, .38);
+  font-size: 11.5px; color: #ddc7c0;
+}
+.team-chip { background: rgba(43, 50, 56, .5); border-color: var(--line-strong); color: #cdc5b6; }
+.draft-chip button { color: #e6b0ac; display: grid; place-items: center; margin-left: 2px; }
+.tm {
+  padding: 2px 9px; border-radius: 999px; font-size: 11px;
+  border: 1px solid var(--line); color: var(--text-dim);
+}
+.tm.on { background: rgba(166, 42, 47, .35); border-color: rgba(217, 162, 108, .5); color: #f0dcc0; }
+
+/* ---------- 次要动作 ---------- */
+.side-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.mini-act {
+  padding: 5px 11px; border-radius: 999px; font-size: 11px;
+  border: 1px solid var(--line); color: var(--text-dim);
+  background: rgba(43, 50, 56, .35);
+}
+.mini-act:hover { color: var(--text); border-color: var(--line-strong); }
+.mini-act.warn { color: #e0b06a; border-color: rgba(217, 164, 65, .35); }
+
+/* ---------- 复核 ---------- */
+.q-actions { margin-left: auto; display: flex; gap: 4px; }
+.re {
+  font-size: 10px; padding: 1px 7px; border-radius: 4px;
+  color: var(--text-mute); border: 1px solid transparent;
+  opacity: 0; transition: .14s;
+}
+.qalist li:hover .re { opacity: 1; }
+.re:hover { color: #e6b0ac; border-color: rgba(166, 42, 47, .45); background: rgba(122, 22, 26, .2); }
+.review-flag {
+  display: inline-block; margin-left: 7px; padding: 1px 7px; border-radius: 4px;
+  font-size: 10px; color: var(--text-mute); background: rgba(197, 181, 154, .08);
+}
+.review-flag.pending { color: #e8c98d; }
+.review-flag.confirmed { color: #9ed4b3; }
+.review-flag.corrected { color: #e6b0ac; background: rgba(122, 22, 26, .3); }
+.review-flag.failed { color: #e39b95; }
+.review-note { display: block; margin-top: 3px; font-size: 10px; color: var(--text-mute); }
+.qalist li.quoted { outline: 1px solid rgba(166, 42, 47, .5); border-radius: 8px; }
+
+/* ---------- 丢大便 ---------- */
+.prank-incoming {
+  flex: none; display: flex; align-items: center; gap: 12px;
+  padding: 10px 14px; margin-bottom: 8px; border-radius: 9px;
+  background: rgba(122, 70, 22, .22); border: 1px solid rgba(217, 164, 65, .45);
+  animation: prankPulse 1s infinite;
+}
+@keyframes prankPulse { 50% { border-color: rgba(217, 164, 65, .9); } }
+.prank-incoming .p-mark { font-size: 24px; }
+.prank-incoming .p-body { flex: 1; }
+.prank-incoming b { font-size: 13px; color: #f0dcc0; display: block; }
+.prank-incoming small { font-size: 11px; color: var(--text-mute); }
+.btn.shell {
+  padding: 8px 18px; font-size: 13px;
+  background: linear-gradient(180deg, #8a6a2f, #5d4520);
+  border-color: rgba(242, 223, 174, .55); color: #f7ecd4;
+  animation: shellShake .5s infinite;
+}
+@keyframes shellShake { 50% { transform: translateY(-1px); } }
+
+.prank-cover {
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 14px; margin-bottom: 8px; border-radius: 9px;
+  background: rgba(72, 48, 24, .6); border: 1px dashed rgba(217, 164, 65, .5);
+  font-size: 12.5px; color: #e0c9a8;
+}
+.prank-stat {
+  display: flex; gap: 12px; padding: 8px 16px 12px;
+  font-size: 11px; color: var(--text-mute);
+  border-top: 1px dashed rgba(197, 181, 154, .12);
+}
+.watchbox p { padding: 8px 16px 10px; font-size: 11.5px; color: var(--text-mute); line-height: 1.7; }
+.watchbox .btn { margin: 0 16px 12px; padding: 9px; font-size: 12px; }
+
+/* ---------- 目标选择 ---------- */
+.targets { padding: 8px; }
+.targets li {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 11px; border-radius: 8px; cursor: pointer;
+}
+.targets li:hover { background: rgba(197, 181, 154, .07); }
+.targets .avatar { width: 30px; height: 30px; font-size: 12px; }
+.targets b { font-size: 12.5px; font-weight: 500; color: #e4dbcb; }
+.targets .cost { margin-left: auto; font-size: 11px; color: var(--text-mute); }
+</style>

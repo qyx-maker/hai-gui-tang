@@ -38,6 +38,7 @@ log = logging.getLogger("haiguitang")
 
 BASE = Path(__file__).resolve().parent.parent
 WEB = BASE / "web"
+PREVIEW = BASE / "frontend" / "dist"
 
 CONN: dict[str, dict[str, WebSocket]] = defaultdict(dict)  # room_code -> {pid: ws}
 USER_WS: dict[int, WebSocket] = {}
@@ -151,6 +152,8 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="海龟汤 · 联机版", version="0.16.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(WEB)), name="static")
+if (PREVIEW / "index.html").is_file():
+    app.mount("/preview", StaticFiles(directory=PREVIEW, html=True), name="preview")
 
 
 # ---------------- 鉴权辅助 ----------------
@@ -1618,6 +1621,7 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                 room = registry.get_or_create(code, room_type)
                 if not isinstance(room, MechanismRoom):
                     room.set_pranks_enabled(bool(row["pranks_enabled"]))
+                room.apply_settings(store.room_settings(row))
                 try:
                     room.join(uid, user["username"], as_host=(row["host_id"] == uid))
                 except ValueError as e:
@@ -1671,6 +1675,22 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     await broadcast(room)
                 elif isinstance(room, GuidedRoom) and room.guided_active and kind in ("start", "vote_soup", "next_suggest", "next_vote", "end"):
                     raise ValueError("请按新人路线继续")
+                elif kind == "ready":
+                    value = msg.get("value")
+                    if not isinstance(value, bool):
+                        raise ValueError("请选择准备或取消准备")
+                    room.set_ready(pid, value)
+                    await broadcast(room)
+                elif kind == "settings":
+                    if room.practice:
+                        raise ValueError("练习局不能改房间设置")
+                    rounds = msg.get("rounds")
+                    hints = msg.get("hints_per_round")
+                    if type(rounds) is not int or type(hints) is not int:
+                        raise ValueError("设置值不合法")
+                    updated = store.set_room_settings(room.id, uid, rounds, hints, str(msg.get("ruleset") or "standard"))
+                    room.update_settings(updated, pid)
+                    await broadcast(room)
                 elif kind == "table_presence":
                     if not isinstance(msg.get("present"), bool):
                         raise ValueError("请选择进入或离开推理桌")

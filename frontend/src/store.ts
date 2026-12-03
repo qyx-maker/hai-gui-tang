@@ -1,0 +1,381 @@
+/**
+ * 全局游戏状态。视图吃这里的数据，动作通过方法发 WS 消息。
+ * 房间协议见 server/app.py ws_endpoint()：enter / start / ask / guess / talk / hint / end / leave …
+ */
+import { computed, reactive } from 'vue'
+import { GameSocket } from './lib/ws'
+import { request } from './entry'
+
+export type View = 'boot' | 'login' | 'lobby' | 'room'
+
+const LAST_ROOM = 'hgt.lastRoom'
+
+export const S = reactive({
+  view: 'boot' as View,
+  token: '' as string,
+  guest: null as null | { code: string; token: string; name?: string },
+  me: null as null | { id: string; name: string; role: string },
+  room: null as null | { code: string; name: string; host?: string; mine?: boolean; can_manage?: boolean; practice?: boolean; proof?: string },
+  state: null as any,
+  priv: {} as any,
+  puzzles: [] as any[],
+  rooms: [] as any[],
+  guestsAllowed: false,
+  online: false,
+  busy: false,
+  leaving: false,
+  notice: '' as string,
+  toastMsg: '' as string,
+})
+
+let socket: GameSocket | null = null
+let toastTimer: number | null = null
+
+export function toast(text: string) {
+  S.toastMsg = text
+  if (toastTimer) window.clearTimeout(toastTimer)
+  toastTimer = window.setTimeout(() => (S.toastMsg = ''), 3200)
+}
+
+export const phase = computed(() => S.state?.phase ?? 'lobby')
+export const isHost = computed(() => !!S.state && S.state.host === S.me?.id)
+export const myPlayer = computed(() => S.state?.players?.find((p: any) => p.id === S.me?.id) ?? null)
+export const asksLeft = computed(() => S.priv?.asks_available ?? null)
+
+/* ------------------------------- 启动 ------------------------------- */
+
+export async function boot() {
+  S.guest = readGuest()
+  S.token = localStorage.getItem('hgt.token') || S.guest?.token || ''
+  if (!S.token) {
+    S.view = 'login'
+    return
+  }
+  try {
+    const me = await request<{ id: number; username: string; role: string }>('/api/me', undefined, S.token)
+    S.me = { id: 'u' + me.id, name: me.username, role: me.role }
+  } catch {
+    localStorage.removeItem('hgt.token')
+    S.token = ''
+    S.view = 'login'
+    return
+  }
+  const room = new URLSearchParams(location.search).get('room')
+  if (room) {
+    S.view = 'lobby'
+    await enterRoom(room.trim().toLowerCase(), '', '')
+    return
+  }
+  const remembered = readLastRoom()
+  if (remembered && !S.guest) {
+    S.view = 'lobby'
+    await enterRoom(remembered.code, '', remembered.proof, { silent: true })
+    if (S.room) return
+  }
+  S.view = 'lobby'
+  await loadRooms()
+}
+
+function readGuest() {
+  try {
+    const raw = sessionStorage.getItem('hgt.guest')
+    return raw ? JSON.parse(raw) : null
+  } catch {
+    return null
+  }
+}
+
+function readLastRoom(): { code: string; name: string; proof: string } | null {
+  try {
+    const raw = localStorage.getItem(LAST_ROOM)
+    if (!raw) return null
+    const data = JSON.parse(raw)
+    return data?.code ? { code: data.code, name: data.name || data.code, proof: data.proof || '' } : null
+  } catch {
+    return null
+  }
+}
+
+export function rememberRoom(code: string, name: string, proof: string) {
+  if (S.guest) return
+  localStorage.setItem(LAST_ROOM, JSON.stringify({ code, name, proof }))
+}
+
+export function readLastRoomPublic() {
+  return readLastRoom()
+}
+
+export function forgetRoom() {
+  localStorage.removeItem(LAST_ROOM)
+}
+
+/* ------------------------------- 大厅 ------------------------------- */
+
+export async function loadRooms() {
+  try {
+    const data = await request<{ rooms: any[] }>('/api/rooms', undefined, S.token)
+    S.rooms = data.rooms
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '房间列表加载失败')
+  }
+}
+
+/* ------------------------------- 连接 ------------------------------- */
+
+export async function enterRoom(code: string, password = '', proof = '', opts: { silent?: boolean } = {}) {
+  closeSocket()
+  S.busy = true
+  S.notice = ''
+  const ws = new GameSocket(S.token, {
+    onMessage: onMessage,
+    onOpen: () => {
+      S.online = true
+      S.notice = ''
+    },
+    onClose: (code) => {
+      S.online = false
+      if (code === 4002) {
+        toast('这个账号已在另一处打开了房间')
+        leaveToLobby()
+        return
+      }
+      if (code === 4401) {
+        toast('登录状态失效，请重新登录')
+        S.view = 'login'
+        return
+      }
+      if (S.view === 'room' && !S.leaving) {
+        S.notice = '连接中断，正在重连…'
+      }
+    },
+  }, { type: 'enter', room: code, password, resume: proof })
+  socket = ws
+  ws.connect()
+}
+
+export function closeSocket() {
+  if (socket) {
+    socket.close()
+    socket = null
+  }
+  S.online = false
+}
+
+export function send(payload: Record<string, unknown>) {
+  if (!socket || !socket.send(payload)) {
+    toast('还没连上房间，请稍等')
+    return false
+  }
+  return true
+}
+
+function onMessage(msg: any) {
+  switch (msg.type) {
+    case 'hello':
+      S.me = { id: msg.player_id, name: msg.name, role: msg.role }
+      break
+
+    case 'entered':
+      S.room = {
+        code: msg.room,
+        name: msg.name,
+        practice: !!msg.practice,
+        can_manage: !!msg.can_author,
+        proof: msg.resume || '',
+      }
+      S.view = 'room'
+      S.busy = false
+      if (!S.guest && !msg.practice) rememberRoom(msg.room, msg.name, msg.resume || '')
+      if (msg.can_author) window.setTimeout(loadGuestInvite, 300)
+      break
+
+    case 'state':
+      S.state = msg.state
+      S.priv = msg.private || {}
+      S.view = 'room'
+      S.busy = false
+      if (S.room && msg.state?.players) {
+        const host = msg.state.players.find((p: any) => p.id === msg.state.host)
+        S.room.mine = host?.id === S.me?.id
+      }
+      break
+
+    case 'error':
+      S.busy = false
+      if (msg.code === 'room_password') {
+        S.view = 'lobby'
+        toast('房间码或口令不对')
+        break
+      }
+      toast(msg.message || '操作失败')
+      if (S.view === 'boot') S.view = 'lobby'
+      break
+
+    case 'left':
+      leaveToLobby()
+      break
+
+    case 'kicked':
+      toast(msg.message || '你被移出了房间')
+      leaveToLobby()
+      break
+
+    case 'prank_action':
+      // 旧前端的丢大便动画，这一版不接，静默忽略
+      break
+
+    default:
+      break
+  }
+}
+
+export function leaveToLobby() {
+  closeSocket()
+  forgetRoom()
+  S.room = null
+  S.state = null
+  S.priv = {}
+  S.view = 'lobby'
+  loadRooms()
+}
+
+export function leaveRoom() {
+  if (socket && socket.send({ type: 'leave' })) {
+    // 服务端会回 left，这里不主动切视图
+    return
+  }
+  leaveToLobby()
+}
+
+/* ------------------------------- 动作 ------------------------------- */
+
+export function startRound(puzzleId: string) {
+  return send({ type: 'start', puzzle_id: puzzleId })
+}
+
+export function ask(text: string, extra: Record<string, unknown> = {}) {
+  const body = text.trim()
+  if (!body) return false
+  return send({ type: 'ask', text: body, round_id: S.state?.round_id, ...extra })
+}
+
+export function guess(text: string) {
+  const body = text.trim()
+  if (!body) return false
+  return send({ type: 'guess', text: body })
+}
+
+export function talk(text: string) {
+  const body = text.trim()
+  if (!body) return false
+  return send({ type: 'talk', text: body })
+}
+
+export function setReady(value: boolean) {
+  return send({ type: 'ready', value })
+}
+
+export function setSettings(settings: { rounds: number; hints_per_round: number; ruleset: string }) {
+  return send({ type: 'settings', ...settings })
+}
+
+/** 私密房间开关：guest_invite 为空 = 只能靠邀请码进来 */
+export async function setGuestsAllowed(enabled: boolean) {
+  if (!S.room) return
+  try {
+    const res = await fetch(`/api/rooms/${S.room.code}/guest-invite`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + S.token },
+      body: JSON.stringify({ enabled }),
+    })
+    const data = await res.json().catch(() => null)
+    if (!res.ok) throw new Error(data?.detail || '开关没保存成功')
+    S.guestsAllowed = !!data?.invite
+    toast(enabled ? '已开放访客加入' : '已设为私密，只能靠邀请链接进入')
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '开关没保存成功')
+  }
+}
+
+export async function loadGuestInvite() {
+  if (!S.room || !S.room.can_manage) return
+  try {
+    const data = await request<{ invite: string | null }>(`/api/rooms/${S.room.code}/guest-invite`, undefined, S.token)
+    S.guestsAllowed = !!data.invite
+  } catch {
+    S.guestsAllowed = false
+  }
+}
+
+export function useHint() {
+  const cost = S.state?.hint_cost ?? 0
+  return send({ type: 'hint', cost })
+}
+
+export function endRound() {
+  return send({ type: 'end' })
+}
+
+export function followClue(seq: number, follow: boolean) {
+  return send({ type: 'clue_follow', seq, follow, round_id: S.state?.round_id })
+}
+
+/** 对某一条已裁决的问答申请复核（旧界面的「值得一判」） */
+export function reviewAnswer(seq: number) {
+  return send({ type: 'review_answer', seq, round_id: S.state?.round_id })
+}
+
+/** 和队友共同作答：答全也算通关，得分分摊 */
+export function groupAnswer(text: string, teammates: string[]) {
+  const body = text.trim()
+  if (!body) return false
+  return send({ type: 'group_answer', text: body, teammates })
+}
+
+export function replyGroupAnswer(id: string, accept: boolean) {
+  return send({ type: 'group_answer_reply', id, accept })
+}
+
+/** 完成一次有效推理后可以放弃看汤底 */
+export function giveUp() {
+  return send({ type: 'give_up' })
+}
+
+export function watchRound() {
+  return send({ type: 'watch' })
+}
+
+export function unwatch() {
+  return send({ type: 'unwatch' })
+}
+
+/* ---------------- 派对互动：丢大便 / 缩壳 / 清洗 / 拍桌 ---------------- */
+
+export function throwPrank(targetId: string, cost: number, power = 0) {
+  return send({ type: 'prank_throw', target: targetId, cost, power })
+}
+
+export function reflectPrank(flightId: string) {
+  return send({ type: 'prank_reflect', flight_id: flightId })
+}
+
+export function washPrank() {
+  return send({ type: 'prank_wash' })
+}
+
+export function slapTable() {
+  return send({ type: 'table_slap' })
+}
+
+export function togglePranks(enabled: boolean) {
+  return send({ type: 'prank_toggle', enabled })
+}
+
+export async function loadRoomPuzzles(code: string) {
+  try {
+    const data = await request<{ puzzles: any[] }>(`/api/rooms/${code}/puzzles`, undefined, S.token)
+    S.puzzles = data.puzzles
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '汤库加载失败')
+  }
+}
