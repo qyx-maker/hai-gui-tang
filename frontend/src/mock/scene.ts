@@ -194,10 +194,10 @@ export const quizState: GameState = {
 };
 
 export const quizQa = [
-  { name: "我", self: true, time: "20:41", q: "她是已经死亡了吗？", a: "不是。" },
-  { name: "雨落书房", self: false, time: "20:45", q: "浴缸里的水对事件关键吗？", a: "是。" },
-  { name: "白瓷", self: false, time: "20:48", q: "女友是主动坐进浴缸的吗？", a: "不是。" },
-  { name: "第七封信", self: false, time: "20:52", q: "她当时还活着吗？", a: "是。" },
+  { seq: 1, name: "我", self: true, time: "20:41", q: "她是已经死亡了吗？", a: "不是。" },
+  { seq: 2, name: "雨落书房", self: false, time: "20:45", q: "浴缸里的水对事件关键吗？", a: "是。" },
+  { seq: 3, name: "白瓷", self: false, time: "20:48", q: "女友是主动坐进浴缸的吗？", a: "不是。" },
+  { seq: 4, name: "第七封信", self: false, time: "20:52", q: "她当时还活着吗？", a: "是。" },
 ];
 
 export const quizClues = [

@@ -10,37 +10,43 @@ const props = defineProps<{
   state: GameState;
   priv: any;
   me: Me;
-  qa: Array<{ name: string; self: boolean; time: string; q: string; a: string }>;
+  qa: Array<{ seq: number; name: string; self: boolean; q: string; a: string; review?: string | null; corrected?: boolean; original?: string }>;
   clues: Array<{ text: string; found: boolean }>;
 }>();
 
 const emit = defineEmits<{
-  (e: "ask", text: string): void;
+  (e: "ask", text: string, extra?: { reply_to?: number; surface_quote?: object }): void;
   (e: "talk", text: string): void;
-  (e: "guess", text: string): void;
+  (e: "guess", text: string, teammates?: string[]): void;
   (e: "hint"): void;
   (e: "end"): void;
   (e: "leave"): void;
+  (e: "review", seq: number): void;
+  (e: "give-up"): void;
+  (e: "throw", targetId: string, cost: number, power: number): void;
+  (e: "reflect", flightId: string): void;
+  (e: "wash"): void;
+  (e: "slap"): void;
+  (e: "watch"): void;
+  (e: "unwatch"): void;
 }>();
 
 const mode = ref<"ask" | "talk" | "guess">("ask");
 const draft = ref("");
 const hinting = ref(false);
+const replyTo = ref<{ seq: number; name: string; q: string } | null>(null);
+const surfaceQuote = ref<{ line: number; text: string } | null>(null);
+const groupMode = ref(false);
+const teammates = ref<Set<string>>(new Set());
+const targetPicker = ref(false);
 
-const modes = [
-  { key: "ask", label: "提问", hint: "Enter", icon: "help" },
-  { key: "talk", label: "发言", hint: "", icon: "chat" },
-] as const;
+const isHost = computed(() => (props.state as any)?.host === props.me.id);
+const roundIndex = computed(() => (props.state as any)?.round_index ?? 0);
+const rounds = computed(() => (props.state as any)?.settings?.rounds ?? 3);
 
 const confirmed = computed(() => props.state?.board?.confirmed?.length ?? 0);
 const totalFacts = computed(() => props.state?.board?.total ?? 0);
-const progress = computed(() =>
-  totalFacts.value ? Math.round((confirmed.value / totalFacts.value) * 100) : 0
-);
-const percent = computed(() => {
-  const found = props.clues.filter((c) => c.found).length;
-  return props.clues.length ? Math.round((found / props.clues.length) * 100) : 0;
-});
+const progress = computed(() => (totalFacts.value ? Math.round((confirmed.value / totalFacts.value) * 100) : 0));
 const found = computed(() => props.clues.filter((c) => c.found).length);
 const total = computed(() => props.clues.length);
 const ring = computed(() => `conic-gradient(#c0453c 0 ${progress.value}%, rgba(197,181,154,.14) ${progress.value}% 100%)`);
@@ -48,15 +54,25 @@ const revealed = computed(() => props.state?.phase === "revealed");
 const asksUsed = computed(() => props.state?.asks_used ?? 0);
 const budget = computed(() => props.state?.budget ?? null);
 const asksLeft = computed(() => props.priv?.asks_available ?? null);
-const roundIndex = computed(() => (props.state as any)?.round_index ?? 0);
-const isHost = computed(() => (props.state as any)?.host === props.me.id);
-const rounds = computed(() => (props.state as any)?.settings?.rounds ?? 3);
 const lines = computed(() => surfaceLines(props.state?.card));
 const hints = computed(() =>
   ((props.state as any)?.history ?? [])
     .filter((m: any) => m.kind === "hint")
-    // 后端给的是「某某 领取了方向 1／3：正文」，界面上只要正文
     .map((m: any) => String(m.text || "").replace(/^.*?方向\s*\d+／\d+：\s*/, ""))
+);
+
+const myseat = computed(() => (props.state?.players ?? []).find((p: any) => p.id === props.me.id) ?? { name: props.me.name, id: props.me.id, watching: false, solved: false, gave_up: false });
+const pranks = computed(() => props.priv?.pranks ?? null);
+const pranksOn = computed(() => !!(props.state as any)?.pranks_enabled);
+const incoming = computed(() =>
+  ((props.state as any)?.prank_flights ?? []).find((f: any) => f.target_id === props.me.id) ?? null
+);
+const splats = computed(() => pranks.value?.splats ?? 0);
+const uncovered = computed(() => !!pranks.value && (pranks.value.unlock_ms ?? 0) > 0);
+const peers = computed(() =>
+  (props.state?.players ?? []).filter(
+    (p: any) => p.id !== props.me.id && p.online && !p.solved && !p.gave_up && !p.watching
+  )
 );
 
 const playerProgress = computed(() => {
@@ -70,22 +86,50 @@ const playerProgress = computed(() => {
 function playerNote(p: any) {
   if (p.solved) return "已通关";
   if (p.watching) return "旁观中";
+  if (p.gave_up) return "已放弃";
   return `${p.asks} 问 · ${p.hits} 钉住`;
 }
 
 function submit() {
   const text = draft.value.trim();
   if (!text) return;
-  if (mode.value === "guess") emit("guess", text);
-  else if (mode.value === "talk") emit("talk", text);
-  else emit("ask", text);
+  if (mode.value === "guess") {
+    emit("guess", text, groupMode.value ? [...teammates.value] : undefined);
+  } else if (mode.value === "talk") {
+    emit("talk", text);
+  } else {
+    const extra: { reply_to?: number; surface_quote?: object } = {};
+    if (replyTo.value) extra.reply_to = replyTo.value.seq;
+    if (surfaceQuote.value) extra.surface_quote = surfaceQuote.value;
+    emit("ask", text, extra);
+  }
   draft.value = "";
+  replyTo.value = null;
+  surfaceQuote.value = null;
   if (mode.value === "guess") mode.value = "ask";
 }
 
 function submitAs(key: "ask" | "talk" | "guess") {
   mode.value = key;
   submit();
+}
+
+function quoteAnswer(item: any) {
+  if (item.self) return;
+  replyTo.value = replyTo.value?.seq === item.seq ? null : { seq: item.seq, name: item.name, q: item.q };
+  mode.value = "ask";
+}
+
+function quoteLine(index: number, text: string) {
+  const same = surfaceQuote.value?.line === index;
+  surfaceQuote.value = same ? null : { line: index, text };
+  mode.value = "ask";
+}
+
+function toggleTeammate(id: string) {
+  const next = new Set(teammates.value);
+  next.has(id) ? next.delete(id) : next.add(id);
+  teammates.value = next;
 }
 
 function hint() {
@@ -95,8 +139,22 @@ function hint() {
   window.setTimeout(() => (hinting.value = false), 1600);
 }
 
+function throwAt(targetId: string) {
+  const cost = pranks.value?.throw_cost ?? 1;
+  emit("throw", targetId, cost, 50);
+  targetPicker.value = false;
+}
+
 const verdictClass = (a: string) =>
   a === "是" || a === "是。" ? "yes" : a === "否" || a === "否。" || a === "不是。" ? "no" : "mid";
+
+const reviewLabel = (r?: string | null) => {
+  if (r === "pending") return "复核中…";
+  if (r === "confirmed") return "已确认";
+  if (r === "corrected") return "已改判";
+  if (r === "failed") return "复核失败";
+  return "";
+};
 </script>
 
 <template>
@@ -119,9 +177,9 @@ const verdictClass = (a: string) =>
             <Icon name="door" :size="13" /> 结束本轮
           </button>
           <div class="me">
-            <div class="avatar">{{ me.name.slice(0, 1) }}</div>
+            <div class="avatar">{{ myseat.name.slice(0, 1) }}</div>
             <div class="me-txt">
-              <b>{{ me.name }}</b>
+              <b>{{ myseat.name }}</b>
               <span>{{ revealed ? "本局已揭底" : "推理中" }}</span>
             </div>
           </div>
@@ -131,13 +189,12 @@ const verdictClass = (a: string) =>
       <div class="grid">
         <aside class="col-left">
           <section class="panel roomcard">
-            <div class="rc-head">
-              <span>推理对局 · 房间 #{{ state.room }}</span>
-            </div>
+            <div class="rc-head"><span>推理对局 · 房间 #{{ state.room }}</span></div>
             <h2>{{ state.players?.length || 0 }} 人局</h2>
             <div class="badges">
               <span class="tag wine"><i class="live"></i> {{ revealed ? "已揭底" : "进行中" }}</span>
               <span v-if="asksLeft !== null" class="tag mute">我可问 {{ asksLeft }} 次</span>
+              <span v-if="pranksOn" class="tag warn">丢大便已开</span>
             </div>
             <ol class="steps">
               <li class="done"><i><Icon name="check" :size="10" /></i>热身</li>
@@ -155,7 +212,7 @@ const verdictClass = (a: string) =>
                   <div class="p-head">
                     <b>{{ p.name }}</b>
                     <span v-if="p.id === state.host" class="tag wine">房主</span>
-                    <span v-if="p.id === me.id" class="me-flag">（我）</span>
+                    <span v-if="p.id === myseat.id" class="me-flag">（我）</span>
                     <span class="dot-state" :class="{ off: !p.online }"></span>
                   </div>
                   <div class="p-bar"><span :style="{ width: (playerProgress[p.id] ?? 0) + '%' }"></span></div>
@@ -172,6 +229,16 @@ const verdictClass = (a: string) =>
               <div><dt>题材标签</dt><dd>{{ state.card?.flavor }}</dd></div>
               <div><dt>已钉事实</dt><dd>{{ confirmed }} / {{ totalFacts }}</dd></div>
             </dl>
+            <div v-if="pranksOn && pranks" class="prank-stat">
+              <span>💩 命中 {{ splats }} 次</span>
+              <span v-if="pranks.shell_used" class="dim">本局已缩壳</span>
+            </div>
+          </section>
+
+          <section class="panel watchbox" v-if="myseat.watching || myseat.solved || myseat.gave_up">
+            <div class="panel-head"><Icon name="eye" :size="13" /> 你在旁观</div>
+            <p>可以继续看别人推理，随时回到牌桌。</p>
+            <button class="btn wide" @click="emit('unwatch')">回到牌桌</button>
           </section>
         </aside>
 
@@ -182,15 +249,17 @@ const verdictClass = (a: string) =>
               <span class="kicker">汤面</span>
               <h1>{{ state.card?.title }}</h1>
               <div class="body-text">
-                <p v-for="(line, i) in lines" :key="i">{{ line }}</p>
+                <p
+                  v-for="(line, i) in lines" :key="i"
+                  class="q-line" :class="{ quoted: surfaceQuote?.line === i }"
+                  @click="quoteLine(i, line)"
+                >{{ line }}</p>
               </div>
               <p class="goal">
                 <b>【目标】</b>通过提问获得「是 / 否 / 无关」等回答，还原事件的真实经过，揭开「汤底」。
               </p>
             </div>
-            <figure class="polaroid">
-              <CoverArt :tone="state.card?.tone" :seed="9" />
-            </figure>
+            <figure class="polaroid"><CoverArt :tone="state.card?.tone" :seed="9" /></figure>
             <div class="stains"></div>
           </article>
 
@@ -198,17 +267,52 @@ const verdictClass = (a: string) =>
             <Icon name="crown" :size="12" /> {{ priv.guess_feedback }}
           </p>
 
+          <div v-if="incoming" class="prank-incoming">
+            <span class="p-mark">💩</span>
+            <div class="p-body">
+              <b>{{ incoming.thrower }} 朝你扔了一坨</b>
+              <small>{{ (incoming.remaining_ms / 1000).toFixed(1) }} 秒后到达，缩壳窗口很短</small>
+            </div>
+            <button class="btn shell" @click="emit('reflect', incoming.id)">🐢 现在缩壳</button>
+          </div>
+
           <footer class="ask-bar">
+            <div v-if="uncovered" class="prank-cover">
+              <span>💩 输入框被糊住了</span>
+              <button class="btn" @click="emit('wash')">清水清洗（{{ pranks.wash_cost }} 问）</button>
+            </div>
+
+            <div v-if="replyTo" class="draft-chip">
+              <Icon name="chat" :size="12" />
+              引用 {{ replyTo.name }} 的提问「{{ replyTo.q.slice(0, 22) }}…」
+              <button @click="replyTo = null"><Icon name="x" :size="11" /></button>
+            </div>
+            <div v-if="surfaceQuote" class="draft-chip">
+              <Icon name="book" :size="12" />
+              引用汤面「{{ surfaceQuote.text.slice(0, 22) }}…」
+              <button @click="surfaceQuote = null"><Icon name="x" :size="11" /></button>
+            </div>
+
+            <div v-if="mode === 'guess' && peers.length" class="team-chip">
+              <span>共同作答：</span>
+              <button
+                v-for="p in peers" :key="p.id" class="tm"
+                :class="{ on: teammates.has(p.id) }" @click="toggleTeammate(p.id)"
+              >{{ p.name }}</button>
+            </div>
+
             <div class="field big">
               <Icon :name="mode === 'guess' ? 'target' : mode === 'talk' ? 'chat' : 'help'" :size="15" class="dim" />
               <input
                 v-model="draft"
+                :disabled="uncovered"
                 :placeholder="mode === 'guess' ? '写出你的推理，答全关键事实就算通关' : mode === 'talk' ? '和同桌说点什么' : '请输入你的问题（建议使用是 / 否问句，简洁明确）'"
                 maxlength="100"
                 @keydown.enter.prevent="submit"
               />
               <span class="counter">{{ draft.length }} / 100</span>
             </div>
+
             <div class="ask-actions">
               <button class="btn" :class="{ primary: mode === 'ask' }" @click="submitAs('ask')">
                 <Icon name="help" :size="14" /> 提问 <kbd>Enter</kbd>
@@ -217,11 +321,20 @@ const verdictClass = (a: string) =>
                 <Icon name="chat" :size="14" /> 发言
               </button>
               <button class="btn" :disabled="hinting" @click="hint">
-                <Icon name="bulb" :size="14" /> 使用提示（{{ state.hint_cost ? state.hint_cost + " 问" : "免费" }}）
+                <Icon name="bulb" :size="14" /> 提示（{{ state.hint_cost ? state.hint_cost + " 问" : "免费" }}）
               </button>
               <button class="btn primary submit" :class="{ on: mode === 'guess' }" @click="submitAs('guess')">
                 提交推理 <Icon name="chevronRight" :size="15" />
               </button>
+            </div>
+
+            <div class="side-actions">
+              <button v-if="pranksOn && pranks && pranks.throw_cost" class="mini-act" @click="targetPicker = true">
+                💩 丢大便（{{ pranks.throw_cost }} 问）
+              </button>
+              <button v-if="pranksOn" class="mini-act" @click="emit('slap')">✋ 拍桌</button>
+              <button v-if="priv?.can_give_up" class="mini-act warn" @click="emit('give-up')">放弃并看汤底</button>
+              <button v-if="!myseat.watching && !myseat.solved && !myseat.gave_up" class="mini-act" @click="emit('watch')">先旁观</button>
             </div>
           </footer>
         </main>
@@ -233,18 +346,27 @@ const verdictClass = (a: string) =>
               <button><Icon name="users" :size="13" /> 玩家推理</button>
             </div>
             <ul class="qalist">
-              <li v-for="(item, i) in qa" :key="i">
+              <li v-for="item in qa" :key="item.seq" :class="{ quoted: replyTo?.seq === item.seq }">
                 <div class="avatar">{{ item.name.slice(0, 1) }}</div>
                 <div class="q-body">
                   <div class="q-head">
                     <b>{{ item.name }}</b>
                     <span v-if="item.self" class="self">我</span>
+                    <span class="q-actions">
+                      <button v-if="!item.self" class="re" @click="quoteAnswer(item)">引用</button>
+                      <button
+                        v-if="!item.self && !item.review" class="re"
+                        title="让主持人重判这一条" @click="emit('review', item.seq)"
+                      >值得一判</button>
+                    </span>
                   </div>
                   <p class="q">{{ item.q }}</p>
                   <div class="a-row">
                     <span class="judge"><Icon name="crown" :size="10" /> 主持人（AI 裁决）</span>
                   </div>
                   <span class="verdict" :class="verdictClass(item.a)">{{ item.a }}</span>
+                  <span v-if="item.review" class="review-flag" :class="item.review">{{ reviewLabel(item.review) }}</span>
+                  <span v-if="item.corrected && item.original" class="review-note">原判「{{ item.original }}」</span>
                 </div>
               </li>
               <li v-if="!qa.length" class="qa-empty">还没有人提问。第一个问题往往最值钱。</li>
@@ -282,9 +404,7 @@ const verdictClass = (a: string) =>
 
           <section class="panel hints" v-if="hints.length">
             <div class="panel-head"><Icon name="bulb" :size="13" /> 本轮方向</div>
-            <ul>
-              <li v-for="(h, i) in hints" :key="i">{{ h }}</li>
-            </ul>
+            <ul><li v-for="(h, i) in hints" :key="i">{{ h }}</li></ul>
           </section>
 
           <section class="panel hintbox" v-if="state.phase === 'playing'">
@@ -299,6 +419,20 @@ const verdictClass = (a: string) =>
             <button class="btn wide" @click="emit('end')">回到大厅</button>
           </section>
         </aside>
+      </div>
+
+      <div v-if="targetPicker" class="modal" @click.self="targetPicker = false">
+        <div class="modal-card">
+          <header><h3>丢给谁</h3><button class="close" @click="targetPicker = false"><Icon name="x" :size="16" /></button></header>
+          <ul class="targets">
+            <li v-for="p in peers" :key="p.id" @click="throwAt(p.id)">
+              <div class="avatar">{{ p.name.slice(0, 1) }}</div>
+              <b>{{ p.name }}</b>
+              <span class="cost">{{ pranks?.throw_cost }} 问</span>
+            </li>
+            <li v-if="!peers.length" class="pick-empty">现在没有可以丢的人</li>
+          </ul>
+        </div>
       </div>
     </div>
   </div>
@@ -553,4 +687,100 @@ const verdictClass = (a: string) =>
 .ask-actions .btn.primary { border-color: rgba(217,162,108,.45); }
 .ask-actions .btn.on { background: linear-gradient(180deg, #b93136 0%, #8a1a1f 100%); }
 .qa-empty { color: var(--text-mute); font-size: 11.5px; padding: 8px 2px; }
+</style>
+
+<style scoped>
+/* ---------- 引用 / 组队 ---------- */
+.q-line { cursor: pointer; border-radius: 3px; padding: 1px 3px; margin: 0 -3px; transition: background .14s; }
+.q-line:hover { background: rgba(140, 26, 30, .1); }
+.q-line.quoted { background: rgba(140, 26, 30, .18); box-shadow: inset 3px 0 0 rgba(140, 26, 30, .7); }
+
+.draft-chip, .team-chip {
+  flex: none; display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+  padding: 6px 10px; margin-bottom: 6px; border-radius: 7px;
+  background: rgba(122, 22, 26, .18); border: 1px solid rgba(166, 42, 47, .38);
+  font-size: 11.5px; color: #ddc7c0;
+}
+.team-chip { background: rgba(43, 50, 56, .5); border-color: var(--line-strong); color: #cdc5b6; }
+.draft-chip button { color: #e6b0ac; display: grid; place-items: center; margin-left: 2px; }
+.tm {
+  padding: 2px 9px; border-radius: 999px; font-size: 11px;
+  border: 1px solid var(--line); color: var(--text-dim);
+}
+.tm.on { background: rgba(166, 42, 47, .35); border-color: rgba(217, 162, 108, .5); color: #f0dcc0; }
+
+/* ---------- 次要动作 ---------- */
+.side-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.mini-act {
+  padding: 5px 11px; border-radius: 999px; font-size: 11px;
+  border: 1px solid var(--line); color: var(--text-dim);
+  background: rgba(43, 50, 56, .35);
+}
+.mini-act:hover { color: var(--text); border-color: var(--line-strong); }
+.mini-act.warn { color: #e0b06a; border-color: rgba(217, 164, 65, .35); }
+
+/* ---------- 复核 ---------- */
+.q-actions { margin-left: auto; display: flex; gap: 4px; }
+.re {
+  font-size: 10px; padding: 1px 7px; border-radius: 4px;
+  color: var(--text-mute); border: 1px solid transparent;
+  opacity: 0; transition: .14s;
+}
+.qalist li:hover .re { opacity: 1; }
+.re:hover { color: #e6b0ac; border-color: rgba(166, 42, 47, .45); background: rgba(122, 22, 26, .2); }
+.review-flag {
+  display: inline-block; margin-left: 7px; padding: 1px 7px; border-radius: 4px;
+  font-size: 10px; color: var(--text-mute); background: rgba(197, 181, 154, .08);
+}
+.review-flag.pending { color: #e8c98d; }
+.review-flag.confirmed { color: #9ed4b3; }
+.review-flag.corrected { color: #e6b0ac; background: rgba(122, 22, 26, .3); }
+.review-flag.failed { color: #e39b95; }
+.review-note { display: block; margin-top: 3px; font-size: 10px; color: var(--text-mute); }
+.qalist li.quoted { outline: 1px solid rgba(166, 42, 47, .5); border-radius: 8px; }
+
+/* ---------- 丢大便 ---------- */
+.prank-incoming {
+  flex: none; display: flex; align-items: center; gap: 12px;
+  padding: 10px 14px; margin-bottom: 8px; border-radius: 9px;
+  background: rgba(122, 70, 22, .22); border: 1px solid rgba(217, 164, 65, .45);
+  animation: prankPulse 1s infinite;
+}
+@keyframes prankPulse { 50% { border-color: rgba(217, 164, 65, .9); } }
+.prank-incoming .p-mark { font-size: 24px; }
+.prank-incoming .p-body { flex: 1; }
+.prank-incoming b { font-size: 13px; color: #f0dcc0; display: block; }
+.prank-incoming small { font-size: 11px; color: var(--text-mute); }
+.btn.shell {
+  padding: 8px 18px; font-size: 13px;
+  background: linear-gradient(180deg, #8a6a2f, #5d4520);
+  border-color: rgba(242, 223, 174, .55); color: #f7ecd4;
+  animation: shellShake .5s infinite;
+}
+@keyframes shellShake { 50% { transform: translateY(-1px); } }
+
+.prank-cover {
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 14px; margin-bottom: 8px; border-radius: 9px;
+  background: rgba(72, 48, 24, .6); border: 1px dashed rgba(217, 164, 65, .5);
+  font-size: 12.5px; color: #e0c9a8;
+}
+.prank-stat {
+  display: flex; gap: 12px; padding: 8px 16px 12px;
+  font-size: 11px; color: var(--text-mute);
+  border-top: 1px dashed rgba(197, 181, 154, .12);
+}
+.watchbox p { padding: 8px 16px 10px; font-size: 11.5px; color: var(--text-mute); line-height: 1.7; }
+.watchbox .btn { margin: 0 16px 12px; padding: 9px; font-size: 12px; }
+
+/* ---------- 目标选择 ---------- */
+.targets { padding: 8px; }
+.targets li {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 11px; border-radius: 8px; cursor: pointer;
+}
+.targets li:hover { background: rgba(197, 181, 154, .07); }
+.targets .avatar { width: 30px; height: 30px; font-size: 12px; }
+.targets b { font-size: 12.5px; font-weight: 500; color: #e4dbcb; }
+.targets .cost { margin-left: auto; font-size: 11px; color: var(--text-mute); }
 </style>

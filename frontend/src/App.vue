@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
-import { S, boot, phase, leaveRoom, startRound, talk, ask, guess, useHint, endRound, followClue, setReady, setSettings, setGuestsAllowed } from './store'
+import {
+  S, boot, phase, leaveRoom, startRound, talk, ask, guess, useHint, endRound, followClue,
+  setReady, setSettings, setGuestsAllowed, reviewAnswer, groupAnswer, giveUp, watchRound, unwatch,
+  throwPrank, reflectPrank, washPrank, slapTable, togglePranks,
+} from './store'
 import LoginView from './LoginView.vue'
 import Lobby from './views/Lobby.vue'
 import RoomInterior from './views/RoomInterior.vue'
@@ -20,11 +24,14 @@ const qa = computed(() =>
     .filter((m: any) => m.kind === 'answer')
     .slice(-40)
     .map((m: any) => ({
+      seq: m.seq,
       name: m.name || '玩家',
       self: m.name === S.me?.name,
-      time: '',
       q: m.q || '',
       a: m.a === '一半对' ? '一半对。' : (m.a || '无关') + '。',
+      review: m.review ?? null,
+      corrected: !!m.original_answer,
+      original: m.original_answer,
     }))
 )
 
@@ -64,6 +71,7 @@ function onStart(puzzleId: string) {
       @ready="setReady"
       @settings="setSettings"
       @private="setGuestsAllowed"
+      @pranks="togglePranks"
     />
     <QuizDesk
       v-else
@@ -72,13 +80,20 @@ function onStart(puzzleId: string) {
       :me="{ id: S.me?.id ?? 'u0', name: S.me?.name ?? '', level: 1 }"
       :qa="qa"
       :clues="clues"
-      @ask="(text: string) => ask(text)"
-      @guess="(text: string) => guess(text)"
+      @ask="(text: string, extra?: any) => ask(text, extra || {})"
+      @guess="(text: string, mates?: string[]) => (mates?.length ? groupAnswer(text, mates) : guess(text))"
       @talk="talk"
       @hint="useHint"
       @end="endRound"
       @leave="leaveRoom"
-      @follow="({ seq, follow }: any) => followClue(seq, follow)"
+      @review="reviewAnswer"
+      @give-up="giveUp"
+      @throw="(id: string, cost: number, power: number) => throwPrank(id, cost, power)"
+      @reflect="reflectPrank"
+      @wash="washPrank"
+      @slap="slapTable"
+      @watch="watchRound"
+      @unwatch="unwatch"
     />
   </template>
 

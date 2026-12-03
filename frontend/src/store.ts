@@ -316,12 +316,59 @@ export function endRound() {
   return send({ type: 'end' })
 }
 
+export function followClue(seq: number, follow: boolean) {
+  return send({ type: 'clue_follow', seq, follow, round_id: S.state?.round_id })
+}
+
+/** 对某一条已裁决的问答申请复核（旧界面的「值得一判」） */
+export function reviewAnswer(seq: number) {
+  return send({ type: 'review_answer', seq, round_id: S.state?.round_id })
+}
+
+/** 和队友共同作答：答全也算通关，得分分摊 */
+export function groupAnswer(text: string, teammates: string[]) {
+  const body = text.trim()
+  if (!body) return false
+  return send({ type: 'group_answer', text: body, teammates })
+}
+
+export function replyGroupAnswer(id: string, accept: boolean) {
+  return send({ type: 'group_answer_reply', id, accept })
+}
+
+/** 完成一次有效推理后可以放弃看汤底 */
 export function giveUp() {
   return send({ type: 'give_up' })
 }
 
-export function followClue(seq: number, follow: boolean) {
-  return send({ type: 'clue_follow', seq, follow, round_id: S.state?.round_id })
+export function watchRound() {
+  return send({ type: 'watch' })
+}
+
+export function unwatch() {
+  return send({ type: 'unwatch' })
+}
+
+/* ---------------- 派对互动：丢大便 / 缩壳 / 清洗 / 拍桌 ---------------- */
+
+export function throwPrank(targetId: string, cost: number, power = 0) {
+  return send({ type: 'prank_throw', target: targetId, cost, power })
+}
+
+export function reflectPrank(flightId: string) {
+  return send({ type: 'prank_reflect', flight_id: flightId })
+}
+
+export function washPrank() {
+  return send({ type: 'prank_wash' })
+}
+
+export function slapTable() {
+  return send({ type: 'table_slap' })
+}
+
+export function togglePranks(enabled: boolean) {
+  return send({ type: 'prank_toggle', enabled })
 }
 
 export async function loadRoomPuzzles(code: string) {

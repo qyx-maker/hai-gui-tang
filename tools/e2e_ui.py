@@ -175,6 +175,18 @@ async def main():
         after = await cdp.js("document.querySelector('.privacy .switch')?.className ?? ''")
         check("私密开关可切换", before != after, f"{before} → {after}")
 
+        # ---------- 4b. 开启丢大便 ----------
+        opened = await cdp.js("""(() => {
+          const row = [...document.querySelectorAll('.privacy')].find(r => r.textContent.includes('丢大便'));
+          const sw = row?.querySelector('.switch');
+          if (!sw) return 'not-found';
+          if (!sw.classList.contains('on')) sw.click();
+          return 'ok';
+        })()""")
+        await asyncio.sleep(1.2)
+        prank_on = await cdp.js("""[...document.querySelectorAll('.privacy')].find(r=>r.textContent.includes('丢大便'))?.querySelector('.switch')?.classList.contains('on')""")
+        check("房主开启丢大便", prank_on is True, str(opened))
+
         # ---------- 5. 选汤开局 ----------
         await click_text(cdp, "button", "抽取汤题")
         await asyncio.sleep(1.5)
@@ -210,6 +222,8 @@ async def main():
           hintBtn: [...document.querySelectorAll('.ask-actions button')].map(b=>b.textContent.trim()).join('|'),
         }))()""")
         check("进入推理桌", "第 1/1 碗" in (table["round"] or ""), table["round"])
+        actions = await cdp.js("""[...document.querySelectorAll('.side-actions .mini-act')].map(b=>b.textContent.trim()).join(' | ')""")
+        check("推理桌出现互动按钮", "丢大便" in (actions or "") and "拍桌" in (actions or ""), actions)
         await cdp.shot("04-table.png")
 
         # ---------- 6. 提问 ----------
@@ -227,12 +241,12 @@ async def main():
 
         # ---------- 7. 方向次数上限（设成 1） ----------
         hint_label = await cdp.js(
-            """[...document.querySelectorAll('.ask-actions button')].find(b => b.textContent.includes('使用提示'))?.textContent.trim() ?? ''"""
+            """[...document.querySelectorAll('.ask-actions button')].find(b => b.textContent.includes('提示'))?.textContent.trim() ?? ''"""
         )
         asks_before = await cdp.js(
             """[...document.querySelectorAll('.meta .tag')].find(t => t.textContent.includes('问'))?.textContent.trim() ?? ''"""
         )
-        await click_text(cdp, ".ask-actions button", "使用提示")
+        await click_text(cdp, ".ask-actions button", "提示")
         await asyncio.sleep(2.0)
         first = await cdp.js("(document.querySelector('.hints li')?.textContent || '').trim().length > 4")
         asks_after = await cdp.js(
@@ -241,7 +255,7 @@ async def main():
         check("探索局第一次方向免费",
               "免费" in (hint_label or "") and first is True and asks_before == asks_after,
               f"按钮={hint_label} 问数 {asks_before} → {asks_after}")
-        await click_text(cdp, ".ask-actions button", "使用提示")
+        await click_text(cdp, ".ask-actions button", "提示")
         await asyncio.sleep(1.5)
         toast_txt = await cdp.js("document.querySelector('.toast')?.textContent.trim() ?? ''")
         check("方向第二次被上限拦住", "领满" in (toast_txt or ""), toast_txt or "（没有 toast）")

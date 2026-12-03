@@ -24,6 +24,7 @@ const emit = defineEmits<{
   (e: "ready", value: boolean): void;
   (e: "settings", value: { rounds: number; hints_per_round: number; ruleset: string }): void;
   (e: "private", value: boolean): void;
+  (e: "pranks", value: boolean): void;
 }>();
 
 const tab = ref<"chat" | "log">("chat");
@@ -42,6 +43,7 @@ const readyIds = computed<string[]>(() => (props.state as any)?.ready ?? []);
 const myReady = computed(() => readyIds.value.includes(props.me.id));
 const notReady = computed(() => seats.value.filter((p: any) => !readyIds.value.includes(p.id)));
 const roundIndex = computed(() => (props.state as any)?.round_index ?? 0);
+const pranksOn = computed(() => !!(props.state as any)?.pranks_enabled);
 
 /* 房间设置：以服务端为准，本地只是把 select 绑上去 */
 const local = ref({ rounds: 3, hints_per_round: 3, ruleset: "standard" });
@@ -331,6 +333,18 @@ async function invite() {
               class="switch" :class="{ on: guestsAllowed }"
               :disabled="!room.can_manage"
               @click="emit('private', !guestsAllowed)"
+            ><span></span></button>
+          </div>
+
+          <div class="privacy">
+            <div>
+              <b>💩 丢大便 <Icon name="help" :size="11" class="dim" /></b>
+              <p>{{ pranksOn ? "已开启：可以互相丢，也能拍桌" : "开着才允许互相丢大便" }}</p>
+            </div>
+            <button
+              class="switch" :class="{ on: pranksOn }"
+              :disabled="!isHost"
+              @click="emit('pranks', !pranksOn)"
             ><span></span></button>
           </div>
 

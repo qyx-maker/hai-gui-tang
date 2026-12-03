@@ -23,4 +23,5 @@ else
 fi
 echo ""
 
-exec python3 -m uvicorn server.app:app --host "${HOST:-0.0.0.0}" --port "$PORT" --reload
+# 只监视 server/：改 tools/ 下的测试脚本不该把服务重启掉
+exec python3 -m uvicorn server.app:app --host "${HOST:-0.0.0.0}" --port "$PORT" --reload --reload-dir server
