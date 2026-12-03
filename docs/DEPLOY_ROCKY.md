@@ -6,6 +6,18 @@ Docker Compose 同时启动 Nginx、应用和 MySQL。访问入口是 `http://�
 
 这套规则适用于所有服务器，包括使用独立 Compose 配置的 WawaNode 试玩服。
 
+### WawaNode 一键发布
+
+在试玩服务器执行下面一条命令。它会刷新发布脚本、拉取 GitHub `main`、用实际提交 SHA 构建镜像、备份 MySQL，只切换应用容器。应用启动或资源验收失败时，脚本会尝试恢复上一版 Compose 配置及应用镜像。
+
+```bash
+cd /opt/haiguitang-docker && curl -fsSL https://raw.githubusercontent.com/qyx-maker/hai-gui-tang/main/deploy/wawanode-release.sh -o wawanode-release.sh && bash wawanode-release.sh
+```
+
+切换前按流程审批，切换会让房间短暂重连。如果脚本发现房间有连接，会先停止切换。需要指定版本时，在 `bash wawanode-release.sh` 后加完整 SHA。确实要在房间有连接时切换，可额外传入 `--allow-active`。
+
+### 手动发布步骤
+
 1. 确认改动通过验证并已推送到 GitHub。记录待发布的完整提交 SHA。GitHub 上缺少该提交时，先完成推送再发布。
 2. 在目标服务器从 GitHub 拉取 `main`，核对待发布 SHA 可从该分支追溯，使用干净的独立检出目录构建。禁止从开发机上传源码、补丁或镜像替代这一步。
 3. 应用镜像以提交 SHA 标记。切换前核对并保留当前容器的镜像及 Compose 配置，涉及数据库变更时保留已校验的一致性备份。等进行中的对局结束后再切换，切换后核验公网入口、应用和数据库健康状态。发布记录写明 SHA、镜像和回滚入口，失败时恢复旧镜像和配置。
