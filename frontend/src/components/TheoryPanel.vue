@@ -23,6 +23,9 @@ const isPublic = ref(false);
 const editor = ref<HTMLTextAreaElement | null>(null);
 const warning = ref<HTMLElement | null>(null);
 const tab = ref<"mine" | "shared">("mine");
+const sending = ref(false);
+const stale = ref(false);
+let baseCount = 0;
 const length = computed(() => Array.from(draft.value.trim()).length);
 const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 const canSolve = computed(() => props.online && props.canSolve !== false);
@@ -30,9 +33,11 @@ const canSolve = computed(() => props.online && props.canSolve !== false);
 function toggle(modeToOpen: "submit" | "conclude") {
   if (mode.value === modeToOpen) {
     mode.value = null;
+    stale.value = false;
     return;
   }
   mode.value = modeToOpen;
+  stale.value = false;
   nextTick(() => {
     if (mode.value === "conclude") warning.value?.focus();
     if (mode.value === "submit") editor.value?.focus();
@@ -42,16 +47,33 @@ function toggle(modeToOpen: "submit" | "conclude") {
 function revise(entry: TheorySubmission) {
   draft.value = entry.text;
   isPublic.value = false;
+  stale.value = false;
   if (mode.value !== "submit") toggle("submit");
   else editor.value?.focus();
 }
 
 function save() {
-  if (!props.online || length.value > 1000) return;
+  if (!props.online || sending.value || length.value > 1000) return;
   if (mode.value === "conclude" && props.canConclude) {
+    sending.value = true;
+    stale.value = false;
+    baseCount = props.mine.length;
     emit("conclude", draft.value, isPublic.value);
+    window.setTimeout(() => {
+      if (!sending.value) return;
+      sending.value = false;
+      stale.value = true;
+    }, 8000);
   } else if (mode.value === "submit" && props.canSubmit && length.value) {
+    sending.value = true;
+    stale.value = false;
+    baseCount = props.mine.length;
     emit("submit", draft.value, isPublic.value);
+    window.setTimeout(() => {
+      if (!sending.value) return;
+      sending.value = false;
+      stale.value = true;
+    }, 8000);
   }
 }
 
@@ -63,6 +85,10 @@ function startSolve() {
 watch(() => props.mine.length, (count, previous) => {
   if (count <= previous) return;
   tab.value = "mine";
+  if (sending.value && count > baseCount) {
+    sending.value = false;
+    stale.value = false;
+  }
   const latest = props.mine[count - 1];
   if (latest && latest.text === draft.value.trim() && latest.public === isPublic.value) {
     draft.value = "";
@@ -71,7 +97,10 @@ watch(() => props.mine.length, (count, previous) => {
   }
 });
 watch(() => props.canConclude, (allowed) => {
-  if (!allowed) mode.value = null;
+  if (!allowed) {
+    mode.value = null;
+    sending.value = false;
+  }
 });
 </script>
 
@@ -145,11 +174,12 @@ watch(() => props.canConclude, (allowed) => {
           </div>
 
           <p v-if="isPublic" class="tp-public-note">公开后，同桌会在「同桌」里看到这一版。</p>
+          <p v-if="stale" class="tp-stale" role="status">还没收到回执，草稿还在这里，可以再试一次。</p>
 
           <div class="tp-editor-actions">
             <button class="tp-primary" type="submit"
-              :disabled="!online || length > 1000 || (mode === 'submit' && !length)">
-              {{ mode === "conclude" ? "确认结束并查看汤底" : "保存这一版" }}
+              :disabled="!online || sending || length > 1000 || (mode === 'submit' && !length)">
+              {{ sending ? "正在送出…" : mode === "conclude" ? "确认结束并查看汤底" : "保存这一版" }}
             </button>
             <button class="tp-ghost" type="button" @click="mode = null">取消</button>
           </div>
@@ -574,11 +604,20 @@ watch(() => props.canConclude, (allowed) => {
   color: var(--text-mute);
 }
 
-.tp-public-note {
+.tp-public-note,
+.tp-stale {
   margin: 7px 0 0;
   color: #6b5a45;
   font-size: 10px;
   line-height: 1.6;
+}
+
+.tp-stale {
+  color: #7a161a;
+}
+
+.tp-editor.conclude .tp-stale {
+  color: var(--c-warn);
 }
 
 .tp-editor.conclude .tp-public-note {
