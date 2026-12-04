@@ -10,6 +10,7 @@ from server.mechanism import MechanismRoom
 class FreeTheoryTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.room = Room("theories")
+        self.room.frozen["ruleset"] = "ranked"
         self.a = self.room.join(301, "甲")
         self.b = self.room.join(302, "乙")
         self.room.phase = "playing"

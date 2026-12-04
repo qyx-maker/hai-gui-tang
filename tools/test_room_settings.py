@@ -101,7 +101,7 @@ async def main():
         st = c.state
         assert st is not None, "没收到 state"
         ok.append(f"进房 settings 默认 {st['settings']}")
-        assert st["settings"]["rounds"] == 3 and st["settings"]["ruleset"] == "standard"
+        assert st["settings"]["rounds"] == 3 and st["settings"]["ruleset"] == "explore"
 
         # 1) 改设置
         await c.act(type="settings", rounds=1, hints_per_round=1, ruleset="explore")

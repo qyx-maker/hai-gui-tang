@@ -164,6 +164,7 @@ async def check_game_flow() -> None:
 async def _flow_body() -> None:
 
     room = Room("test")
+    room.settings["ruleset"] = "ranked"
     a = room.join(301, "甲")
     b = room.join(302, "乙")
     assert room.phase == "lobby"
@@ -354,6 +355,7 @@ async def check_failure_paths() -> None:
 
 async def check_parallel_questions() -> None:
     room = Room("parallel-questions")
+    room.settings["ruleset"] = "ranked"
     a = room.join(601, "甲")
     b = room.join(602, "乙")
     room.start(a.id, "seven_minutes")
@@ -410,6 +412,7 @@ async def check_parallel_questions() -> None:
 
 async def check_discussion_assists() -> None:
     room = Room("discussion-assists")
+    room.settings["ruleset"] = "ranked"
     a, b, c = [
         room.join(store.create_user(name, "test-pass-123", status="active"), name)
         for name in ("助攻甲", "助攻乙", "助攻丙")
@@ -504,6 +507,7 @@ async def check_discussion_assists() -> None:
 
 async def check_pranks() -> None:
     room = Room("pranks")
+    room.settings["ruleset"] = "ranked"
     a, b, c = [
         room.join(store.create_user(name, "test-pass-123", status="active"), name)
         for name in ("捣蛋甲", "捣蛋乙", "捣蛋丙")
@@ -660,6 +664,7 @@ async def check_llm() -> None:
 async def check_private_completion() -> None:
     names = ("甲解谜", "乙解谜", "丙解谜", "丁解谜")
     room = Room("completion")
+    room.settings["ruleset"] = "ranked"
     a, b, c, d = [room.join(store.create_user(name, "test-pass-123", status="active"), name) for name in names]
     room.start(a.id, "seven_minutes")
     assert room.private_state(a.id)["can_conclude"]
@@ -712,6 +717,7 @@ async def check_private_completion() -> None:
     assert store.player_profile(a.user_id)["rank_rounds"] == 1
     assert store.player_profile(a.user_id)["rank"]["name"] == "定段中"
     replay = Room("completion-replay")
+    replay.settings["ruleset"] = "ranked"
     again = replay.join(a.user_id, a.name)
     replay.start(again.id, "seven_minutes")
     assert replay.private_state(again.id)["replay"] and replay.private_state(again.id)["reveal"] is None
@@ -726,6 +732,7 @@ async def check_private_completion() -> None:
 async def check_give_up() -> None:
     uid = store.create_user("主动结束", "test-pass-123", status="active")
     room = Room("give-up")
+    room.settings["ruleset"] = "ranked"
     player = room.join(uid, "主动结束")
     room.start(player.id, "seven_minutes")
     with patch.object(host, "judge_guess", AsyncMock(return_value={"matched": ["f4"]})):

@@ -23,7 +23,7 @@
 | 场景 | 新版功能 |
 | --- | --- |
 | 大厅 | 找房、凭码进房、好汤推荐和题库验收 |
-| 普通房 | 全桌投票开局、问答、发言、方向、自由想法与本局记录、个人结束、完整通关、共同交答、评价和局末投票续局 |
+| 普通房 | 默认团队探索，支持全桌投票、问答、自由想法及修正、桌内进展、局末探索回顾、可选经典排位 |
 | 机制房 | 选场景、认领身份、查看和分享证物、整理时间线、交答以及投票续局 |
 | 推理桌 | 公开线索、关注和引用，以及按版本同步的协作因果链 |
 | 题库验收 | 投稿审查、JSON 导入、版本记录、AI 审查和盲测、真人试玩记录与游玩统计 |
@@ -33,6 +33,7 @@
 - `frontend/src/App.vue` 选择大厅、房间或对局视图；`frontend/src/store.ts` 保存 WebSocket 快照和发起动作。
 - `frontend/src/views/DeductionTable.vue` 展示线索；`frontend/src/components/CausalBoard.vue` 提供证据分类、连线、提交和回顾。
 - `frontend/src/components/TheoryPanel.vue` 提供想法编辑、二次确认、本局版本时间线及全桌公开记录，由 `QuizDesk.vue` 接入。
+- `frontend/src/components/ExplorationReview.vue` 在对局、推理桌和收桌后的房间大厅展示公开成果。布局按维度记录，玩家顺序沿用座次。
 - `frontend/src/components/SoupVote.vue` 显示投票状态；`frontend/src/views/QualityDesk.vue` 对接验收 API。
 - `server/causal_chain.py` 校验连线与版本；`server/puzzle_quality.py` 提供质量校验与内容指纹；题目版本和游玩统计由 `server/store.py` 持久化。
 
@@ -42,13 +43,16 @@
 - 因果链从已确认的公开线索收录证据。服务端校验轮次、版本和连线结构。提交保存协作方案，通关判定继续走原交答。掉线可以恢复本局桌面；重启应用会结束内存中的实时对局。
 - `theory_submit` 带 `round_id`、`text`、`public`。私密提交只给本人刷新快照。公共 `state.theories` 只有公开版本，`private.theories` 是收件人自己的全部版本。结案使用 `conclude`，另带 `confirmed: true`，文本可空。经典入口沿用 `give_up` 和 `reveal`。
 - 玩家公开状态中 `concluded` 兼容 `gave_up`。配合 `solved`、`watching` 和对局阶段区分进行中与终态。公开 `theory_submitted` 只反映公开想法，本人的标记来自私有快照。两种想法可见性都与个人是否结束独立。
+- `state.exploration` 含团队维度计数、玩家贡献、公开线索、假设和接力记录。因果链本体继续读取 `causal_chain` 或大厅的 `causal_review`。快照用 `closed` 标识收桌，用 `outcome` 区分已经解开或仍开放。接力保留公开原文，修订沿 `revises` 引用公开父版本。收桌可以复制公开记录。模式值沿用 `explore`，经典排位为 `ranked`。
 - 题库质量记录绑定内容版本。AI 结果只作辅助，公开发布投稿需要真人试玩审核。统计从新对局开始累计。
 
 ```bash
 npm --prefix frontend run build
-.venv/bin/python -m unittest tools.test_free_theory tools.test_causal_chain tools.test_puzzle_quality
+.venv/bin/python -m unittest tools.test_team_exploration tools.test_free_theory tools.test_causal_chain tools.test_puzzle_quality
 ```
 
 浏览器验收覆盖选汤投票、局末评分、自动续局、因果链分类和连线，以及触屏点选。浏览器用隔离 SQLite 和模拟主持；真人试玩与线上模型实测需单独记录。
 
 自由推理使用两个隔离浏览器会话验收桌面和 390 像素触屏，覆盖默认私密、公开修订、重连恢复、取消与确认结束、个人汤底和全桌收束。经典版验证了零提问的个人结束入口。
+
+团队探索沿用同样的隔离会话，验证了思路接力、无解回顾、公开记录复制和刷新恢复。经典界面验证了登录、个人结束及团队回顾。

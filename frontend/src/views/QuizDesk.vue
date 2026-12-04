@@ -5,6 +5,7 @@ import BrandMark from "../components/BrandMark.vue";
 import SoupVote from "../components/SoupVote.vue";
 import SoupRating from "../components/SoupRating.vue";
 import CausalReview from "../components/CausalReview.vue";
+import ExplorationReview from "../components/ExplorationReview.vue";
 import DeductionTable from "./DeductionTable.vue";
 import CoverArt from "../components/CoverArt.vue";
 import TheoryPanel from "../components/TheoryPanel.vue";
@@ -23,14 +24,14 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: "ask", text: string, extra?: { reply_to?: number; surface_quote?: object }): void;
   (e: "talk", text: string, extra?: { reply_to?: number; surface_quote?: object }): void;
-  (e: "judge-talk"): void;
+  (e: "judge-talk", text: string): void;
   (e: "guess", text: string, teammates?: string[]): void;
   (e: "hint"): void;
   (e: "end"): void;
   (e: "leave"): void;
   (e: "review", seq: number): void;
-  (e: "submit-theory", text: string, isPublic: boolean): void;
-  (e: "conclude-theory", text: string, isPublic: boolean): void;
+  (e: "submit-theory", text: string, isPublic: boolean, revises?: number): void;
+  (e: "conclude-theory", text: string, isPublic: boolean, revises?: number): void;
   (e: "throw", targetId: string, cost: number, power: number): void;
   (e: "reflect", flightId: string): void;
   (e: "wash"): void;
@@ -122,6 +123,7 @@ function playerNote(p: PlayerPublic) {
   if (p.watching) return "旁观中";
   if (revealed.value) return "本局已结束";
   if (p.theory_submitted || (p.id === props.me.id && props.priv?.theory_submitted)) return "已提交想法 · 继续推理";
+  if (props.state.exploration) return "推理中";
   return `推理中 · ${p.asks} 问 · ${p.hits} 钉住`;
 }
 
@@ -267,7 +269,8 @@ const reviewLabel = (r?: string | null) => {
             <dl>
               <div><dt>汤面难度</dt><dd><span class="tag wine">{{ state.card?.difficulty ?? "—" }}</span></dd></div>
               <div><dt>题材标签</dt><dd>{{ state.card?.flavor }}</dd></div>
-              <div><dt>已钉事实</dt><dd>{{ confirmed }} / {{ totalFacts }}</dd></div>
+              <div><dt>{{ state.exploration ? "全桌确认" : "已钉事实" }}</dt>
+                <dd>{{ state.exploration ? `${state.exploration.totals.found} 条` : `${confirmed} / ${totalFacts}` }}</dd></div>
             </dl>
             <div v-if="pranksOn && pranks" class="prank-stat">
               <span>💩 命中 {{ splats }} 次</span>
@@ -309,7 +312,9 @@ const reviewLabel = (r?: string | null) => {
           <SoupVote v-if="revealed && !practice && !state.guided" :state="state" :online="online" :voted-for="priv.voted_for" next />
           <SoupRating v-if="revealed && priv.can_rate" :round="state.round_id" />
 
-          <CausalReview v-if="revealed && !tableOpen" :chain="state.causal_chain" :tone="state.card?.tone" />
+          <ExplorationReview v-if="state.exploration && !tableOpen"
+            :summary="state.exploration" :chain="state.causal_chain" />
+          <CausalReview v-else-if="revealed && !tableOpen" :chain="state.causal_chain" :tone="state.card?.tone" />
 
           <section v-if="priv?.reveal" class="panel reveal">
             <h2>{{ revealed ? "汤底" : "汤底 · 仅自己可见" }}</h2>
@@ -339,8 +344,8 @@ const reviewLabel = (r?: string | null) => {
             :can-conclude="priv.can_conclude === true"
             :can-solve="canInput"
             :online="online !== false"
-            @submit="(text, isPublic) => emit('submit-theory', text, isPublic)"
-            @conclude="(text, isPublic) => emit('conclude-theory', text, isPublic)"
+            @submit="(text, isPublic, revises) => emit('submit-theory', text, isPublic, revises)"
+            @conclude="(text, isPublic, revises) => emit('conclude-theory', text, isPublic, revises)"
             @solve="startSolve"
           />
 
@@ -361,7 +366,7 @@ const reviewLabel = (r?: string | null) => {
 
             <div v-if="replyTo && mode !== 'guess'" class="draft-chip">
               <Icon name="chat" :size="12" />
-              引用 {{ replyTo.name }} 的提问「{{ replyTo.q.slice(0, 22) }}…」
+              引用 {{ replyTo.name }}「{{ replyTo.q.slice(0, 22) }}…」
               <button @click="replyTo = null"><Icon name="x" :size="11" /></button>
             </div>
             <div v-if="surfaceQuote && mode !== 'guess'" class="draft-chip">
@@ -449,7 +454,7 @@ const reviewLabel = (r?: string | null) => {
                   <span v-if="item.corrected && item.original" class="review-note">原判「{{ item.original }}」</span>
                 </div>
               </li>
-              <li v-if="!qa.length" class="qa-empty">还没有人提问。第一个问题往往最值钱。</li>
+              <li v-if="!qa.length" class="qa-empty">还没有人提问。可以从汤面的反常细节问起。</li>
             </ul>
             <ul v-else class="qalist">
               <li v-for="message in discussions" :key="message.seq" class="discussion">
@@ -457,13 +462,13 @@ const reviewLabel = (r?: string | null) => {
                   <div class="q-head"><b>{{ message.name || "系统" }}</b></div>
                   <p class="q">{{ message.text }}</p>
                   <button v-if="canInput && !practice && message.kind === 'talk'" class="re"
-                    @click="quoteAnswer({ ...message, q: message.text })">引用提问</button>
+                    @click="quoteAnswer({ ...message, q: message.text })">接着这条思路提问</button>
+                  <button v-if="canInput && !state.exploration && message.kind === 'talk' && message.pid === me.id && message.text"
+                    class="re" @click="emit('judge-talk', message.text)">请主持人判定</button>
                 </div>
               </li>
               <li v-if="!discussions.length" class="qa-empty">暂无讨论。</li>
             </ul>
-            <button v-if="activity === 'talk' && canInput && discussions.some(item => item.kind === 'talk' && item.pid === me.id)"
-              class="btn" @click="emit('judge-talk')">请主持人判定我的讨论</button>
           </section>
 
           <section class="panel hints" v-if="hints.length">

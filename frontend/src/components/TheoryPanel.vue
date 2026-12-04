@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import type { TheorySubmission } from "../types/game";
 
@@ -12,20 +12,22 @@ const props = defineProps<{
   online: boolean;
 }>();
 const emit = defineEmits<{
-  submit: [text: string, isPublic: boolean];
-  conclude: [text: string, isPublic: boolean];
+  submit: [text: string, isPublic: boolean, revises?: number];
+  conclude: [text: string, isPublic: boolean, revises?: number];
   solve: [];
 }>();
 
 const mode = ref<"submit" | "conclude" | null>(null);
 const draft = ref("");
 const isPublic = ref(false);
+const revises = ref<number>();
 const editor = ref<HTMLTextAreaElement | null>(null);
 const warning = ref<HTMLElement | null>(null);
 const tab = ref<"mine" | "shared">("mine");
 const sending = ref(false);
 const stale = ref(false);
 let baseCount = 0;
+let sendTimer: number | undefined;
 const length = computed(() => Array.from(draft.value.trim()).length);
 const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 const canSolve = computed(() => props.online && props.canSolve !== false);
@@ -46,35 +48,32 @@ function toggle(modeToOpen: "submit" | "conclude") {
 
 function revise(entry: TheorySubmission) {
   draft.value = entry.text;
+  revises.value = entry.version;
   isPublic.value = false;
   stale.value = false;
   if (mode.value !== "submit") toggle("submit");
   else editor.value?.focus();
 }
 
+function clearSending() {
+  window.clearTimeout(sendTimer);
+  sending.value = false;
+  stale.value = false;
+}
+
 function save() {
   if (!props.online || sending.value || length.value > 1000) return;
-  if (mode.value === "conclude" && props.canConclude) {
-    sending.value = true;
-    stale.value = false;
-    baseCount = props.mine.length;
-    emit("conclude", draft.value, isPublic.value);
-    window.setTimeout(() => {
-      if (!sending.value) return;
-      sending.value = false;
-      stale.value = true;
-    }, 8000);
-  } else if (mode.value === "submit" && props.canSubmit && length.value) {
-    sending.value = true;
-    stale.value = false;
-    baseCount = props.mine.length;
-    emit("submit", draft.value, isPublic.value);
-    window.setTimeout(() => {
-      if (!sending.value) return;
-      sending.value = false;
-      stale.value = true;
-    }, 8000);
-  }
+  const finishing = mode.value === "conclude" && props.canConclude;
+  if (!finishing && !(mode.value === "submit" && props.canSubmit && length.value)) return;
+  sending.value = true;
+  stale.value = false;
+  baseCount = props.mine.length;
+  if (finishing) emit("conclude", draft.value, isPublic.value, revises.value);
+  else emit("submit", draft.value, isPublic.value, revises.value);
+  sendTimer = window.setTimeout(() => {
+    sending.value = false;
+    stale.value = true;
+  }, 8000);
 }
 
 function startSolve() {
@@ -85,23 +84,22 @@ function startSolve() {
 watch(() => props.mine.length, (count, previous) => {
   if (count <= previous) return;
   tab.value = "mine";
-  if (sending.value && count > baseCount) {
-    sending.value = false;
-    stale.value = false;
-  }
+  if (count > baseCount) clearSending();
   const latest = props.mine[count - 1];
   if (latest && latest.text === draft.value.trim() && latest.public === isPublic.value) {
     draft.value = "";
     isPublic.value = false;
+    revises.value = undefined;
     mode.value = null;
   }
 });
 watch(() => props.canConclude, (allowed) => {
   if (!allowed) {
     mode.value = null;
-    sending.value = false;
+    clearSending();
   }
 });
+onUnmounted(() => window.clearTimeout(sendTimer));
 </script>
 
 <template>
@@ -140,7 +138,7 @@ watch(() => props.canConclude, (allowed) => {
         <form v-if="mode" class="tp-editor" :class="mode" @submit.prevent="save">
           <div class="tp-editor-head">
             <span class="tp-editor-kicker">{{ mode === "conclude" ? "最后一页" : "写下一个想法" }}</span>
-            <span class="tp-editor-stamp">{{ mode === "conclude" ? "私密" : isPublic ? "公开" : "私密" }}</span>
+            <span class="tp-editor-stamp">{{ isPublic && length ? "公开" : "私密" }}</span>
           </div>
 
           <p v-if="mode === 'conclude'" ref="warning" class="tp-warning" tabindex="-1">
@@ -151,12 +149,14 @@ watch(() => props.canConclude, (allowed) => {
           <label class="tp-label" for="theory-text">
             {{ mode === "conclude" ? "留下最后的想法（可留空）" : "本次想法" }}
           </label>
+          <p v-if="revises" class="tp-hint">修正第 {{ revises }} 版
+            <button type="button" class="tp-revise" @click="revises = undefined">改为新想法</button>
+          </p>
           <textarea
             id="theory-text"
             ref="editor"
             v-model="draft"
             rows="4"
-            maxlength="1000"
             :placeholder="mode === 'conclude' ? '想留一句话再走吗？可以空着。' : '写下你此刻的猜想。可以不完整，也可以留着以后改。'"
           />
 
@@ -199,6 +199,7 @@ watch(() => props.canConclude, (allowed) => {
             <span class="tp-node" aria-hidden="true"></span>
             <div class="tp-record-head">
               <span class="tp-ver">v{{ entry.version }}</span>
+              <span v-if="entry.revises" class="tp-vis-tag">修正 v{{ entry.revises }}</span>
               <span class="tp-time">{{ clock.format(entry.submitted_at * 1000) }}</span>
               <span class="tp-vis-tag" :class="{ open: entry.public }">{{ entry.public ? "公开" : "只给自己" }}</span>
             </div>
@@ -213,6 +214,7 @@ watch(() => props.canConclude, (allowed) => {
             <span class="tp-node" aria-hidden="true"></span>
             <div class="tp-record-head">
               <span class="tp-ver">v{{ entry.version }}</span>
+              <span v-if="entry.revises" class="tp-vis-tag">修正 v{{ entry.revises }}</span>
               <b>{{ entry.author_name }}</b>
               <span class="tp-time">{{ clock.format(entry.submitted_at * 1000) }}</span>
             </div>

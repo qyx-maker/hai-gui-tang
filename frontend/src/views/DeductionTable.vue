@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 import Icon from "../components/Icon.vue";
 import CausalBoard from "../components/CausalBoard.vue";
+import ExplorationReview from "../components/ExplorationReview.vue";
 import { editCausalChain } from "../store";
 import type { CausalEdit, ClueRow, GameState, TableCards } from "../types/game";
 
@@ -35,11 +36,15 @@ const names = computed(() => (props.state.table?.members ?? [])
   .map(id => props.state.players.find(player => player.id === id)?.name)
   .filter(Boolean));
 
-const tab = ref<"clues" | "chain">(props.state.phase === "revealed" && props.state.causal_chain?.revision ? "chain" : "clues");
+const tab = ref<"clues" | "chain" | "exploration">(
+  props.state.exploration?.closed ? "exploration"
+    : props.state.phase === "revealed" && props.state.causal_chain?.revision ? "chain" : "clues",
+);
 const chain = computed(() => props.state.causal_chain);
 const canEditChain = computed(() => props.state.phase === "playing" && props.canFollow === true);
 watch(() => props.state.phase, phase => {
-  if (phase === "revealed" && chain.value?.revision) tab.value = "chain";
+  if (phase === "revealed" && props.state.exploration) tab.value = "exploration";
+  else if (phase === "revealed" && chain.value?.revision) tab.value = "chain";
 });
 
 function edit(operation: CausalEdit) {
@@ -57,12 +62,16 @@ const selected = computed(() => columns.flatMap(({ key }) => cards.value[key])
       <h2><Icon name="table" :size="17" /> 推理桌</h2>
       <p v-if="names.length">在桌：{{ names.join("、") }}</p>
     </header>
-    <div v-if="chain" class="board-tabs" role="group" aria-label="推理桌视图">
+    <div v-if="chain || state.exploration" class="board-tabs" role="group" aria-label="推理桌视图">
       <button type="button" class="btn" :aria-pressed="tab === 'clues'" @click="tab = 'clues'">公开线索</button>
-      <button type="button" class="btn" :aria-pressed="tab === 'chain'" @click="tab = 'chain'">因果链（{{ chain.cards.length }}）</button>
+      <button v-if="chain" type="button" class="btn" :aria-pressed="tab === 'chain'" @click="tab = 'chain'">因果链（{{ chain.cards.length }}）</button>
+      <button v-if="state.exploration" type="button" class="btn" :aria-pressed="tab === 'exploration'"
+        @click="tab = 'exploration'">{{ state.exploration.closed ? "探索回顾" : "本桌探索" }}</button>
     </div>
     <CausalBoard v-if="tab === 'chain' && chain" :chain="chain" :tone="state.card?.tone"
       :editable="canEditChain" :review="state.phase === 'revealed'" @edit="edit" @clues="tab = 'clues'" />
+    <ExplorationReview v-else-if="tab === 'exploration' && state.exploration"
+      :summary="state.exploration" :chain="chain" />
     <div v-else class="columns">
       <section v-for="column in columns" :key="column.key" :class="column.key">
         <h3><Icon :name="column.icon" :size="13" /> {{ column.title }} <span>{{ cards[column.key].length }}</span></h3>

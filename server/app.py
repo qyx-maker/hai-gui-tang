@@ -833,11 +833,12 @@ async def api_player_card(uid: int, req: Request):
 
 @app.get("/api/me/profile")
 async def api_profile(req: Request):
-    """玩家主页：贡献排位、历史战绩、高光提问、模型画像。"""
+    """本人探索记录、历史战绩和模型画像。"""
     user = cur_user(req)
     p = store.player_profile(user["id"])
     if not p:
         raise HTTPException(404, "没有这个账号")
+    p["exploration"] = store.exploration_profile(user["id"])
     return {"profile": p}
 
 
@@ -1811,11 +1812,14 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                 elif kind == "settings":
                     if room.practice:
                         raise ValueError("练习局不能改房间设置")
+                    if not room.is_host(pid):
+                        raise ValueError("只有房主可以改房间设置")
                     rounds = msg.get("rounds")
                     hints = msg.get("hints_per_round")
                     if type(rounds) is not int or type(hints) is not int:
                         raise ValueError("设置值不合法")
-                    updated = store.set_room_settings(room.id, uid, rounds, hints, str(msg.get("ruleset") or "standard"))
+                    updated = store.set_room_settings(room.id, uid, rounds, hints,
+                                                      str(msg.get("ruleset") or store.DEFAULT_RULESET))
                     room.update_settings(updated, pid)
                     await broadcast(room)
                 elif kind == "table_presence":
@@ -1936,12 +1940,13 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     })
                 elif kind == "theory_submit":
                     public = msg.get("public", False)
-                    room.submit_theory(pid, msg.get("round_id"), msg.get("text"), public)
+                    room.submit_theory(pid, msg.get("round_id"), msg.get("text"), public, msg.get("revises"))
                     await broadcast(room, only=None if public else pid)
                 elif kind == "conclude":
                     if msg.get("confirmed") is not True:
                         raise ValueError("请确认结束个人推理并查看汤底")
-                    room.conclude(pid, msg.get("round_id"), msg.get("text", ""), msg.get("public", False))
+                    room.conclude(pid, msg.get("round_id"), msg.get("text", ""), msg.get("public", False),
+                                  msg.get("revises"))
                     await broadcast(room)
                 elif kind in ("give_up", "reveal"):
                     room.give_up(pid)

@@ -110,12 +110,15 @@ class CausalChain:
             })
             row[field] += 1
 
-        for card in self.cards.values():
+        for seq, card in self.cards.items():
+            if seq not in sources:
+                continue
             credit(card["finder"], "found")
             credit(card["added_by"], "added")
             credit(card["organized_by"], "organized")
         for link in self.links.values():
-            credit(link["by"], "linked")
+            if link["source"] in sources and link["target"] in sources:
+                credit(link["by"], "linked")
         return {
             "cards": [{**card, "valid": seq in sources} for seq, card in self.cards.items()],
             "links": list(self.links.values()),

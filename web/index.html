@@ -290,17 +290,20 @@
     </div>
   </header>
   <main class="creator-main">
-    <section class="panel rankcard">
+    <section class="panel">
+      <h3>我的探索记录</h3>
+      <div class="stats" id="explorationStats"></div>
+    </section>
+
+    <details class="panel rankcard">
+      <summary>经典排位与历史战绩</summary>
       <p class="hint" style="margin:0 0 6px">当前段位</p>
       <div class="rank-badge" id="rankName">—</div>
       <p class="hint" id="rankNote"></p>
       <div class="bar"><i id="rankBar"></i></div>
       <p class="hint" id="rankNext"></p>
-    </section>
-
-    <section class="panel">
       <div class="stats" id="stats"></div>
-    </section>
+    </details>
 
     <section class="panel">
       <h3>高光提问</h3>
@@ -311,13 +314,6 @@
     <section class="panel">
       <h3>获得的称号</h3>
       <ul id="profileAwards" class="hl"></ul>
-    </section>
-
-    <section class="panel">
-      <h3>段位怎么算</h3>
-      <p class="hint">
-        打满 5 局定段，此后按场均推理贡献升段。每局最多 20 分：首次确认通关点 10 分、问法 4 分、讨论 2 分、通关与效率 4 分。
-      </p>
     </section>
 
     <section class="panel">
@@ -532,7 +528,8 @@
 
     <aside id="side">
       <div class="panel">
-        <h3>积分榜</h3>
+        <h3 id="roomProgressTitle">本桌探索</h3>
+        <p class="hint" id="teamProgress" hidden></p>
         <ol id="rank" class="rank"></ol>
       </div>
       <div class="panel" id="cluePanel">

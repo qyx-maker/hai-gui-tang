@@ -1508,6 +1508,7 @@
     }
     $("#roundSurface").dataset.canCite = String(canCiteSurface());
     $("#roomSideOpen").hidden = !!s.mechanism;
+    $("#roomSideOpen").textContent = s.exploration ? "本桌探索" : "积分榜";
     if (!s.mechanism) $("#mechanismComposer").hidden = true;
     $("#app").classList.toggle("mechanism-mode", !!s.mechanism);
     $("#mechanismRoom").hidden = !s.mechanism;
@@ -1961,13 +1962,51 @@
     }
   };
 
+  const explorationLabels = {
+    found: "确认线索", excluded: "排除方向", linked: "因果关联", hypotheses: "提出假设",
+    revised: "修正假设", relays: "思路接力", organized: "共同整理",
+  };
+  const explorationCounts = (counts) => Object.entries(explorationLabels)
+    .filter(([key]) => counts[key] > 0).map(([key, label]) => `${label} ${counts[key]}`).join(" · ");
+
+  function renderExplorationReview(body, review, chain) {
+    body.append(el("p", "round-result-label", review.title));
+    body.append(el("p", "round-result-split", explorationCounts(review.totals) || "本桌还没有公开的探索成果。"));
+    const people = el("ul", "hl");
+    for (const player of review.people) {
+      people.append(el("li", "", `${player.name} · ${explorationCounts(player.counts) || "尚无公开贡献"}`));
+    }
+    body.append(people);
+    const cards = new Map((chain?.cards || []).filter(card => card.valid).map(card => [card.seq, card.text]));
+    const links = (chain?.links || []).filter(link => cards.has(link.source) && cards.has(link.target))
+      .map(link => `${cards.get(link.source)} → ${cards.get(link.target)} · ${link.reason}`);
+    const sections = [
+      ["确认的线索", review.discoveries.map(row => `${row.name} · ${row.text} · ${row.verdict}`)],
+      ["排除的方向", review.exclusions.map(row => `${row.name} · ${row.text}`)],
+      ["公开假设", review.hypotheses.map(row => `${row.author_name} · ${row.revises ? "修正 · " : ""}${row.text}`)],
+      ["因果关联", links],
+    ];
+    for (const [label, rows] of sections) {
+      if (!rows.length) continue;
+      const detail = el("details", "");
+      const items = el("ul", "hl");
+      for (const text of rows) items.append(el("li", "", text));
+      detail.append(el("summary", "", label), items);
+      body.append(detail);
+    }
+  }
+
   function renderRoundResult(s) {
     const result = S.privateRound.round_result;
+    const exploration = s?.exploration?.closed ? s.exploration : null;
+    const finished = exploration || result;
     const box = $("#roundResult");
     const body = $("#roundResultBody");
-    $("#roundResultOpen").hidden = !result;
-    box.hidden = !result;
-    if (!result) {
+    $("#roundResultOpen").hidden = !finished;
+    $("#roundResultOpen").textContent = exploration ? "探索回顾" : "本局结算";
+    $("#roundResultTitle").textContent = exploration ? "本桌探索回顾" : "本局结算";
+    box.hidden = !finished;
+    if (!finished) {
       if (body.dataset.roundId) {
         body.replaceChildren();
         delete body.dataset.roundId;
@@ -1984,7 +2023,11 @@
         parent.appendChild(box);
       }
     }
-    if (body.dataset.roundId !== result.round_id) {
+    if (exploration && body.dataset.roundId !== exploration.round_id) {
+      body.dataset.roundId = exploration.round_id;
+      body.replaceChildren();
+      renderExplorationReview(body, exploration, s.causal_chain || s.causal_review);
+    } else if (result && body.dataset.roundId !== result.round_id) {
       body.dataset.roundId = result.round_id;
       body.replaceChildren(el("p", "round-result-label",
         `《${result.title}》 · ${result.solved ? "已通关 · " : ""}局内 ${result.score} 分`));
@@ -2532,13 +2575,15 @@
       const row = el("div", "ansrow");
       row.appendChild(el("span", "host-reply-label", "AI 主持"));
       row.appendChild(badge(item.a));
-      row.appendChild(el("span", "delta" + (item.delta ? "" : " zero"), item.delta ? `+${item.delta}` : "0"));
+      if (!S.state?.exploration) {
+        row.appendChild(el("span", "delta" + (item.delta ? "" : " zero"), item.delta ? `+${item.delta}` : "0"));
+      }
       if (item.new_facts && item.new_facts.length) {
         row.appendChild(el("span", "dim small", `钉住 ${item.new_facts.length} 条`));
       }
       if (!S.room?.practice) row.append(reviewControl(item));
       box.appendChild(row);
-      if (item.discussion_credits?.length) {
+      if (!S.state?.exploration && item.discussion_credits?.length) {
         box.appendChild(el("div", "note", `思路助攻 · ${item.discussion_credits.map(credit => `${credit.name} +1`).join("、")}`));
       }
 
@@ -2638,7 +2683,12 @@
 
   function renderSide(s) {
     const rank = $("#rank");
+    const team = s.exploration;
+    $("#roomProgressTitle").textContent = team ? "本桌探索" : "积分榜";
+    $("#teamProgress").hidden = !team;
+    $("#teamProgress").textContent = team ? explorationCounts(team.totals) || "还没有确认的探索成果。" : "";
     rank.innerHTML = "";
+    rank.hidden = !!team;
     (s.ranking || []).forEach((r) => {
       const li = el("li", r.online ? "" : "off");
       const nm = el("span", "nm");
@@ -2657,11 +2707,12 @@
     });
 
     const board = s.board;
-    $("#progNum").textContent = board ? `${board.confirmed.length} / ${board.total}` : "";
+    $("#progNum").textContent = board ? (team ? String(team.totals.found) : `${board.confirmed.length} / ${board.total}`) : "";
+    $("#progBar").parentElement.hidden = !!team;
     $("#progBar").style.width =
       board && board.total ? (board.confirmed.length / board.total) * 100 + "%" : "0";
     $("#progHint").textContent = board
-      ? `已确认 ${board.confirmed.length} 条关键事实，还差 ${board.total - board.confirmed.length} 条`
+      ? (team ? "一起验证过的线索" : `已确认 ${board.confirmed.length} 条关键事实，还差 ${board.total - board.confirmed.length} 条`)
       : "";
     $("#clueOpen").hidden = !board;
     const clues = board?.clues || [];
@@ -2708,11 +2759,11 @@
         const back = el("button", "", "返回新手教程");
         back.onclick = () => send({type: "leave"});
         act.appendChild(back);
-      } else if (!s.guided && isHost && !S.privateRound.round_result) {
+      } else if (!s.guided && isHost && !team?.closed && !S.privateRound.round_result) {
         const again = el("button", "", "选下一碗");
         again.onclick = () => send({ type: "end" });
         act.appendChild(again);
-      } else if (!s.guided && !S.privateRound.round_result) {
+      } else if (!s.guided && !team?.closed && !S.privateRound.round_result) {
         const wait = el("button", "", "等房主开下一碗");
         wait.disabled = true;
         act.appendChild(wait);
@@ -4559,6 +4610,13 @@
   }
 
   function renderProfile(p) {
+    const growth = p.exploration || {};
+    $("#explorationStats").replaceChildren(...[["探索场次", "rounds"], ...Object.entries(explorationLabels)
+      .map(([key, label]) => [label, key])].map(([label, key]) => {
+      const stat = el("div", "stat");
+      stat.append(el("b", "", String(growth[key] || 0)), el("span", "", label));
+      return stat;
+    }));
     const rk = p.rank || {};
     $("#rankName").textContent = rk.name || "还没定段";
     $("#rankNote").textContent = rk.note || "";

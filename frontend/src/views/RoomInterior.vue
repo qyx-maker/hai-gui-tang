@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 import SoupVote from "../components/SoupVote.vue";
 import CausalReview from "../components/CausalReview.vue";
+import ExplorationReview from "../components/ExplorationReview.vue";
 import Icon from "../components/Icon.vue";
 import BrandMark from "../components/BrandMark.vue";
 import CoverArt from "../components/CoverArt.vue";
@@ -50,11 +51,11 @@ const roundIndex = computed(() => (props.state as any)?.round_index ?? 0);
 const pranksOn = computed(() => !!(props.state as any)?.pranks_enabled);
 
 /* 房间设置：以服务端为准，本地只是把 select 绑上去 */
-const local = ref({ rounds: 3, hints_per_round: 3, ruleset: "standard" });
+const local = ref({ rounds: 3, hints_per_round: 3, ruleset: "explore" });
 watch(
   () => (props.state as any)?.settings,
   (v: any) => {
-    if (v) local.value = { rounds: v.rounds ?? 3, hints_per_round: v.hints_per_round ?? 3, ruleset: v.ruleset ?? "standard" };
+    if (v) local.value = { rounds: v.rounds ?? 3, hints_per_round: v.hints_per_round ?? 3, ruleset: v.ruleset ?? "explore" };
   },
   { immediate: true, deep: true }
 );
@@ -219,7 +220,8 @@ async function invite() {
             <SoupVote v-if="!state.guided" :state="state" :voted-for="voteTitle" />
           </section>
 
-          <CausalReview :chain="state.causal_review" :tone="state.card?.tone" />
+          <ExplorationReview v-if="state.exploration" :summary="state.exploration" :chain="state.causal_review" />
+          <CausalReview v-else :chain="state.causal_review" :tone="state.card?.tone" />
 
           <section v-if="!state.guided" class="panel settings">
             <div class="panel-head">
@@ -243,15 +245,15 @@ async function invite() {
               <label>
                 <span>模式 <Icon name="help" :size="11" style="opacity:.5" /></span>
                 <select class="mini" :value="local.ruleset" :disabled="!isHost" @change="onRuleset">
-                  <option value="standard">经典</option>
-                  <option value="explore">探索</option>
+                  <option value="explore">团队探索模式</option>
+                  <option value="ranked">经典排位</option>
                 </select>
               </label>
               <div class="setting-note">
                 第 {{ roundIndex }}/{{ local.rounds }} 碗 ·
                 {{ notReady.length ? `${notReady.length} 人未准备` : "全员已准备" }}
                 <template v-if="local.ruleset === 'explore'">
-                  · 探索局：无效提问不扣分，前 2 次方向免费
+                  · 共同积累线索、猜想和接力，前 2 次方向免费
                 </template>
               </div>
             </div>

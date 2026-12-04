@@ -46,12 +46,14 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 
 from . import puzzle_quality
+from .exploration import DIMENSIONS
 
 ROOT = Path(__file__).resolve().parent.parent
 
 PBKDF2_ROUNDS = 200_000
 SESSION_TTL = 7 * 86400
 DEFAULT_HINT_COST = 2
+DEFAULT_RULESET = "explore"
 
 
 def _default_url() -> str:
@@ -104,7 +106,7 @@ rooms = Table(
     # 房间设置：开局时冻结进 Room.settings，改设置不影响进行中的一局
     Column("rounds", Integer, nullable=False, server_default="3"),
     Column("hints_per_round", Integer, nullable=False, server_default="3"),
-    Column("ruleset", String(16), nullable=False, server_default="standard"),
+    Column("ruleset", String(16), nullable=False, server_default=DEFAULT_RULESET),
     Column("created_at", Float, nullable=False),
 )
 
@@ -223,6 +225,13 @@ puzzle_reveals = Table(
     Column("first_round_id", String(32), nullable=False),
 )
 
+exploration_rounds = Table(
+    "exploration_rounds", metadata,
+    Column("round_id", String(32), primary_key=True),
+    Column("user_id", Integer, ForeignKey("users.id"), primary_key=True, index=True),
+    *(Column(dimension, Integer, nullable=False) for dimension in DIMENSIONS),
+)
+
 round_awards = Table(
     "round_awards", metadata,
     Column("round_id", String(32), primary_key=True),
@@ -323,7 +332,7 @@ def _migrate(eng) -> None:
         [
             ("rounds", "INTEGER NOT NULL DEFAULT 3"),
             ("hints_per_round", "INTEGER NOT NULL DEFAULT 3"),
-            ("ruleset", "VARCHAR(16) NOT NULL DEFAULT 'standard'"),
+            ("ruleset", "VARCHAR(16) NOT NULL DEFAULT 'explore'"),
         ],
     )
     _add(
@@ -735,6 +744,9 @@ _ROOM_SELECT = select(
     rooms.c.pranks_enabled,
     rooms.c.guest_invite,
     rooms.c.mode,
+    rooms.c.rounds,
+    rooms.c.hints_per_round,
+    rooms.c.ruleset,
     rooms.c.created_at,
     users.c.username.label("host_name"),
 ).select_from(rooms.join(users, rooms.c.host_id == users.c.id))
@@ -790,7 +802,11 @@ def set_room_pranks(code: str, enabled: bool) -> None:
 
 ROUNDS_RANGE = (1, 9)
 HINTS_RANGE = (0, 9)
-RULESETS = ("standard", "explore")
+RULESETS = ("ranked", DEFAULT_RULESET, "standard")
+
+
+def normalize_ruleset(ruleset: object) -> str:
+    return "ranked" if ruleset == "ranked" else DEFAULT_RULESET
 
 
 def room_settings(row: dict) -> dict:
@@ -801,11 +817,10 @@ def room_settings(row: dict) -> dict:
         except (TypeError, ValueError):
             return default
 
-    ruleset = row.get("ruleset") or "standard"
     return {
         "rounds": max(ROUNDS_RANGE[0], min(ROUNDS_RANGE[1], _int("rounds", 3))),
         "hints_per_round": max(HINTS_RANGE[0], min(HINTS_RANGE[1], _int("hints_per_round", 3))),
-        "ruleset": ruleset if ruleset in RULESETS else "standard",
+        "ruleset": normalize_ruleset(row.get("ruleset")),
     }
 
 
@@ -817,6 +832,7 @@ def set_room_settings(code: str, actor_id: int, rounds: int, hints_per_round: in
         raise ValueError("提示次数请在 0–9 之间")
     if ruleset not in RULESETS:
         raise ValueError("没有这个模式")
+    ruleset = normalize_ruleset(ruleset)
     with engine().begin() as c:
         updated = c.execute(
             update(rooms)
@@ -939,6 +955,7 @@ def delete_user(user_id: int) -> None:
         c.execute(delete(sessions).where(sessions.c.user_id == user_id))
         c.execute(delete(puzzle_reveals).where(puzzle_reveals.c.user_id == user_id))
         c.execute(delete(round_awards).where(round_awards.c.user_id == user_id))
+        c.execute(delete(exploration_rounds).where(exploration_rounds.c.user_id == user_id))
         c.execute(delete(friendships).where(or_(friendships.c.user_a == user_id, friendships.c.user_b == user_id)))
         c.execute(delete(users).where(users.c.id == user_id))
 
@@ -1016,6 +1033,24 @@ def _insert_once(c, table, values, keys):
         raw = mysql_insert(table).values(values)
         stmt = raw.on_duplicate_key_update(**{keys[0]: table.c[keys[0]]})
     c.execute(stmt)
+
+
+def record_exploration(round_id: str, contributions: dict[int, dict[str, int]]) -> None:
+    if not contributions:
+        return
+    with engine().begin() as c:
+        for user_id, counts in sorted(contributions.items()):
+            _insert_once(c, exploration_rounds, {
+                "round_id": round_id, "user_id": user_id, **{key: counts[key] for key in DIMENSIONS},
+            }, ["round_id", "user_id"])
+
+
+def exploration_profile(user_id: int) -> dict:
+    columns = exploration_rounds.c
+    query = select(func.count().label("rounds"), *(func.sum(columns[key]).label(key) for key in DIMENSIONS))
+    with engine().connect() as c:
+        row = c.execute(query.where(columns.user_id == user_id)).mappings().one()
+    return {key: int(value or 0) for key, value in row.items()}
 
 
 def _save_version(c, puzzle, actor_id=None):

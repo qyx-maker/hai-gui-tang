@@ -100,7 +100,7 @@ export interface HistoryItem {
 export interface RoomSettings {
   rounds: number;
   hints_per_round: number;
-  ruleset: "standard" | "explore";
+  ruleset: "ranked" | "explore";
 }
 
 export interface MechanismState {
@@ -169,6 +169,39 @@ export interface TheorySubmission {
   version: number;
   submitted_at: number;
   public: boolean;
+  revises?: number;
+}
+
+export type ExplorationCounts = Record<
+  "found" | "excluded" | "linked" | "hypotheses" | "revised" | "relays" | "organized", number
+>;
+
+interface ExplorationClue {
+  seq: number;
+  author_id: string;
+  name: string;
+  text: string;
+  verdict: Verdict;
+  facts: number;
+}
+
+export interface ExplorationSummary {
+  round_id: string;
+  title: string;
+  closed: boolean;
+  outcome: "solved" | "open";
+  totals: ExplorationCounts;
+  people: Array<Contributor & {
+    status: "playing" | "watching" | "concluded" | "solved" | "left";
+    counts: ExplorationCounts;
+  }>;
+  discoveries: ExplorationClue[];
+  exclusions: ExplorationClue[];
+  hypotheses: TheorySubmission[];
+  relays: Array<{
+    source_seq: number; question_seq: number; from_name: string; to_name: string;
+    source_text: string; question_text: string;
+  }>;
 }
 
 /** Room.snapshot() */
@@ -202,6 +235,7 @@ export interface GameState {
   causal_review?: CausalChain | null;
   history: HistoryItem[];
   theories?: TheorySubmission[];
+  exploration?: ExplorationSummary | null;
   notice: string;
   vote: { id: string; expires_at: number; eligible: number; voted: number; counts: Record<string, number> } | null;
   next_cards: Array<{ id: string; title: string; summary: string; seen: number; min_players?: number }>;

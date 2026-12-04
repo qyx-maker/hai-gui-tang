@@ -6,13 +6,13 @@ import logging
 import random
 import time
 from collections import Counter
-from unicodedata import normalize
 from uuid import uuid4
 from dataclasses import dataclass, field
 
 from . import host, puzzle_quality, puzzles, store
 from .awards import RoundAwards, award_events
 from .causal_chain import CausalChain
+from .exploration import exploration_summary, table_question_key
 from .library import GUIDED_ROUTE
 from .ranks import contribution_breakdown
 
@@ -37,10 +37,6 @@ MAX_PRANK_THROWS = 3
 PRANK_WASH_COST = 3
 PRANK_INPUT_LOCK = 60.0
 TABLE_SLAP_COOLDOWN = 8.0
-
-
-def table_question_key(text: str) -> str:
-    return "".join(char for char in normalize("NFKC", text).casefold() if char.isalnum())
 
 
 @dataclass
@@ -69,9 +65,13 @@ class TheorySubmission:
     version: int
     submitted_at: float
     public: bool
+    revises: int | None = None
 
-    def snapshot(self) -> dict:
-        return vars(self).copy()
+    def snapshot(self, public_versions: set[int] | None = None) -> dict:
+        result = vars(self).copy()
+        if self.revises is None or (public_versions is not None and self.revises not in public_versions):
+            result.pop("revises")
+        return result
 
 
 @dataclass
@@ -271,12 +271,13 @@ class Room:
         self.table_members: set[str] = set()
         self.causal_chain: CausalChain | None = None
         self.causal_review: dict | None = None
+        self.exploration_review: dict | None = None
         self.ranked_keys: set[str] = set()
         self.assist_facts: set[str] = set()
         self.credited_discussions: set[int] = set()
         self.departed: dict[str, Player] = {}
         # 房间设置（房主可改，开局冻结到 frozen）
-        self.settings: dict = {"rounds": 3, "hints_per_round": 3, "ruleset": "standard"}
+        self.settings: dict = {"rounds": 3, "hints_per_round": 3, "ruleset": store.DEFAULT_RULESET}
         self.frozen: dict = dict(self.settings)
         self.round_index = 0
         self.ready: set[str] = set()
@@ -289,7 +290,7 @@ class Room:
         self.settings = {
             "rounds": int(settings.get("rounds", 3)),
             "hints_per_round": int(settings.get("hints_per_round", 3)),
-            "ruleset": settings.get("ruleset", "standard"),
+            "ruleset": store.normalize_ruleset(settings.get("ruleset")),
         }
 
     def update_settings(self, settings: dict, pid: str) -> None:
@@ -298,7 +299,7 @@ class Room:
         self.settings = {
             "rounds": int(settings.get("rounds", 3)),
             "hints_per_round": int(settings.get("hints_per_round", 3)),
-            "ruleset": settings.get("ruleset", "standard"),
+            "ruleset": store.normalize_ruleset(settings.get("ruleset")),
         }
         self.touched = time.time()
 
@@ -543,8 +544,10 @@ class Room:
         self.round_results.clear()
         self.round_awards = None
         self.full_review = None
+        self.exploration_review = None
         self._push("system", f"本局《{puzzle['title']}》开始 · {puzzle['difficulty']}汤 · 全场 {self.budget} 问，每人最多 {self.cap} 问")
-        self._push("system", "所有玩家都可以随时提问，主持人分别作答与记分。也可以在讨论区商量，点「值得一判」再计讨论分。")
+        self._push("system", "团队探索模式。可以一起确认线索、分享假设，随时结束个人推理。" if self.team_exploration
+                   else "所有玩家都可以随时提问，主持人分别作答与记分。也可以在讨论区商量，点「值得一判」再计讨论分。")
         return self.snapshot()
 
     # ---------- 对局 ----------
@@ -714,7 +717,7 @@ class Room:
         return player
 
     def _credit_keys(self, player: Player, keys: set[str]) -> None:
-        if player.replay or player.guest:
+        if self.team_exploration or player.replay or player.guest:
             return
         fresh = keys.intersection(puzzles.completion_keys(self.puzzle)) - self.ranked_keys
         player.ranked_facts.update(fresh)
@@ -728,8 +731,9 @@ class Room:
             self._cancel_questions(player)
             player.solved = True
             player.play_finished = time.time()
-            player.completion_bonus = 2 + min(2, efficiency)
-            player.score += 5 + efficiency
+            if not self.team_exploration:
+                player.completion_bonus = 2 + min(2, efficiency)
+                player.score += 5 + efficiency
             player.guess_feedback = ""
             self._cancel_group_for(player.id)
         self._push("system", f"{'、'.join(p.name for p in players)} 完成该汤")
@@ -1308,7 +1312,7 @@ class Room:
             p.has_progress = True
             p.talk_score += r["score"]
             p.score += r["score"]
-            self._push("score", f"讨论 +{r['score']}", pid=pid, name=p.name,
+            self._push("score", "这段思路有助于探索" if self.team_exploration else f"讨论 +{r['score']}", pid=pid, name=p.name,
                        evaluated_text=text, evaluated_score=r["score"])
         if r.get("hint"):
             self._push("coach", r["hint"], name="主持人", to=p.name)
@@ -1409,9 +1413,36 @@ class Room:
         except Exception:
             log.exception("puzzle statistics failed room=%s", self.id)
 
+    @property
+    def team_exploration(self) -> bool:
+        return self.puzzle is not None and self.frozen.get("ruleset") == store.DEFAULT_RULESET
+
+    def _public_chain(self) -> dict | None:
+        if self.causal_chain is None:
+            return None
+        return self.causal_chain.public(self.causal_sources() if self.causal_chain.cards else {})
+
     def _settle(self, ranked: bool = False) -> None:
         """结算未知答案时的有效参与，提前回大厅时已通关者仍正常结算。"""
-        if self.settled or not self.puzzle or self.practice:
+        if self.settled or not self.puzzle:
+            return
+        if self.team_exploration:
+            review = exploration_summary(self, self._public_chain(), closed=True)
+            self.exploration_review = review
+            self.settled = True
+            if not self.practice:
+                self._record_puzzle_plays()
+                players = {**self.players, **self.departed}
+                try:
+                    store.record_exploration(self.round_id, {
+                        players[row["id"]].user_id: row["counts"] for row in review["people"]
+                        if not players[row["id"]].guest and not players[row["id"]].replay
+                        and any(row["counts"].values())
+                    })
+                except Exception:
+                    log.exception("exploration statistics failed room=%s round=%s", self.id, self.round_id)
+            return
+        if self.practice:
             return
         self.settled = True
         self._record_puzzle_plays()
@@ -1485,7 +1516,7 @@ class Room:
                     player.online and not player.finished and not player.watching)
 
     def _prepare_theory(
-        self, pid: str, round_id: str | None, text: object, public: object, *, optional: bool = False,
+        self, pid: str, round_id: str | None, text: object, public: object, revises: object, *, optional: bool = False,
     ) -> tuple[Player, TheorySubmission | None]:
         if not self.round_id or round_id != self.round_id:
             raise ValueError("对局已更新，请重新提交")
@@ -1499,21 +1530,27 @@ class Room:
             return player, None
         if not 1 <= len(text) <= 1000:
             raise ValueError("请填写 1–1000 字的想法")
+        if revises is not None and (type(revises) is not int or not 1 <= revises <= len(player.theories)):
+            raise ValueError("请选择本局自己的想法版本")
         try:
             text.encode("utf-8")
         except UnicodeEncodeError as exc:
             raise ValueError("想法包含无效字符") from exc
         return player, TheorySubmission(
-            player.id, player.name, text, self.round_id, len(player.theories) + 1, time.time(), public,
+            player.id, player.name, text, self.round_id, len(player.theories) + 1, time.time(), public, revises,
         )
 
-    def submit_theory(self, pid: str, round_id: str | None, text: object, public: object = False) -> None:
-        player, theory = self._prepare_theory(pid, round_id, text, public)
+    def submit_theory(
+        self, pid: str, round_id: str | None, text: object, public: object = False, revises: object = None,
+    ) -> None:
+        player, theory = self._prepare_theory(pid, round_id, text, public, revises)
         if theory is not None:
             player.theories.append(theory)
 
-    def conclude(self, pid: str, round_id: str | None, text: object = "", public: object = False) -> None:
-        player, theory = self._prepare_theory(pid, round_id, text, public, optional=True)
+    def conclude(
+        self, pid: str, round_id: str | None, text: object = "", public: object = False, revises: object = None,
+    ) -> None:
+        player, theory = self._prepare_theory(pid, round_id, text, public, revises, optional=True)
         self._conclude_player(player, theory)
 
     def give_up(self, pid: str) -> dict:
@@ -1648,6 +1685,14 @@ class Room:
 
     def snapshot(self) -> dict:
         pz = self.puzzle
+        chain = self._public_chain()
+        exploration = self.exploration_review
+        if self.team_exploration and self.phase == "playing" and not self.settled:
+            exploration = exploration_summary(self, chain, closed=False)
+        theories = []
+        for player in (*self.players.values(), *self.departed.values()):
+            shared = {theory.version for theory in player.theories if theory.public}
+            theories.extend(theory.snapshot(shared) for theory in player.theories if theory.public)
         card = puzzles.public_card(pz) if pz else None
         ambience = puzzles.ROUND_AMBIENCE.get(pz["id"]) if pz and pz.get("source") == "builtin" and self.phase == "playing" else None
         board = None
@@ -1672,7 +1717,7 @@ class Room:
             "ambience": ambience[0] if ambience else None,
             "ambience_cue": bool(ambience and ambience[1] & self.confirmed),
             "players": [p.public() for p in self.players.values()],
-            "ranking": self.ranking(),
+            "ranking": [] if self.team_exploration else self.ranking(),
             "asks_used": self.asks_used,
             "asks_pending": len(self.pending_questions),
             "budget": self.budget,
@@ -1688,17 +1733,9 @@ class Room:
             "table": {"members": [pid for pid in self.order if pid in self.table_members],
                       "cards": self.table_cards()} if self.table_members else None,
             "history": self.history[-40:],
-            "theories": [
-                theory.snapshot() for theory in sorted(
-                    (theory for player in (*self.players.values(), *self.departed.values())
-                     for theory in player.theories if theory.public),
-                    key=lambda theory: theory.submitted_at,
-                )
-            ],
-            "causal_chain": (
-                self.causal_chain.public(self.causal_sources() if self.causal_chain.cards else {})
-                if self.causal_chain else None
-            ),
+            "theories": sorted(theories, key=lambda theory: theory["submitted_at"]),
+            "exploration": exploration,
+            "causal_chain": chain,
             "causal_review": self.causal_review if self.phase == "lobby" else None,
             "notice": self.notice,
             "vote": self.vote.public() if self.vote else None,
@@ -1716,6 +1753,10 @@ class GuidedRoom(Room):
         self.guided_active = True
         self.recommendation: dict | None = None
         self.recommendation_viewers: tuple[int, ...] | None = None
+
+    @property
+    def team_exploration(self) -> bool:
+        return not self.guided_active and super().team_exploration
 
     @property
     def hint_cost(self) -> int:

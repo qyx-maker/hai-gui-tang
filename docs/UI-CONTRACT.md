@@ -60,8 +60,8 @@
 | 因果链编辑 | `causal_chain` | `Room.edit_causal_chain` | ✅ |
 | 丢大便 | `prank_throw` / `prank_reflect` / `prank_wash` | `Room.throw_prank` 等 | ✅（动画事件被忽略） |
 | 拍桌 | `table_slap` | `Room.slap_table` | ✅ |
-| 提交想法 | `theory_submit` | `Room.submit_theory` | ✅（`round_id`、`text`、`public`） |
-| 结束个人推理 | `conclude` | `Room.conclude` | ✅（`round_id`、`confirmed: true`，可选 `text`、`public`） |
+| 提交想法 | `theory_submit` | `Room.submit_theory` | ✅（`round_id`、`text`、`public`，可选 `revises`） |
+| 结束个人推理 | `conclude` | `Room.conclude` | ✅（`round_id`、`confirmed: true`，可选 `text`、`public`、`revises`） |
 | 经典个人结束 | `give_up` / `reveal` | `Room.give_up` | 经典兼容入口 |
 | 结束本局 | `end` | `Room.end_round` | ✅ |
 | 旁观 / 回来 | `watch` / `unwatch` | `Room.watch` | ✅ |

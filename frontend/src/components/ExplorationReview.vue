@@ -1,61 +1,9 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
-import type { CausalChain, TheorySubmission } from "../types/game";
+import { computed, onUnmounted, ref } from "vue";
+import type { CausalChain, ExplorationSummary } from "../types/game";
 
-/**
- * 本桌探索的公开快照。字段形状由 Codex 的 20261204-team-exploration 设计给定；
- * 共享类型落到 types/game 后，把这里的本地接口换成 import 即可。
- */
-type ExplorationStatus = "playing" | "watching" | "concluded" | "solved" | "left";
-
-interface ExplorationCounts {
-  found: number;
-  excluded: number;
-  linked: number;
-  hypotheses: number;
-  revised: number;
-  relays: number;
-  organized: number;
-}
-
-interface ExplorationPerson {
-  id: string;
-  name: string;
-  status: ExplorationStatus;
-  counts: ExplorationCounts;
-}
-
-interface ExplorationItem {
-  seq: number;
-  author_id: string;
-  name: string;
-  text: string;
-  verdict: string;
-  facts: number;
-}
-
-interface ExplorationHypothesis extends TheorySubmission {
-  revises?: number;
-}
-
-interface ExplorationRelay {
-  source_seq: number;
-  question_seq: number;
-  from_name: string;
-  to_name: string;
-}
-
-interface ExplorationSummary {
-  round_id: string;
-  title: string;
-  closed: boolean;
-  totals: ExplorationCounts;
-  people: ExplorationPerson[];
-  discoveries: ExplorationItem[];
-  exclusions: ExplorationItem[];
-  hypotheses: ExplorationHypothesis[];
-  relays: ExplorationRelay[];
-}
+type ExplorationPerson = ExplorationSummary["people"][number];
+type ExplorationStatus = ExplorationPerson["status"];
 
 const props = defineProps<{
   summary: ExplorationSummary;
@@ -77,7 +25,7 @@ const STATUS_LABEL: Record<ExplorationStatus, string> = {
   watching: "旁观",
   concluded: "已结束推理",
   solved: "已解开",
-  left: "已离开",
+  left: "离线或离席",
 };
 
 const metrics = computed(() =>
@@ -88,25 +36,24 @@ const metrics = computed(() =>
 );
 
 const isClosed = computed(() => !!props.summary?.closed);
-const isSolved = computed(() => (props.summary?.people ?? []).some((person) => person.status === "solved"));
+const isSolved = computed(() => props.summary.outcome === "solved");
 const hasConcluded = computed(() => (props.summary?.people ?? []).some((person) => person.status === "concluded"));
 const hypotheses = computed(() =>
-  (props.summary?.hypotheses ?? []).filter((entry) => entry.public !== false)
+  (props.summary?.hypotheses ?? []).filter((entry) => entry.public === true)
 );
 const relays = computed(() => props.summary?.relays ?? []);
 const discoveries = computed(() => props.summary?.discoveries ?? []);
 const exclusions = computed(() => props.summary?.exclusions ?? []);
 
 const chainLinks = computed(() => {
-  const cards = new Map((props.chain?.cards ?? []).map((card) => [card.seq, card]));
+  const cards = new Map((props.chain?.cards ?? []).filter(card => card.valid).map((card) => [card.seq, card]));
   return (props.chain?.links ?? [])
     .filter((link) => cards.has(link.source) && cards.has(link.target))
     .map((link) => ({
       ...link,
       sourceText: cards.get(link.source)?.text ?? "",
       targetText: cards.get(link.target)?.text ?? "",
-    }))
-    .slice(0, 8);
+    }));
 });
 
 const hasClosedContent = computed(
@@ -129,7 +76,7 @@ function hasCounts(person: ExplorationPerson): boolean {
   return METRICS.some((metric) => countOf(person, metric.key) > 0);
 }
 
-const copied = ref(false);
+const copyStatus = ref<"idle" | "done" | "error">("idle");
 let copyTimer = 0;
 
 function buildSummaryText(): string {
@@ -154,14 +101,14 @@ function buildSummaryText(): string {
     for (const entry of hypotheses.value) {
       lines.push(
         `- ${entry.author_name} v${entry.version}` +
-          `${entry.revises ? `（修正 ${entry.revises} 次）` : ""}：${entry.text || "（留白）"}`
+          `${entry.revises ? `（修正 v${entry.revises}）` : ""}：${entry.text || "（留白）"}`
       );
     }
   }
   if (relays.value.length) {
     lines.push("", "接力：");
     for (const relay of relays.value) {
-      lines.push(`- ${relay.from_name} 的 #${relay.source_seq} 被 ${relay.to_name} 接成了 #${relay.question_seq}`);
+      lines.push(`- ${relay.from_name}「${relay.source_text}」→ ${relay.to_name}「${relay.question_text}」`);
     }
   }
   if (discoveries.value.length) {
@@ -181,7 +128,7 @@ function buildSummaryText(): string {
   return lines.join("\n");
 }
 
-function fallbackCopy(text: string, done: () => void) {
+function fallbackCopy(text: string): boolean {
   const area = document.createElement("textarea");
   area.value = text;
   area.style.position = "fixed";
@@ -189,26 +136,31 @@ function fallbackCopy(text: string, done: () => void) {
   document.body.appendChild(area);
   area.select();
   try {
-    document.execCommand("copy");
+    return document.execCommand("copy");
+  } catch {
+    return false;
   } finally {
     area.remove();
   }
-  done();
 }
 
-function copySummary() {
+async function copySummary() {
   const text = buildSummaryText();
-  const done = () => {
-    copied.value = true;
-    window.clearTimeout(copyTimer);
-    copyTimer = window.setTimeout(() => (copied.value = false), 2200);
-  };
-  if (navigator.clipboard?.writeText) {
-    navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
-  } else {
-    fallbackCopy(text, done);
+  let succeeded = false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      succeeded = true;
+    }
+  } catch {
+    // Some browsers disallow Clipboard API writes on the plain HTTP preview.
   }
+  if (!succeeded) succeeded = fallbackCopy(text);
+  copyStatus.value = succeeded ? "done" : "error";
+  window.clearTimeout(copyTimer);
+  copyTimer = window.setTimeout(() => (copyStatus.value = "idle"), 2200);
 }
+onUnmounted(() => window.clearTimeout(copyTimer));
 </script>
 
 <template>
@@ -216,12 +168,12 @@ function copySummary() {
     <header class="er-head">
       <div class="er-heading">
         <span class="er-kicker">{{ isClosed ? "TABLE REVIEW · 已收桌" : "TABLE LOG · 进行中" }}</span>
-        <h2>本桌探索</h2>
+        <h2>{{ isClosed ? "本桌探索回顾" : "本桌探索" }}</h2>
         <p>{{ summary.title || "这一局" }}<span v-if="!isClosed"> · 记录会自己长出来</span></p>
       </div>
       <div class="er-head-actions">
         <button v-if="isClosed" type="button" class="er-copy" @click="copySummary">
-          {{ copied ? "已复制" : "复制记录" }}
+          {{ copyStatus === "done" ? "已复制" : copyStatus === "error" ? "复制失败" : "复制公开记录" }}
         </button>
         <span class="er-state" :class="isClosed ? 'closed' : 'live'">
           <i aria-hidden="true"></i>{{ isClosed ? "收桌复盘" : "实时" }}
@@ -248,7 +200,7 @@ function copySummary() {
             <div class="er-hyp-head">
               <b>{{ entry.author_name }}</b>
               <span class="er-ver">v{{ entry.version }}</span>
-              <span v-if="entry.revises" class="er-revise">修正 {{ entry.revises }} 次</span>
+              <span v-if="entry.revises" class="er-revise">修正 v{{ entry.revises }}</span>
             </div>
             <p>{{ entry.text || "（留白）" }}</p>
           </li>
@@ -257,6 +209,7 @@ function copySummary() {
           <li v-for="(relay, index) in relays" :key="`${relay.source_seq}-${relay.question_seq}-${index}`">
             <b>{{ relay.from_name }}</b> 的 <span>#{{ relay.source_seq }}</span>
             被 <b>{{ relay.to_name }}</b> 接成了 <span>#{{ relay.question_seq }}</span>
+            <p>{{ relay.source_text }} → {{ relay.question_text }}</p>
           </li>
         </ul>
       </details>
@@ -289,7 +242,7 @@ function copySummary() {
                 <dd :class="{ zero: countOf(person, metric.key) === 0 }">{{ countOf(person, metric.key) }}</dd>
               </div>
             </dl>
-            <p v-else class="er-quiet">在场，听完了这一桌的故事。</p>
+            <p v-else class="er-quiet">{{ person.status === "left" ? "来过这桌，暂无公开贡献。" : "在这桌，暂无公开贡献。" }}</p>
           </li>
         </ul>
         <p v-else class="er-empty">这一局没有留下座次记录。</p>
@@ -305,7 +258,7 @@ function copySummary() {
             <div class="er-hyp-head">
               <b>{{ entry.author_name }}</b>
               <span class="er-ver">v{{ entry.version }}</span>
-              <span v-if="entry.revises" class="er-revise">修正 {{ entry.revises }} 次</span>
+              <span v-if="entry.revises" class="er-revise">修正 v{{ entry.revises }}</span>
             </div>
             <p>{{ entry.text || "（留白）" }}</p>
           </li>
@@ -322,6 +275,7 @@ function copySummary() {
           <li v-for="(relay, index) in relays" :key="`${relay.source_seq}-${relay.question_seq}-${index}`">
             <b>{{ relay.from_name }}</b> 的 <span>#{{ relay.source_seq }}</span>
             被 <b>{{ relay.to_name }}</b> 接成了 <span>#{{ relay.question_seq }}</span>
+            <p>{{ relay.source_text }} → {{ relay.question_text }}</p>
           </li>
         </ul>
       </section>

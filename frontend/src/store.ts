@@ -393,13 +393,13 @@ export function replyGroupAnswer(id: string, accept: boolean) {
   return send({ type: 'group_answer_reply', id, accept })
 }
 
-export function submitTheory(text: string, isPublic: boolean) {
-  return send({ type: 'theory_submit', round_id: S.state?.round_id, text, public: isPublic })
+export function submitTheory(text: string, isPublic: boolean, revises?: number) {
+  return send({ type: 'theory_submit', round_id: S.state?.round_id, text, public: isPublic, revises })
 }
 
-export function concludeTheory(text: string, isPublic: boolean) {
+export function concludeTheory(text: string, isPublic: boolean, revises?: number) {
   return send({
-    type: 'conclude', round_id: S.state?.round_id, text, public: isPublic, confirmed: true,
+    type: 'conclude', round_id: S.state?.round_id, text, public: isPublic, revises, confirmed: true,
   })
 }
 

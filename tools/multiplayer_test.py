@@ -136,9 +136,12 @@ async def check_guest_invites(admin_token: str, player_token: str, other_room: s
         await host_ws.send(json.dumps({"type": "guess", "text": "正式账号答对"}))
         await guest_ws.send(json.dumps({"type": "guess", "text": "访客答对"}))
         async with asyncio.timeout(5):
-            while (result := (await recv_until(guest_ws, "state"))["private"]["round_result"]) is None:
-                pass
-        assert result["status"] == "guest"
+            while True:
+                packet = await recv_until(guest_ws, "state")
+                if packet["state"]["exploration"]["closed"]:
+                    break
+        assert packet["private"]["round_result"] is None
+        assert {seat["id"] for seat in packet["state"]["exploration"]["people"]} == {host_pid, guest_pid}
         assert req("/api/me/profile", token=admin_token)[1]["profile"]["rank_rounds"] == before
 
         await host_ws.send(json.dumps({"type": "remove_guest", "player_id": guest_pid}))
@@ -338,6 +341,8 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
                 break
         assert st["state"]["card"]["id"] == "three_dry_alarms", st["state"]
         assert st["state"]["budget"] == 28 and st["state"]["board"]["total"] == 6
+        assert st["state"]["settings"]["ruleset"] == "explore"
+        assert st["state"]["ranking"] == []
         print(f"✓ 开局成功：{st['state']['card']['title']}")
 
         st_a = await last_state(wa)
@@ -372,6 +377,7 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         packet = await theory_state(wb, lambda m: len(m["state"]["theories"]) == 1)
         assert packet["state"]["theories"][0]["version"] == 2
         assert packet["state"]["theories"][0]["text"] == "全桌版本二" and not packet["private"]["theories"]
+        assert [row["text"] for row in packet["state"]["exploration"]["hypotheses"]] == ["全桌版本二"]
         await wa.close()
         wa, resumed_pid = await connect(ta)
         assert resumed_pid == id_a
@@ -475,6 +481,8 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         assert [reference["seq"] for reference in answer["discussion_refs"]] == refs
         assert {credit["pid"] for credit in answer["discussion_credits"]} == {id_a, id_b}
         assert round_state["private"]["assist_score"] == 1 and answer["delta"] == 4
+        assert round_state["state"]["exploration"]["totals"]["relays"] == 2
+        assert round_state["state"]["exploration"]["totals"]["found"] == 1
         print("✓ 同一问可引用两位玩家的讨论，服务端拒绝过期引用并独立结算助攻")
         before_table = round_state["state"]["asks_used"]
         await wa.send(json.dumps({"type": "table_presence", "round_id": "old-round", "present": True}))
@@ -522,6 +530,10 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
                 assert msg["private"]["reveal"] is None
         assert "reveal" not in msg["state"] and msg["private"]["reveal"] is None
         assert msg["private"]["round_review"] is None and "round_review" not in msg["state"]
+        assert msg["state"]["exploration"]["closed"]
+        assert msg["state"]["ranking"] == []
+        assert "只给自己的结案版本" not in str(msg["state"]["exploration"])
+        assert msg["state"]["exploration"]["totals"]["relays"] == 2
         async with asyncio.timeout(8):
             while not (summary := await recv_until(solver, "state"))["private"]["round_review"]:
                 pass
@@ -536,6 +548,7 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
                 assert "reveal" not in msg["state"] and msg["private"]["reveal"] is None
         assert msg["state"]["table"] is None
         assert msg["state"]["theories"] == [] and msg["private"]["theories"] == []
+        assert msg["state"]["exploration"]["closed"]
         assert msg["private"]["reveal"] is None
         print("✓ 房主不能强制公开汤底，回大厅也不会泄露")
 

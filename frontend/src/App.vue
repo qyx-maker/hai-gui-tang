@@ -93,7 +93,7 @@ function vote(puzzleId: string) {
       @ask="(text: string, extra?: any) => ask(text, extra || {})"
       @guess="(text: string, mates?: string[]) => (mates?.length ? groupAnswer(text, mates) : guess(text))"
       @talk="talk"
-      @judge-talk="send({ type: 'judge_talk' })"
+      @judge-talk="text => send({ type: 'judge_talk', text })"
       @hint="useHint"
       @end="endRound"
       @leave="leaveRoom"
