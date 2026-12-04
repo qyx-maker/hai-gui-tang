@@ -96,6 +96,7 @@ compose_at() {
 }
 
 compose_live() { compose_at "$active" "$@"; }
+repo_git() { (cd -- "$repo" && git "$@"); }
 http_get() { curl "${curl_args[@]}" "$health_url$1"; }
 
 if [[ $action == status ]]; then
@@ -193,7 +194,7 @@ build_image() {
     fi
     mkdir -p -- "$context"
     # 从提交对象导出，不把本机 .env、数据卷或未跟踪的文件带进镜像。
-    git -C "$repo" archive "$sha" | (umask 022; tar -xf - -C "$context")
+    repo_git archive "$sha" | (umask 022; tar -xf - -C "$context")
     "${docker_cmd[@]}" build "${args[@]}" "$context"
     [[ $("${docker_cmd[@]}" image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$next") == "$sha" ]]
     "${docker_cmd[@]}" run --rm --network none --read-only "$next" \
@@ -273,8 +274,9 @@ if [[ $action == rollback ]]; then
     fi
     preview=no
 else
-    [[ -z $(git -C "$repo" status --porcelain --untracked-files=all) ]] || die "源码目录有未提交改动，请使用干净检出"
-    sha=$(git -C "$repo" rev-parse HEAD)
+    changes=$(repo_git status --porcelain --untracked-files=all) || die "无法读取源码目录的 Git 状态"
+    [[ ! $changes ]] || die "源码目录有未提交改动，请使用干净检出"
+    sha=$(repo_git rev-parse --verify HEAD) || die "无法解析要部署的提交"
     [[ ! $expected || $sha == "$expected" ]] || die "服务器的 HEAD 与确认的提交不一致"
     next="haiguitang:$sha"
     preview=yes

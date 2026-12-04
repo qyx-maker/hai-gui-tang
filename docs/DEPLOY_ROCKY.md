@@ -23,7 +23,7 @@ bash deploy/manage.sh update
 git clone --branch main https://github.com/qyx-maker/hai-gui-tang.git /opt/haiguitang-source
 ```
 
-此后在 `/opt/haiguitang-source` 执行上面的两步。脚本会识别 `/opt/haiguitang-docker` 下已有的 `compose.yaml` 和 `dc`，复用现有容器、TLS 证书和 MySQL 数据卷。不同目录可用 `HGT_DEPLOY_DIR` 指定。HTTPS 地址或证书不同，可配置 `HGT_HEALTH_URL` 和 `HGT_TLS_CERT`。
+此后在 `/opt/haiguitang-source` 执行上面的两步。脚本在源码目录内运行 Git，兼容 WawaNode 的旧 Git。脚本会识别 `/opt/haiguitang-docker` 下已有的 `compose.yaml` 和 `dc`，复用现有容器、TLS 证书和 MySQL 数据卷。不同目录可用 `HGT_DEPLOY_DIR` 指定。HTTPS 地址或证书不同，可配置 `HGT_HEALTH_URL` 和 `HGT_TLS_CERT`。
 
 新脚本的应用镜像由部署目录下的 `.hgt-deploy/app.compose.yaml` 管理。日常维护用仓库脚本，以便状态查询和回滚都使用同一份镜像配置。不要把运行目录的旧 Compose 镜像字段当作当前版本。
 
