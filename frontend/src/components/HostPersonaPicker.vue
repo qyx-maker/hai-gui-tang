@@ -49,7 +49,7 @@ const selected = () => personaById(props.modelValue);
           <i v-if="persona.id === modelValue" class="pp-dot" aria-hidden="true"></i>
         </span>
         <span class="pp-tagline">{{ persona.tagline }}</span>
-        <span class="pp-sample">“{{ persona.sample }}”</span>
+        <span class="pp-sample"><i>语气示例</i>“{{ persona.sample }}”</span>
         <span v-if="persona.note" class="pp-note">{{ persona.note }}</span>
       </button>
     </div>
@@ -204,6 +204,16 @@ const selected = () => personaById(props.modelValue);
   font-size: 10.5px;
   line-height: 1.6;
   overflow-wrap: anywhere;
+}
+
+.pp-sample i {
+  margin-right: 4px;
+  color: var(--text-mute);
+  font-family: var(--font-body);
+  font-size: 8px;
+  font-style: normal;
+  opacity: 0.65;
+  border-bottom: 1px dotted rgba(197, 181, 154, 0.24);
 }
 
 .pp-note {
