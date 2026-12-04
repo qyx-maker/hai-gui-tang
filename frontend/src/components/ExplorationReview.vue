@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import type { CausalChain, TheorySubmission } from "../types/game";
 
 /**
@@ -111,6 +111,7 @@ const chainLinks = computed(() => {
 
 const hasClosedContent = computed(
   () =>
+    (props.summary?.people?.length ?? 0) > 0 ||
     discoveries.value.length > 0 ||
     exclusions.value.length > 0 ||
     hypotheses.value.length > 0 ||
@@ -123,6 +124,91 @@ const hasLiveDetails = computed(() => hypotheses.value.length > 0 || relays.valu
 function countOf(person: ExplorationPerson, key: (typeof METRICS)[number]["key"]): number {
   return Number(person.counts?.[key] ?? 0);
 }
+
+function hasCounts(person: ExplorationPerson): boolean {
+  return METRICS.some((metric) => countOf(person, metric.key) > 0);
+}
+
+const copied = ref(false);
+let copyTimer = 0;
+
+function buildSummaryText(): string {
+  const lines = [
+    `《${props.summary.title || "这一局"}》· 本桌探索`,
+    metrics.value.map((metric) => `${metric.label} ${metric.value}`).join(" · "),
+    "",
+    "桌上的座次：",
+  ];
+  for (const person of props.summary.people ?? []) {
+    if (hasCounts(person)) {
+      lines.push(
+        `${person.name}（${STATUS_LABEL[person.status]}）· ` +
+          metrics.value.map((metric) => `${metric.label} ${countOf(person, metric.key)}`).join(" · ")
+      );
+    } else {
+      lines.push(`${person.name}（${STATUS_LABEL[person.status]}）· 在场`);
+    }
+  }
+  if (hypotheses.value.length) {
+    lines.push("", "公开假设：");
+    for (const entry of hypotheses.value) {
+      lines.push(
+        `- ${entry.author_name} v${entry.version}` +
+          `${entry.revises ? `（修正 ${entry.revises} 次）` : ""}：${entry.text || "（留白）"}`
+      );
+    }
+  }
+  if (relays.value.length) {
+    lines.push("", "接力：");
+    for (const relay of relays.value) {
+      lines.push(`- ${relay.from_name} 的 #${relay.source_seq} 被 ${relay.to_name} 接成了 #${relay.question_seq}`);
+    }
+  }
+  if (discoveries.value.length) {
+    lines.push("", "确认：");
+    for (const item of discoveries.value) lines.push(`- ${item.text}（${item.name}）`);
+  }
+  if (exclusions.value.length) {
+    lines.push("", "排除：");
+    for (const item of exclusions.value) lines.push(`- ${item.text}（${item.name}）`);
+  }
+  if (chainLinks.value.length) {
+    lines.push("", "连线：");
+    for (const link of chainLinks.value) {
+      lines.push(`- ${link.sourceText || `#${link.source}`} → ${link.targetText || `#${link.target}`}：${link.reason}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+function fallbackCopy(text: string, done: () => void) {
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  document.body.appendChild(area);
+  area.select();
+  try {
+    document.execCommand("copy");
+  } finally {
+    area.remove();
+  }
+  done();
+}
+
+function copySummary() {
+  const text = buildSummaryText();
+  const done = () => {
+    copied.value = true;
+    window.clearTimeout(copyTimer);
+    copyTimer = window.setTimeout(() => (copied.value = false), 2200);
+  };
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+  } else {
+    fallbackCopy(text, done);
+  }
+}
 </script>
 
 <template>
@@ -133,9 +219,14 @@ function countOf(person: ExplorationPerson, key: (typeof METRICS)[number]["key"]
         <h2>本桌探索</h2>
         <p>{{ summary.title || "这一局" }}<span v-if="!isClosed"> · 记录会自己长出来</span></p>
       </div>
-      <span class="er-state" :class="isClosed ? 'closed' : 'live'">
-        <i aria-hidden="true"></i>{{ isClosed ? "收桌复盘" : "实时" }}
-      </span>
+      <div class="er-head-actions">
+        <button v-if="isClosed" type="button" class="er-copy" @click="copySummary">
+          {{ copied ? "已复制" : "复制记录" }}
+        </button>
+        <span class="er-state" :class="isClosed ? 'closed' : 'live'">
+          <i aria-hidden="true"></i>{{ isClosed ? "收桌复盘" : "实时" }}
+        </span>
+      </div>
     </header>
 
     <ul class="er-metrics" aria-label="本桌探索维度">
@@ -192,12 +283,13 @@ function countOf(person: ExplorationPerson, key: (typeof METRICS)[number]["key"]
               <b>{{ person.name }}</b>
               <span class="er-status" :class="person.status">{{ STATUS_LABEL[person.status] }}</span>
             </div>
-            <dl class="er-counts">
+            <dl v-if="hasCounts(person)" class="er-counts">
               <div v-for="metric in metrics" :key="`${person.id}-${metric.key}`">
                 <dt>{{ metric.label }}</dt>
                 <dd :class="{ zero: countOf(person, metric.key) === 0 }">{{ countOf(person, metric.key) }}</dd>
               </div>
             </dl>
+            <p v-else class="er-quiet">在场，听完了这一桌的故事。</p>
           </li>
         </ul>
         <p v-else class="er-empty">这一局没有留下座次记录。</p>
@@ -323,9 +415,33 @@ function countOf(person: ExplorationPerson, key: (typeof METRICS)[number]["key"]
 
 .er-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
+}
+
+.er-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  flex: none;
+}
+
+.er-copy {
+  padding: 4px 9px;
+  color: var(--text-mute);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  background: transparent;
+  border: 1px solid rgba(197, 181, 154, 0.18);
+  border-radius: 999px;
+}
+
+.er-copy:hover {
+  color: var(--c-paper);
+  border-color: rgba(197, 181, 154, 0.34);
 }
 
 .er-heading h2 {
@@ -580,6 +696,16 @@ function countOf(person: ExplorationPerson, key: (typeof METRICS)[number]["key"]
   opacity: 0.45;
 }
 
+.er-quiet {
+  grid-column: 2 / -1;
+  margin: 0;
+  color: var(--text-mute);
+  font-family: var(--font-display);
+  font-size: 10.5px;
+  font-style: italic;
+  letter-spacing: 0.04em;
+}
+
 .er-hypotheses {
   display: grid;
   gap: 8px;
@@ -780,6 +906,10 @@ function countOf(person: ExplorationPerson, key: (typeof METRICS)[number]["key"]
   .er-counts {
     grid-column: 1 / -1;
     grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .er-quiet {
+    grid-column: 1 / -1;
   }
 
   .er-counts dt {
