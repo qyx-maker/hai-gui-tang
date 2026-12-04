@@ -56,7 +56,8 @@ function vote(puzzleId: string) {
   <template v-else>
     <MechanismRoom v-if="S.state.mechanism" :key="`${S.state.phase === 'lobby' ? 'lobby' : 'scene'}:${S.state.round_id}`"
       :state="S.state" :evidence="S.priv.mechanism_evidence ?? []" :followed="S.priv.followed_clues ?? []"
-      :me="S.me?.id ?? ''" :online="S.online" :voted-for="S.priv.voted_for" @leave="leaveRoom" />
+      :me="S.me?.id ?? ''" :online="S.online" :voted-for="S.priv.voted_for"
+      :previous-mine="S.priv.previous_round" @leave="leaveRoom" />
     <RoomInterior
       v-else-if="phase === 'lobby'"
       :room="S.room as any"
@@ -65,6 +66,7 @@ function vote(puzzleId: string) {
       :online="S.online"
       :guests-allowed="S.guestsAllowed"
       :voted-for="S.priv.voted_for"
+      :previous-mine="S.priv.previous_round"
       @vote="vote"
       @leave="leaveRoom"
       @ready="setReady"

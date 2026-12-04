@@ -31,6 +31,19 @@ class FreeTheoryTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(patcher.stop)
         return patcher.start()
 
+    def test_semantic_fit_scores_validated_fact_decisions(self):
+        facts = {"trigger": "水位下降触发机关", "result": "机关打开闸门"}
+        same_meaning = [{"id": "trigger", "status": "matched", "reason": "水退才起动与触发条件等价"},
+                        {"id": "result", "status": "matched", "reason": "描述了同一结果"}]
+        result_only = [dict(same_meaning[0], status="missing"), same_meaning[1]]
+        reversed_trigger = [dict(same_meaning[0], status="contradicted"), same_meaning[1]]
+        for marks, expected in [(same_meaning, 100), (result_only, 25), (reversed_trigger, 25)]:
+            result = host._score_answer_fit(facts, {"trigger"}, {"criteria": marks, "percent": 99})
+            self.assertEqual(result["percent"], expected)
+            self.assertEqual(result["criteria"][0]["status"], marks[0]["status"])
+        with self.assertRaises(ValueError):
+            host._score_answer_fit(facts, {"trigger"}, {"criteria": [same_meaning[0], same_meaning[0]]})
+
     def test_versions_cost_nothing_and_reconnect_only_restores_own_private_versions(self):
         before = self.room.snapshot()
         with patch.object(host, "judge_guess", AsyncMock()) as judge, patch.object(store, "log_usage") as usage:
@@ -79,6 +92,11 @@ class FreeTheoryTest(unittest.IsolatedAsyncioTestCase):
         self.room.end_round(self.a.id)
         self.assertEqual(self.room.snapshot()["theories"], [])
         self.assertEqual(self.room.private_state(self.b.id)["theories"], [])
+        previous = self.room.private_state(self.b.id)["previous_round"]
+        self.assertEqual(previous["theories"][0]["text"], "暂时无法确定")
+        self.assertIsNone(self.room.private_state(self.a.id)["previous_round"]["answer_fit"])
+        fit, text, puzzle = self.room.begin_answer_fit(self.b.id, "test-round", 1)
+        self.assertEqual((fit.status, text, puzzle["id"]), ("pending", "暂时无法确定", "fixture"))
 
     async def test_formal_guess_still_requires_every_completion_key(self):
         self.a.score = 4
@@ -109,12 +127,12 @@ class FreeTheoryTest(unittest.IsolatedAsyncioTestCase):
             self.room.begin_answer_fit(self.b.id, "test-round", 1)
         with self.assertRaisesRegex(ValueError, "请选择"):
             self.room.begin_answer_fit(self.a.id, "test-round", True)
-        first, text = self.room.begin_answer_fit(self.a.id, "test-round", 1)
+        first, text, _ = self.room.begin_answer_fit(self.a.id, "test-round", 1)
         self.assertEqual(text, "私人假设")
         with self.assertRaisesRegex(ValueError, "已提交"):
             self.room.begin_answer_fit(self.a.id, "test-round", None)
         first.status = "unavailable"
-        fit, text = self.room.begin_answer_fit(self.a.id, "test-round", None)
+        fit, text, _ = self.room.begin_answer_fit(self.a.id, "test-round", None)
         self.assertEqual(text, "正式答案")
         fit.status, fit.percent = "complete", 0
         self.room.leave(self.a.id)

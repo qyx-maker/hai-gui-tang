@@ -286,6 +286,7 @@ export interface GameState {
   ready: string[];
   prank_flights: PrankFlight[];
   round_awards: RoundAwards | null;
+  previous_round?: PreviousRound | null;
   board: Board | null;
   table: { members: string[]; cards: TableCards } | null;
   causal_chain?: CausalChain | null;
@@ -330,7 +331,23 @@ export interface AnswerFit {
     version: number | null;
     status: "pending" | "complete" | "unavailable";
     percent?: number;
+    criteria?: { id: string; fact: string; status: "matched" | "partial" | "missing" | "contradicted"; reason: string }[];
   } | null;
+}
+
+export interface PreviousRound {
+  round_id: string;
+  title: string;
+  exploration: ExplorationSummary | null;
+  chain: CausalChain | null;
+  awards: RoundAwards | null;
+}
+
+export interface PreviousRoundPrivate {
+  round_id: string;
+  reveal: { truth: string; core?: string } | null;
+  theories: TheorySubmission[];
+  answer_fit: AnswerFit | null;
 }
 
 export interface PrivateView {
@@ -341,6 +358,7 @@ export interface PrivateView {
   theory_submitted?: boolean;
   theories?: TheorySubmission[];
   answer_fit?: AnswerFit | null;
+  previous_round?: PreviousRoundPrivate | null;
   asks_available: number;
 }
 

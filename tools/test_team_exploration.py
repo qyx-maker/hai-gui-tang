@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 from sqlalchemy import select, update
 
 from server import host, puzzles, store
+from server.awards import validate_awards
 from server.game import Room
 
 
@@ -140,6 +141,36 @@ class TeamExplorationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.recap()["totals"]["organized"], 4)
         self.assertEqual([p["counts"]["linked"] for p in self.recap()["people"]], [0, 1])
         self.assertEqual(len(self.room.snapshot()["causal_review"]["links"]), 1)
+
+    async def test_awards_include_public_relay_and_valid_chain_contributions(self):
+        b = self.room.join(store.create_user("explorer-award", "test-pass-123", status="active"), "乙")
+        round_id = self.start()
+        await self.room.talk(self.a.id, "我想先检查起因")
+        relay = self.room.history[-1]["seq"]
+        cause = (await self.question(b, "先找原因", "f1", reply=relay))["seq"]
+        action = (await self.question(self.a, "再看接下来的动作", "f2"))["seq"]
+        self.room.submit_theory(self.a.id, round_id, "未公开的另一种猜法")
+        for seat in (self.a, b):
+            self.room.set_table_presence(seat.id, round_id, True)
+
+        def edit(seat, **fields):
+            self.room.edit_causal_chain(seat.id, {"round_id": round_id, "revision": self.room.causal_chain.revision, **fields})
+
+        edit(b, action="add", seq=cause)
+        edit(b, action="stage", seq=cause, stage="cause")
+        edit(self.a, action="add", seq=action)
+        edit(self.a, action="stage", seq=action, stage="action")
+        edit(b, action="link", source=cause, target=action, reason="起因之后才采取行动")
+        self.room.conclude(self.a.id, round_id)
+        self.room.conclude(b.id, round_id)
+        events = self.room.round_awards.events
+        self.assertNotIn("未公开的另一种猜法", str(events))
+        candidates = {row["kind"]: row for row in events}
+        nominations = [{"category": category, "seq": candidates[kind]["seq"], "reason": "推进了公开调查"}
+                       for category, kind in [("assist", "relay"), ("organize", "organized"), ("causal", "linked")]]
+        awards = validate_awards(events, nominations)
+        self.assertEqual({award["category"] for award in awards}, {"assist", "organize", "causal"})
+        self.assertIn("起因之后才采取行动", candidates["linked"]["text"])
 
     async def test_existing_rooms_default_to_explore_and_can_opt_into_ranked(self):
         code = store.create_room("旧房间", self.user, status="active")["code"]

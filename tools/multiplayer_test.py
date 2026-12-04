@@ -240,6 +240,9 @@ async def guess(puzzle, text):
     return {"matched": list(puzzles.completion_keys(puzzle))}
 
 async def answer_fit(puzzle, text):
+    if text == "这是私下提交的完整答案":
+        await asyncio.sleep(1.5)
+        return {"percent": 83, "criteria": [{"id": "f1", "fact": "测试要点", "status": "matched", "reason": "语义一致"}]}
     assert text == "只给自己的结案版本"
     return {"percent": 71}
 
@@ -570,6 +573,36 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         assert "私下提交的完整答案" not in str(review)
         print("✓ 结束者和通关者各自看到汤底，旁观者在结算后仍不收到汤底")
         print("✓ 贴合度按本人选择的版本请求，私有快照恢复，其他玩家及旁观者不可见")
+
+        await solver.send(json.dumps({"type": "answer_fit", "round_id": round_id, "version": None}))
+        async with asyncio.timeout(8):
+            while ((await recv_until(solver, "state"))["private"]["answer_fit"]["result"] or {}).get("status") != "pending":
+                pass
+        await spectator.send(json.dumps({"type": "next_suggest", "round_id": round_id}))
+        async with asyncio.timeout(8):
+            while not (next_cards := (await recv_until(spectator, "state"))["state"]["next_cards"]):
+                pass
+        for conn in (asker, solver, spectator):
+            await conn.send(json.dumps({"type": "next_vote", "round_id": round_id, "puzzle_id": next_cards[0]["id"]}))
+        async with asyncio.timeout(8):
+            while not (previous := (new_round := await recv_until(spectator, "state"))["state"]["previous_round"]):
+                pass
+        assert previous["round_id"] == round_id and new_round["state"]["round_id"] != round_id
+        assert previous["exploration"]["closed"] and not new_round["private"]["previous_round"]
+        assert "只给自己的结案版本" not in str(previous) and "测试要点" not in str(previous)
+        async with asyncio.timeout(8):
+            while True:
+                packet = await recv_until(solver, "state")
+                archived_fit = ((packet["private"]["previous_round"] or {}).get("answer_fit") or {}).get("result")
+                if archived_fit and archived_fit["status"] == "complete":
+                    assert archived_fit["percent"] == 83 and archived_fit["criteria"][0]["reason"] == "语义一致"
+                    break
+        await asker.send(json.dumps({"type": "resync"}))
+        async with asyncio.timeout(8):
+            while not (archive := (await recv_until(asker, "state"))["private"]["previous_round"]):
+                pass
+        assert archive["answer_fit"]["result"]["percent"] == 71
+        print("✓ 三人投票续局保留独立回顾，切换时后台评估在原轮私有视图完成")
 
         await wo.send(json.dumps({"type": "end"}))
         async with asyncio.timeout(8):

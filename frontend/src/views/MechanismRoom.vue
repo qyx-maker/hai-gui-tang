@@ -3,11 +3,12 @@ import { computed, ref } from "vue";
 import BrandMark from "../components/BrandMark.vue";
 import SoupVote from "../components/SoupVote.vue";
 import CausalReview from "../components/CausalReview.vue";
-import RoundSettlement from "../components/RoundSettlement.vue";
+import RoundAwardsReview from "../components/RoundAwardsReview.vue";
+import PreviousRoundReview from "../components/PreviousRoundReview.vue";
 import RoomChat from "../components/RoomChat.vue";
 import { chatColor } from "../lib/chatColor";
 import DeductionTable from "./DeductionTable.vue";
-import type { GameState, MechanismState } from "../types/game";
+import type { GameState, MechanismState, PreviousRoundPrivate } from "../types/game";
 import { send, setDeductionTable } from "../store";
 
 const props = defineProps<{
@@ -17,6 +18,7 @@ const props = defineProps<{
   me: string;
   online: boolean;
   votedFor?: string | null;
+  previousMine?: PreviousRoundPrivate | null;
 }>();
 const emit = defineEmits<{ leave: [] }>();
 const scene = computed(() => props.state.mechanism);
@@ -78,7 +80,9 @@ function move(index: number, by: number) {
       </section>
 
       <RoomChat :messages="state.room_chat ?? []" :me="me" :online="online" />
-      <CausalReview :chain="state.causal_review" />
+      <PreviousRoundReview v-if="state.previous_round" :previous="state.previous_round"
+        :mine="previousMine" :online="online" />
+      <CausalReview v-else :chain="state.causal_review" />
     </div>
 
     <main v-else class="layout">
@@ -146,7 +150,9 @@ function move(index: number, by: number) {
           <p>{{ scene.reveal }}</p>
           <button v-if="host" class="btn" :disabled="!online" @click="action('reset')">回到房间</button>
         </section>
-        <RoundSettlement v-if="state.phase === 'revealed'" :awards="state.round_awards" />
+        <RoundAwardsReview v-if="state.phase === 'revealed' && state.round_awards" :awards="state.round_awards" />
+        <PreviousRoundReview v-if="state.previous_round" :previous="state.previous_round"
+          :mine="previousMine" :online="online" />
       </div>
 
       <section class="panel card discussion">

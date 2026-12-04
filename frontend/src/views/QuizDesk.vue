@@ -11,7 +11,10 @@ import CoverArt from "../components/CoverArt.vue";
 import TheoryPanel from "../components/TheoryPanel.vue";
 import HostBanter from "../components/HostBanter.vue";
 import PrankTable from "../components/PrankTable.vue";
-import RoundSettlement from "../components/RoundSettlement.vue";
+import AnswerFitReview from "../components/AnswerFitReview.vue";
+import RoundAwardsReview from "../components/RoundAwardsReview.vue";
+import PreviousRoundReview from "../components/PreviousRoundReview.vue";
+import { requestAnswerFit } from "../store";
 import { DEFAULT_PERSONA } from "../components/hostPersonas";
 import type { GameState, Me, PlayerPublic, PrankCue, PrankDefense, TableFlip, TableSlap } from "../types/game";
 import { surfaceLines } from "../lib/format";
@@ -351,6 +354,8 @@ const reviewLabel = (r?: string | null) => {
               @follow="(seq, following) => emit('follow', seq, following)" />
           </PrankTable>
 
+          <PreviousRoundReview v-if="state.previous_round" :previous="state.previous_round"
+            :mine="priv?.previous_round" :online="online" />
           <SoupVote v-if="revealed && !practice && !state.guided" :state="state" :online="online" :voted-for="priv.voted_for" next />
           <SoupRating v-if="revealed && priv.can_rate" :round="state.round_id" />
 
@@ -363,8 +368,9 @@ const reviewLabel = (r?: string | null) => {
             <p>{{ priv.reveal.truth }}</p>
             <p v-if="priv.reveal.core && priv.reveal.core !== priv.reveal.truth" class="dim">{{ priv.reveal.core }}</p>
           </section>
-          <RoundSettlement :fit="priv?.answer_fit" :theories="priv?.theories"
-            :awards="revealed ? state.round_awards : null" :online="online" />
+          <AnswerFitReview v-if="priv?.reveal && priv?.answer_fit" :fit="priv.answer_fit" :theories="priv.theories"
+            :round-id="state.round_id" :online="online" @analyze="version => requestAnswerFit(state.round_id, version)" />
+          <RoundAwardsReview v-if="revealed && state.round_awards" :awards="state.round_awards" />
 
           <section v-if="groupProposal" class="panel reveal">
             <h2>{{ groupProposal.author }} 发起共同交答</h2>

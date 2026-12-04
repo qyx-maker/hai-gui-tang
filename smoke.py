@@ -18,7 +18,7 @@ _TMPDB = Path(tempfile.gettempdir()) / f"hgt_smoke_{os.getpid()}.db"
 os.environ["HAIGUITANG_DB"] = str(_TMPDB)
 
 from server import host, puzzles, store  # noqa: E402
-from server.awards import CATEGORIES, award_events, validate_awards  # noqa: E402
+from server.awards import award_events, validate_awards  # noqa: E402
 from server.game import Room  # noqa: E402
 from server.library import HALL_PUZZLES  # noqa: E402
 from server.mechanism import MechanismRoom  # noqa: E402
@@ -792,11 +792,12 @@ def check_awards() -> None:
     awards = validate_awards(award_events(history, relevant_evidence={"letter"}), [
         {"category": category, "seq": seq, "reason": "公开记录支持"} for category, seq in nominees.items()
     ])
-    assert len(awards) == len(CATEGORIES) and [award["user_id"] for award in awards].count(a) == 5
+    assert {award["category"] for award in awards} == set(nominees)
+    assert [award["user_id"] for award in awards].count(a) == 5
     store.save_round_awards("award-smoke-test", "测试汤", awards)
     assert len(store.player_profile(a)["awards"]) == 5
     assert {award["name"] for award in store.player_profile(b)["awards"]} == {"龟壳名场面", "关键取证奖"}
-    print("✓ 颁奖证据排除闲聊，支持全空与全颁，同一玩家多奖和个人主页持久化")
+    print("✓ 颁奖证据排除闲聊，支持空结果或评选多个有据奖项，同一玩家多奖和个人主页持久化")
 
 
 async def check_guided_route() -> None:
@@ -905,13 +906,20 @@ async def check_mechanism_room() -> None:
     with patch.object(host, "mechanism_solution", new=AsyncMock(return_value={"timeline": True, "roles": True})):
         await room.answer_turn(final)
     assert room.snapshot()["mechanism"]["outcome"] == "solved"
-    assert room.snapshot()["mechanism"]["reveal"]
+    first_scene = room.snapshot()
+    truth = first_scene["mechanism"]["reveal"]
+    assert truth
     assert (a.score, b.score, room.asks_used) == (0, 0, 0)
     room.reset_scene(a.id)
     assert not room.snapshot()["mechanism"]["holders"] and not room.history
 
     room.begin_scene(a.id, "low_tide")
     assert not room.snapshot()["mechanism"]["roles"]
+    previous = room.snapshot()["previous_round"]
+    assert previous["round_id"] == first_scene["round_id"] and truth not in str(previous)
+    assert room.private_state(b.id)["previous_round"]["reveal"]["truth"] == truth
+    newcomer = room.join(603, "丙")
+    assert room.private_state(newcomer.id)["previous_round"] is None
     room.inspect(a.id, "present")
     assert "present" not in room.evidence
     room.inspect(a.id, "logbook")

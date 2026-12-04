@@ -62,7 +62,7 @@
 | 丢大便 | `prank_throw` / `prank_reflect` / `prank_wash` | `Room.throw_prank` 等 | ✅ |
 | 拍桌 | `table_slap` | `Room.slap_table` | ✅（可选 `cue`） |
 | 个人掀桌 | `table_flip` / `table_flip_recover` | `Room.flip_table` / `Room.recover_table` | ✅（`round_id`，恢复带 `pick_up`） |
-| 贴合度评估 | `answer_fit` | `Room.begin_answer_fit` | `round_id`，`version` 为自己的想法版本或 `null` 代表最近正式交答 |
+| 贴合度评估 | `answer_fit` | `Room.begin_answer_fit` | `round_id`，`version` 为自己的想法版本或 `null` 代表最近正式交答；可指向本人有揭底权限的上一碗 |
 | 提交想法 | `theory_submit` | `Room.submit_theory` | ✅（`round_id`、`text`、`public`，可选 `revises`） |
 | 结束个人推理 | `conclude` | `Room.conclude` | ✅（`round_id`、`confirmed: true`，可选 `text`、`public`、`revises`） |
 | 经典个人结束 | `give_up` / `reveal` | `Room.give_up` | 经典兼容入口 |
@@ -87,6 +87,8 @@
 | `prank_action` | ✅ | 投掷、反弹、拍桌、清洗特效 |
 | `prank_defense` | ✅ | 缩壳结果回执 |
 | `pong` | — | 心跳回包，`ws.ts` 内部消费 |
+
+公开 `state.previous_round` 只有探索贡献、因果链和公开奖项。个人汤底、想法和贴合度回执只跟随本人的 `private.previous_round`。状态以 `round_id` 对齐。
 
 ## 5. REST 覆盖
 

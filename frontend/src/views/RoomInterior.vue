@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import SoupVote from "../components/SoupVote.vue";
 import CausalReview from "../components/CausalReview.vue";
 import ExplorationReview from "../components/ExplorationReview.vue";
+import PreviousRoundReview from "../components/PreviousRoundReview.vue";
 import Icon from "../components/Icon.vue";
 import BrandMark from "../components/BrandMark.vue";
 import CoverArt from "../components/CoverArt.vue";
@@ -12,7 +13,7 @@ import { DEFAULT_PERSONA, personaById } from "../components/hostPersonas";
 import { loadRoomPuzzles, S, toast } from "../store";
 import { request } from "../entry";
 import { surfaceLines, surfaceText } from "../lib/format";
-import type { GameState, Me, RoomPublic, RoomSettingsUpdate } from "../types/game";
+import type { GameState, Me, PreviousRoundPrivate, RoomPublic, RoomSettingsUpdate } from "../types/game";
 
 const props = defineProps<{
   room: RoomPublic;
@@ -21,6 +22,7 @@ const props = defineProps<{
   online: boolean;
   guestsAllowed?: boolean;
   votedFor?: string | null;
+  previousMine?: PreviousRoundPrivate | null;
 }>();
 
 const emit = defineEmits<{
@@ -227,7 +229,9 @@ async function invite() {
           </section>
 
           <RoomChat :messages="state.room_chat ?? []" :me="me.id" :online="online" />
-          <ExplorationReview v-if="state.exploration" :summary="state.exploration" :chain="state.causal_review" />
+          <PreviousRoundReview v-if="state.previous_round" :previous="state.previous_round"
+            :mine="previousMine" :online="online" />
+          <ExplorationReview v-else-if="state.exploration" :summary="state.exploration" :chain="state.causal_review" />
           <CausalReview v-else :chain="state.causal_review" :tone="state.card?.tone" />
 
           <details v-if="!state.guided" class="panel settings">

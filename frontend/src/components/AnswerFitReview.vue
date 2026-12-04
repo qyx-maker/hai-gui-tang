@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onUnmounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import type { AnswerFit, TheorySubmission } from "../types/game";
 
@@ -24,6 +24,7 @@ interface FitOption {
 const selected = ref<number | null>(null);
 const sending = ref(false);
 const stale = ref(false);
+let receiptTimer: number | undefined;
 
 const sameRound = computed(() => !props.roundId || props.fit.round_id === props.roundId);
 const availableTheories = computed(() =>
@@ -48,7 +49,7 @@ const options = computed<FitOption[]>(() => {
     list.push({
       version: entry.version,
       title: `第 ${entry.version} 版想法`,
-      meta: `${entry.public ? "公开过" : "只给自己"}${entry.revises ? ` · 修正 ${entry.revises} 次` : ""}`,
+      meta: `${entry.public ? "公开过" : "只给自己"}${entry.revises ? ` · 修订自第 ${entry.revises} 版` : ""}`,
       text: entry.text || "（留白）",
     });
   }
@@ -56,6 +57,12 @@ const options = computed<FitOption[]>(() => {
 });
 
 const result = computed(() => props.fit.result);
+const criterionLabels = {
+  matched: "命中",
+  partial: "部分命中",
+  missing: "缺少这一环",
+  contradicted: "与汤底矛盾",
+};
 const isComplete = computed(() => result.value?.status === "complete");
 const isUnavailable = computed(() => result.value?.status === "unavailable");
 const isPending = computed(() => sending.value || (!!result.value && !isComplete.value && !isUnavailable.value));
@@ -99,11 +106,13 @@ watch(
 watch(
   () => props.fit.result,
   () => {
+    window.clearTimeout(receiptTimer);
     sending.value = false;
     stale.value = false;
   },
   { deep: true }
 );
+onUnmounted(() => window.clearTimeout(receiptTimer));
 
 function select(option: FitOption) {
   if (!canChoose.value) return;
@@ -116,7 +125,7 @@ function analyze() {
   sending.value = true;
   stale.value = false;
   emit("analyze", selected.value);
-  window.setTimeout(() => {
+  receiptTimer = window.setTimeout(() => {
     if (!sending.value) return;
     sending.value = false;
     stale.value = true;
@@ -147,8 +156,15 @@ function analyze() {
           <p>按事件和因果含义评分，只用于个人复盘，不进颁奖。</p>
         </div>
       </div>
+      <ul v-if="isComplete && result?.criteria?.length" class="af-breakdown" aria-label="语义贴合度明细">
+        <li v-for="criterion in result.criteria" :key="criterion.id">
+          <strong>{{ criterionLabels[criterion.status] }}</strong>
+          <b>{{ criterion.fact }}</b>
+          <p>{{ criterion.reason }}</p>
+        </li>
+      </ul>
 
-      <div v-else-if="isPending" class="af-pending" role="status">
+      <div v-if="isPending" class="af-pending" role="status">
         <span class="af-pulse" aria-hidden="true"></span>
         <div>
           <b>AI 正在看这段推理…</b>
@@ -156,7 +172,7 @@ function analyze() {
         </div>
       </div>
 
-      <div v-else class="af-body">
+      <div v-else-if="!isComplete" class="af-body">
         <p v-if="isUnavailable" class="af-warn">
           这次没评出来。<template v-if="fit.can_request">可以换一段再试一次。</template>
         </p>
@@ -199,6 +215,11 @@ function analyze() {
 </template>
 
 <style scoped>
+.af-breakdown { display: grid; gap: 8px; list-style: none; margin: 12px 0 0; padding: 0; }
+.af-breakdown li { padding: 8px 10px; border-inline-start: 2px solid #9d784e; overflow-wrap: anywhere; }
+.af-breakdown strong { display: block; color: #e3b780; font-size: 12px; }
+.af-breakdown b { font-size: 14px; }
+.af-breakdown p { margin: 4px 0 0; font-size: 13px; opacity: .82; }
 .answer-fit {
   --af-accent: var(--c-amber);
   position: relative;

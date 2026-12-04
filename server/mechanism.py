@@ -111,6 +111,7 @@ class MechanismRoom(Room):
         self._require_host(pid)
         if self.phase != "revealed":
             raise ValueError("请先完成交接，或结束本局并揭底")
+        self.archive_round_review(self.case.title, mechanism_truth=self.case.ending.truth)
         self.archive_causal_chain()
         self.phase = "lobby"
         self.round_id = None

@@ -1414,14 +1414,20 @@ async def _judge_round_awards(room: Room, result: RoundAwards) -> None:
         result.status = "unavailable"
     finally:
         result.events.clear()
-    if registry.get(room.id) is room and room.round_awards is result:
+    previous = room.previous_round
+    if registry.get(room.id) is room and (room.round_awards is result or (previous and previous.awards is result)):
         await broadcast(room)
 
 
-async def _judge_answer_fit(room: Room, player: Player, fit: AnswerFit, text: str) -> None:
-    if registry.get(room.id) is not room or player.answer_fit is not fit:
+async def _judge_answer_fit(
+    room: Room, player: Player, round_id: str, puzzle: dict, fit: AnswerFit, text: str,
+) -> None:
+    def is_current() -> bool:
+        context = room.answer_fit_context(player.id, round_id)
+        return registry.get(room.id) is room and context is not None and context[1].fit is fit
+
+    if registry.get(room.id) is not room:
         return
-    puzzle, round_id = room.puzzle, room.round_id
     try:
         result = await host.judge_answer_fit(puzzle, text)
     except Exception:
@@ -1429,14 +1435,14 @@ async def _judge_answer_fit(room: Room, player: Player, fit: AnswerFit, text: st
         fit.status = "unavailable"
     else:
         fit.percent, fit.status = result["percent"], "complete"
+        fit.criteria = result.get("criteria", [])
         usage = result.get("_usage", {})
         try:
             store.log_usage(player.user_id, player.name, room.id, "answer_fit", "（提交答案已隐藏）",
                             "已完成", usage.get("ptok", 0), usage.get("ctok", 0))
         except Exception:
             log.warning("answer fit usage unavailable room=%s round=%s", room.id, round_id)
-    if (registry.get(room.id) is room and room.round_id == round_id and
-        room.players.get(player.id) is player and player.answer_fit is fit):
+    if is_current():
         await broadcast(room, only=player.id)
 
 
@@ -1449,12 +1455,13 @@ async def broadcast(
         connections = CONN.get(room.id, {})
         if practice_origin is not None and connections.get(only) is not practice_origin:
             return
-        result = room.round_awards
-        if result is not None and result.status == "queued":
-            result.status = "pending"
-            task = asyncio.create_task(_judge_round_awards(room, result))
-            AWARD_TASKS.add(task)
-            task.add_done_callback(AWARD_TASKS.discard)
+        previous_awards = room.previous_round.awards if room.previous_round else None
+        for result in (room.round_awards, previous_awards):
+            if result is not None and result.status == "queued":
+                result.status = "pending"
+                task = asyncio.create_task(_judge_round_awards(room, result))
+                AWARD_TASKS.add(task)
+                task.add_done_callback(AWARD_TASKS.discard)
         state = room.snapshot()
         recipients = [
             (pid, ws, room.private_state(pid))
@@ -1974,10 +1981,11 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     await room.guess(pid, text)
                     await broadcast(room)
                 elif kind == "answer_fit":
-                    if "version" not in msg:
+                    round_id = msg.get("round_id")
+                    if "version" not in msg or not isinstance(round_id, str):
                         raise ValueError("请选择自己本局的一份推理")
-                    fit, text = room.begin_answer_fit(pid, msg.get("round_id"), msg["version"])
-                    task = asyncio.create_task(_judge_answer_fit(room, room.players[pid], fit, text))
+                    fit, text, puzzle = room.begin_answer_fit(pid, round_id, msg["version"])
+                    task = asyncio.create_task(_judge_answer_fit(room, room.players[pid], round_id, puzzle, fit, text))
                     AWARD_TASKS.add(task)
                     task.add_done_callback(AWARD_TASKS.discard)
                     await broadcast(room, only=pid)

@@ -104,12 +104,57 @@ class AnswerFit:
     version: int | None
     status: str = "pending"
     percent: int | None = None
+    criteria: list[dict] = field(default_factory=list)
 
     def private(self) -> dict:
         data = {"version": self.version, "status": self.status}
         if self.percent is not None:
             data["percent"] = self.percent
+        if self.criteria:
+            data["criteria"] = self.criteria
         return data
+
+
+@dataclass
+class AnswerReview:
+    latest_guess: str = ""
+    fit: AnswerFit | None = None
+    attempts: int = 0
+
+    def can_request(self) -> bool:
+        return self.attempts < 2 and (self.fit is None or self.fit.status == "unavailable")
+
+    def private(self, round_id: str, theories: list[TheorySubmission]) -> dict | None:
+        if not theories and not self.latest_guess:
+            return None
+        return {"round_id": round_id, "has_guess": bool(self.latest_guess),
+                "can_request": self.can_request(), "result": self.fit.private() if self.fit else None}
+
+
+@dataclass
+class SavedSeatReview:
+    reveal: dict
+    theories: list[TheorySubmission]
+    answer_review: AnswerReview | None = None
+
+    def private(self, round_id: str) -> dict:
+        return {"round_id": round_id, "reveal": self.reveal, "theories": [theory.snapshot() for theory in self.theories],
+                "answer_fit": self.answer_review.private(round_id, self.theories) if self.answer_review else None}
+
+
+@dataclass
+class PreviousRound:
+    round_id: str
+    title: str
+    puzzle: dict | None
+    exploration: dict | None
+    chain: dict | None
+    awards: RoundAwards | None
+    seats: dict[str, SavedSeatReview]
+
+    def public(self) -> dict:
+        return {"round_id": self.round_id, "title": self.title, "exploration": self.exploration,
+                "chain": self.chain, "awards": self.awards.public() if self.awards else None}
 
 
 @dataclass
@@ -138,9 +183,7 @@ class Player:
     solved: bool = False
     gave_up: bool = False
     theories: list[TheorySubmission] = field(default_factory=list)
-    latest_guess: str = ""
-    answer_fit: AnswerFit | None = None
-    answer_fit_attempts: int = 0
+    answer_review: AnswerReview = field(default_factory=AnswerReview)
     has_progress: bool = False
     replay: bool = False
     personal_facts: set[str] = field(default_factory=set)
@@ -314,6 +357,7 @@ class Room:
         self.round_results: dict[str, dict] = {}
         self.round_awards: RoundAwards | None = None
         self.full_review: dict | None = None
+        self.previous_round: PreviousRound | None = None
         self.group_answer: GroupAnswer | None = None
         self.table_members: set[str] = set()
         self.causal_chain: CausalChain | None = None
@@ -507,6 +551,8 @@ class Room:
         puzzle = store.get_puzzle(puzzle_id)
         if not puzzle:
             raise ValueError("没有这碗汤")
+        if self.puzzle:
+            self.archive_round_review(self.puzzle["title"])
         self.archive_causal_chain()
         self.puzzle = puzzle
         self.round_id = uuid4().hex
@@ -559,9 +605,7 @@ class Room:
             p.solved = False
             p.gave_up = p.has_progress = False
             p.theories.clear()
-            p.latest_guess = ""
-            p.answer_fit = None
-            p.answer_fit_attempts = 0
+            p.answer_review = AnswerReview()
             p.replay = self._already_knows(p)
             p.personal_facts.clear()
             p.ranked_facts.clear()
@@ -1271,7 +1315,7 @@ class Room:
             if now - author.last_guess_at < RATE_LIMIT_GUESS:
                 raise ValueError("慢一点，刚提交过")
             author.last_guess_at = now
-            author.latest_guess = text
+            author.answer_review.latest_guess = text
             try:
                 verdict = await host.judge_guess(puzzle, text)
             except Exception:  # noqa: BLE001
@@ -1587,7 +1631,7 @@ class Room:
         self._settle(ranked=True)
         if not self.practice:
             if self.team_exploration:
-                events = award_events(self.history)
+                events = award_events(self.history, exploration=self.exploration_review, chain=self._public_chain())
                 self.round_awards = RoundAwards(self.round_id, self.puzzle["title"], events,
                                                 status="queued" if events else "complete")
             first_hits = {}
@@ -1626,28 +1670,49 @@ class Room:
     def _can_review_answer_fit(self, player: Player) -> bool:
         return bool(self.round_id and self.puzzle and player.finished and self.phase in ("playing", "revealed"))
 
-    def _can_request_answer_fit(self, player: Player) -> bool:
-        return (player.answer_fit_attempts < 2 and
-                (player.answer_fit is None or player.answer_fit.status == "unavailable"))
-
-    def begin_answer_fit(self, pid: str, round_id: str, version: object) -> tuple[AnswerFit, str]:
+    def answer_fit_context(self, pid: str, round_id: str) -> tuple[dict, AnswerReview, list[TheorySubmission]] | None:
         player = self.players.get(pid)
-        if not player or round_id != self.round_id or not self._can_review_answer_fit(player):
+        if player and round_id == self.round_id and self._can_review_answer_fit(player):
+            return self.puzzle, player.answer_review, self._visible_theories(player)
+        prior = self.previous_round
+        if player and prior and prior.puzzle and prior.round_id == round_id:
+            seat = prior.seats.get(pid)
+            if seat and seat.answer_review:
+                return prior.puzzle, seat.answer_review, seat.theories
+        return None
+
+    def begin_answer_fit(self, pid: str, round_id: str, version: object) -> tuple[AnswerFit, str, dict]:
+        context = self.answer_fit_context(pid, round_id)
+        if not context:
             raise ValueError("查看本局汤底后才能分析贴合度")
-        if not self._can_request_answer_fit(player):
+        puzzle, review, theories = context
+        if not review.can_request():
             raise ValueError("本局的贴合度分析已提交")
         if version is None:
-            text = player.latest_guess
+            text = review.latest_guess
         elif type(version) is int:
-            text = next((theory.text for theory in self._visible_theories(player) if theory.version == version), "")
+            text = next((theory.text for theory in theories if theory.version == version), "")
         else:
             text = ""
         if not text:
             raise ValueError("请选择自己本局的一份推理")
         fit = AnswerFit(version)
-        player.answer_fit = fit
-        player.answer_fit_attempts += 1
-        return fit, text
+        review.fit = fit
+        review.attempts += 1
+        return fit, text, puzzle
+
+    def archive_round_review(self, title: str, *, mechanism_truth: str | None = None) -> None:
+        revealed = self.phase == "revealed"
+        if self.practice or not self.round_id or not (revealed or self.settled):
+            return
+        if mechanism_truth is not None:
+            seats = {pid: SavedSeatReview({"truth": mechanism_truth}, []) for pid in self.players}
+        else:
+            seats = {pid: SavedSeatReview({"truth": self.puzzle["truth"], "core": self.puzzle["core"]},
+                                          self._visible_theories(player), player.answer_review)
+                     for pid, player in (self.departed | self.players).items() if player.finished}
+        self.previous_round = PreviousRound(self.round_id, title, self.puzzle, self.exploration_review,
+                                           self._public_chain(), self.round_awards if revealed else None, seats)
 
     def _prepare_theory(
         self, pid: str, round_id: str | None, text: object, public: object, revises: object, *, optional: bool = False,
@@ -1716,6 +1781,8 @@ class Room:
         if self.phase == "lobby":
             return self.snapshot()
         self._settle()
+        if self.puzzle:
+            self.archive_round_review(self.puzzle["title"])
         self.archive_causal_chain()
         self.phase = "lobby"
         self.banter_round = None
@@ -1755,9 +1822,7 @@ class Room:
             p.solved = False
             p.gave_up = p.has_progress = p.replay = False
             p.theories.clear()
-            p.latest_guess = ""
-            p.answer_fit = None
-            p.answer_fit_attempts = 0
+            p.answer_review = AnswerReview()
             p.table_flip = None
         self._push("system", "回到大厅，重新选一碗汤")
         return self.snapshot()
@@ -1797,11 +1862,10 @@ class Room:
         if self.puzzle and player.finished:
             reveal = {"truth": self.puzzle["truth"], "core": self.puzzle["core"]}
         theories = self._visible_theories(player)
-        fit = player.answer_fit
-        answer_fit = None
-        if self._can_review_answer_fit(player) and (theories or player.latest_guess):
-            answer_fit = {"round_id": self.round_id, "has_guess": bool(player.latest_guess),
-                          "can_request": self._can_request_answer_fit(player), "result": fit.private() if fit else None}
+        answer_fit = (player.answer_review.private(self.round_id, theories)
+                      if self._can_review_answer_fit(player) else None)
+        prior = self.previous_round
+        previous_seat = prior.seats.get(pid) if prior else None
         return {"guess_feedback": player.guess_feedback, "group_answer": group,
                 "assist_score": player.assist_score,
                 "reveal": reveal, "replay": player.replay, "round_result": self.round_results.get(pid),
@@ -1824,6 +1888,7 @@ class Room:
                 "table_flip": flip.private() if flip else None,
                 "theories": [theory.snapshot() for theory in theories],
                 "answer_fit": answer_fit,
+                "previous_round": previous_seat.private(prior.round_id) if previous_seat else None,
                 "can_rate": self.phase == "revealed" and not self.practice and self.puzzle is not None
                 and not player.guest and not player.replay and bool(
                     player.asks or player.last_guess_at or player.hints_taken or player.disputes
@@ -1874,6 +1939,7 @@ class Room:
             "pranks_enabled": self.pranks_enabled,
             "prank_flights": [flight.public() for flight in self.prank_flights.values()],
             "round_awards": self.round_awards.public() if self.round_awards else None,
+            "previous_round": self.previous_round.public() if self.previous_round else None,
             "settings": dict(self.frozen if self.phase != "lobby" else self.settings),
             "round_index": self.round_index,
             "ready": sorted(pid for pid in self.ready if pid in self.players),

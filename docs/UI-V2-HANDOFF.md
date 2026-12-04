@@ -51,6 +51,8 @@
 - `settings` 追加可选的 `persona`、`banter_enabled`，开局后读取本局快照。主持人插话使用公开 `history` 中独立的 `banter` 条目。完整配置、节奏和隐私边界见[主持人插话](HOST-PERSONA.md)。
 - `prank_flights` 的 `reflected_ms` 表示起飞后何时折返，`prank_defense` 只回本人。掀桌冷却、待恢复和选择仅跟随本人的 `private.table_flip`，全桌历史只出现一条提示。
 - `private.answer_fit` 只在本人可看汤底且有自己的可评估文本时出现。一次成功评估，失败允许再试一次。百分比与通关、排位、颁奖独立。默认团队探索的 `round_awards` 在全桌揭晓后根据有效公开记录生成。
+- `state.previous_round` 保留最近收桌的公开探索、因果链和奖项。与之同轮的 `private.previous_round` 才有具备原有揭底权限的个人回顾。续局可用原来的轮次 ID 请求 `answer_fit`。后台回执按原轮次更新。内存仅保存最近一局。
+- `AnswerFitReview.vue` 和 `RoundAwardsReview.vue` 供当前局和上一碗复用。贴合度回执的 `result.criteria` 包含原题要点、语义判定和理由，只进入对应玩家的快照。
 - 新版设置只提交模式、提示上限和主持选项。旧客户端发送的 `rounds` 继续兼容。`room_talk` 只在房间大厅可用，重连从 `state.room_chat` 恢复。
 
 ```bash
