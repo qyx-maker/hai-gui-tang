@@ -95,3 +95,8 @@
 ## 2026-12-04
 
 - 前端 UI 在 `ui-desktop-v3` 分支单独做，后端由 codex 先在 `main` 上完成并推送；前端分支不碰 `server/`。前后端协议契约与漂移检查见 `docs/UI-CONTRACT.md` 和 `tools/ui_contract.py`。
+
+- 产品定位是朋友之间快速开一局的开源项目，不追求完整商业游戏；优先级为团队交互、玩法创新、游玩闭环、新老玩家体验。
+- 分工：Codex 负责房间状态机、WebSocket 协议、REST、数据库迁移和最终合并；DSH 负责前端 UI、交互和产品提案。
+- 访客不移除，前端不做 `remove_guest` 入口；访客自行离开或到期。
+- 跨角色协作目录为工作区 `jiaohu/`，规则见 `jiaohu/AGENTS.md`，提案和任务不写敏感信息。

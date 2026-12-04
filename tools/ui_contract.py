@@ -20,6 +20,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TS = ROOT / "frontend" / "src"
 KIND_LITERAL = re.compile(r"""type:\s*['"]([a-z][a-z0-9_]*)['"]""")
+# 明确不接的动作：不算漂移，但日志里要看得见。
+EXPECTED_UNUSED = {
+    "remove_guest": "不做移除访客，访客自行离开或到期",
+    "resync": "重连走 enter",
+    "reveal": "give_up 的兼容别名",
+}
 
 
 def backend_kinds() -> set[str]:
@@ -100,11 +106,14 @@ def main() -> int:
     f_kinds, f_dynamic = frontend_kinds(sources)
     sent = f_kinds | f_dynamic
     unknown = sorted(sent - b_kinds)
-    unused = sorted(b_kinds - sent)
+    skipped = sorted((b_kinds - sent) & EXPECTED_UNUSED.keys())
+    unused = sorted(b_kinds - sent - set(EXPECTED_UNUSED))
 
     print(f"== WS 客户端动作 ==\n后端 {len(b_kinds)} 种，前端发送 {len(sent)} 种")
     if unknown:
         print("  [FAIL] 前端发了后端不认识的：", ", ".join(unknown))
+    if skipped:
+        print("  [SKIP] 明确不接：", ", ".join(f"{kind}（{EXPECTED_UNUSED[kind]}）" for kind in skipped))
     if unused:
         print("  [INFO] 前端没有入口的：", ", ".join(unused))
     if f_dynamic:
