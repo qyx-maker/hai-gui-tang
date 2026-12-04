@@ -36,14 +36,14 @@ a { color: inherit; }
   background: radial-gradient(ellipse at 82% 48%, var(--ink), var(--coal) 70%);
 }
 
-.scene {
+.entry-scene {
   position: relative;
   overflow: hidden;
   min-height: 100%;
   background: var(--rain);
 }
 
-.scene-image {
+.entry-scene-image {
   position: absolute;
   inset: 0 auto 0 0;
   width: auto;
@@ -53,7 +53,7 @@ a { color: inherit; }
   object-position: left 65%;
 }
 
-.scene::after {
+.entry-scene::after {
   position: absolute;
   inset: 0;
   content: "";
@@ -228,9 +228,9 @@ a { color: inherit; }
 
 @media (max-width: 760px) {
   .entry { grid-template-columns: minmax(0, 1fr); display: block; padding: 103px 16px 28px; }
-  .scene { position: absolute; z-index: -1; inset: 0 0 auto; min-height: 0; height: 285px; }
-  .scene-image { object-position: left 64%; }
-  .scene::after { background: linear-gradient(0deg, var(--coal), transparent 70%); }
+  .entry-scene { position: absolute; z-index: -1; inset: 0 0 auto; min-height: 0; height: 285px; }
+  .entry-scene-image { object-position: left 64%; }
+  .entry-scene::after { background: linear-gradient(0deg, var(--coal), transparent 70%); }
   .entry-content { padding: 0; }
   .classic-link {
     top: 12px;

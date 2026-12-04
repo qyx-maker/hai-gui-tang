@@ -1,19 +1,31 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import Icon from '../components/Icon.vue'
+import { request } from '../entry'
+import type { PuzzleCard } from '../types/game'
 import BrandMark from '../components/BrandMark.vue'
 import { S, enterRoom, loadRooms, readLastRoomPublic } from '../store'
 
+defineEmits<{ quality: [] }>()
+const recommendations = ref<Array<PuzzleCard & { quality_score: number; rating: number | null }>>([])
+const recommendationStatus = ref("正在读取…")
 const keyword = ref('')
 const joinCode = ref('')
 const joinPassword = ref('')
-const showJoin = ref(false)
 const pendingRoom = ref<any>(null)
 const password = ref('')
-const loading = ref(false)
+const loading = computed(() => S.busy)
 
-onMounted(() => {
+onMounted(async () => {
   if (!S.rooms.length) loadRooms()
+  if (S.guest) return
+  try {
+    recommendations.value = (await request<{ puzzles: typeof recommendations.value }>(
+      '/api/puzzles/recommended', undefined, S.token)).puzzles
+    recommendationStatus.value = '暂无通过验收的推荐汤。'
+  } catch {
+    recommendationStatus.value = '暂时无法读取推荐。'
+  }
 })
 
 const rooms = computed(() =>
@@ -27,6 +39,7 @@ const rooms = computed(() =>
 const last = readLastRoomPublic()
 
 async function open(room: any) {
+  if (loading.value || room.status !== 'active') return
   if (room.has_password && room.code !== last?.code) {
     pendingRoom.value = room
     password.value = ''
@@ -36,11 +49,10 @@ async function open(room: any) {
 }
 
 async function go(code: string, pwd: string) {
-  if (!code) return
-  loading.value = true
+  code = code.trim().toLowerCase()
+  if (!code || loading.value) return
   pendingRoom.value = null
-  await enterRoom(code, pwd)
-  loading.value = false
+  await enterRoom(code, pwd, code === last?.code ? last.proof : '')
 }
 
 async function submitPassword() {
@@ -95,6 +107,7 @@ function logout() {
                   <b>{{ r.name }}</b>
                   <span v-if="r.mine" class="tag wine">我的</span>
                   <span v-if="r.status === 'pending'" class="tag warn">待批准</span>
+                  <span v-if="r.mode === 'mechanism' || r.mode === 'guided'" class="tag mute">{{ r.mode === 'mechanism' ? '机制汤' : '新人路线' }}</span>
                   <span v-if="r.has_password" class="tag mute"><Icon name="lock" :size="9" /> 口令</span>
                 </div>
                 <div class="sub">
@@ -124,7 +137,7 @@ function logout() {
             <div class="join-body">
               <div class="field">
                 <Icon name="door" :size="14" class="dim" />
-                <input v-model="joinCode" maxlength="8" placeholder="6 位房间码" @keydown.enter="go(joinCode, '')" />
+                <input v-model="joinCode" maxlength="8" placeholder="6 位房间码" @keydown.enter="go(joinCode, joinPassword)" />
               </div>
               <div class="field">
                 <Icon name="lock" :size="14" class="dim" />
@@ -140,10 +153,21 @@ function logout() {
             <div class="panel-head"><Icon name="refresh" :size="14" /> 上次的桌子</div>
             <div class="back-body">
               <p>{{ last.name }}</p>
-              <button class="btn wide" @click="go(last.code, '')">回到 {{ last.code }}</button>
+              <button class="btn wide" @click="go(last.code, '')" :disabled="loading">回到 {{ last.code }}</button>
             </div>
           </section>
 
+          <section v-if="!S.guest" class="panel note recommendations">
+            <div class="panel-head"><Icon name="star" :size="14" /> 好汤推荐</div>
+            <ul v-if="recommendations.length">
+              <li v-for="item in recommendations.slice(0, 5)" :key="item.id">
+                <strong>{{ item.title }}</strong><br />
+                <small>{{ item.difficulty }}汤 · AI {{ item.quality_score }}/10<template v-if="item.rating != null"> · 玩家 {{ item.rating.toFixed(1) }}/5</template></small>
+              </li>
+            </ul>
+            <ul v-else><li>{{ recommendationStatus }}</li></ul>
+            <button class="btn wide ghost" @click="$emit('quality')">题库验收</button>
+          </section>
           <section class="panel note">
             <div class="panel-head"><Icon name="book" :size="14" /> 还没搬过来的</div>
             <ul>
@@ -255,4 +279,9 @@ function logout() {
 .modal-card p { font-size: 12px; color: var(--text-mute); margin: 6px 0 12px; }
 .modal-actions { display: flex; gap: 10px; margin-top: 14px; }
 .modal-actions .btn { flex: 1; padding: 9px; font-size: 12.5px; }
+@media (max-width: 740px) {
+  .stage { height: auto; padding: 0 12px 16px; }
+  .topbar { height: auto; padding: 12px 0; gap: 12px; flex-wrap: wrap; }
+  .grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+}
 </style>

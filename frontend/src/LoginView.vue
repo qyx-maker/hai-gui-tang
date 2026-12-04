@@ -104,8 +104,8 @@ onMounted(async () => {
 
 <template>
   <main class="entry">
-    <div class="scene" aria-hidden="true">
-      <img class="scene-image" :src="investigationRoom" alt="" fetchpriority="high">
+    <div class="entry-scene" aria-hidden="true">
+      <img class="entry-scene-image" :src="investigationRoom" alt="" fetchpriority="high">
     </div>
 
     <div class="entry-content">

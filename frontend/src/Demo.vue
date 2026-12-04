@@ -4,8 +4,8 @@ import RoomInterior from "./views/RoomInterior.vue";
 import DeductionTable from "./views/DeductionTable.vue";
 import QuizDesk from "./views/QuizDesk.vue";
 import {
-  roomPublic, roomCard, roomPlayers, roomChat, roomReady,
-  deskState, deskTalk, quizState, quizQa, quizClues, me,
+  roomPublic, roomCard, roomPlayers, roomChat,
+  deskState, quizState, quizQa, me,
 } from "./mock/scene";
 
 // demo 阶段只跑假数据；Codex 接入时把这里的 props 换成 WS 快照即可。
@@ -31,10 +31,9 @@ const tabs = [
       :state="roomState"
       :me="me"
       :chat="roomChat"
-      :ready="roomReady"
     />
-    <DeductionTable v-else-if="view === 'desk'" :state="deskState" :talk="deskTalk" />
-    <QuizDesk v-else :state="quizState" :priv="{}" :me="me" :qa="quizQa" :clues="quizClues" />
+    <DeductionTable v-else-if="view === 'desk'" :state="deskState" />
+    <QuizDesk v-else :state="quizState" :priv="{}" :me="me" :qa="quizQa" />
 
     <div v-if="showSwitch" class="switcher">
       <button

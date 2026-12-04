@@ -5,10 +5,12 @@
 import { computed, reactive } from 'vue'
 import { GameSocket } from './lib/ws'
 import { request } from './entry'
+import type { CausalEdit } from './types/game'
 
 export type View = 'boot' | 'login' | 'lobby' | 'room'
 
 const LAST_ROOM = 'hgt.lastRoom'
+const TABLE_ROUND = 'hgt.tableRound'
 
 export const S = reactive({
   view: 'boot' as View,
@@ -29,6 +31,7 @@ export const S = reactive({
 })
 
 let socket: GameSocket | null = null
+let restoreTable = false
 let toastTimer: number | null = null
 
 export function toast(text: string) {
@@ -46,9 +49,17 @@ export const asksLeft = computed(() => S.priv?.asks_available ?? null)
 
 export async function boot() {
   S.guest = readGuest()
-  S.token = localStorage.getItem('hgt.token') || S.guest?.token || ''
+  const room = new URLSearchParams(location.search).get('room')?.trim().toLowerCase()
+  const token = localStorage.getItem('hgt.token')
+  if (token || S.guest?.code !== room) S.guest = null
+  S.token = token || S.guest?.token || ''
   if (!S.token) {
     S.view = 'login'
+    return
+  }
+  if (S.guest) {
+    S.view = 'lobby'
+    await enterRoom(S.guest.code)
     return
   }
   try {
@@ -60,17 +71,16 @@ export async function boot() {
     S.view = 'login'
     return
   }
-  const room = new URLSearchParams(location.search).get('room')
+  const remembered = readLastRoom()
   if (room) {
     S.view = 'lobby'
-    await enterRoom(room.trim().toLowerCase(), '', '')
+    await enterRoom(room, '', remembered?.code === room ? remembered.proof : '')
     return
   }
-  const remembered = readLastRoom()
-  if (remembered && !S.guest) {
+  if (remembered) {
     S.view = 'lobby'
-    await enterRoom(remembered.code, '', remembered.proof, { silent: true })
-    if (S.room) return
+    await enterRoom(remembered.code, '', remembered.proof)
+    return
   }
   S.view = 'lobby'
   await loadRooms()
@@ -122,14 +132,14 @@ export async function loadRooms() {
 
 /* ------------------------------- 连接 ------------------------------- */
 
-export async function enterRoom(code: string, password = '', proof = '', opts: { silent?: boolean } = {}) {
+export async function enterRoom(code: string, password = '', proof = '') {
   closeSocket()
   S.busy = true
+  S.guestsAllowed = false
   S.notice = ''
   const ws = new GameSocket(S.token, {
     onMessage: onMessage,
     onOpen: () => {
-      S.online = true
       S.notice = ''
     },
     onClose: (code) => {
@@ -139,7 +149,12 @@ export async function enterRoom(code: string, password = '', proof = '', opts: {
         leaveToLobby()
         return
       }
-      if (code === 4401) {
+      if (code === 4401 || code === 4003) {
+        S.busy = false
+        if (S.guest) sessionStorage.removeItem('hgt.guest')
+        else localStorage.removeItem('hgt.token')
+        S.guest = null
+        S.token = ''
         toast('登录状态失效，请重新登录')
         S.view = 'login'
         return
@@ -176,6 +191,7 @@ function onMessage(msg: any) {
       break
 
     case 'entered':
+      restoreTable = true
       S.room = {
         code: msg.room,
         name: msg.name,
@@ -190,8 +206,17 @@ function onMessage(msg: any) {
       break
 
     case 'state':
+      S.online = true
       S.state = msg.state
       S.priv = msg.private || {}
+      if (restoreTable) {
+        restoreTable = false
+        const round = msg.state.round_id
+        if (round && !S.room?.practice && sessionStorage.getItem(TABLE_ROUND) === round
+          && !msg.state.table?.members.includes(S.me?.id)) {
+          setDeductionTable(true)
+        }
+      }
       S.view = 'room'
       S.busy = false
       if (S.room && msg.state?.players) {
@@ -202,13 +227,18 @@ function onMessage(msg: any) {
 
     case 'error':
       S.busy = false
-      if (msg.code === 'room_password') {
-        S.view = 'lobby'
-        toast('房间码或口令不对')
-        break
+      if (!S.room) {
+        closeSocket()
+        if (S.guest) {
+          sessionStorage.removeItem('hgt.guest')
+          S.guest = null
+          S.token = ''
+          S.view = 'login'
+        } else {
+          S.view = 'lobby'
+        }
       }
       toast(msg.message || '操作失败')
-      if (S.view === 'boot') S.view = 'lobby'
       break
 
     case 'left':
@@ -232,9 +262,24 @@ function onMessage(msg: any) {
 export function leaveToLobby() {
   closeSocket()
   forgetRoom()
+  sessionStorage.removeItem(TABLE_ROUND)
   S.room = null
   S.state = null
   S.priv = {}
+  S.busy = false
+  if (S.guest) {
+    sessionStorage.removeItem('hgt.guest')
+    S.guest = null
+    S.token = ''
+    S.view = 'login'
+    return
+  }
+  const url = new URL(location.href)
+  if (url.searchParams.has('room')) {
+    url.searchParams.delete('room')
+    if (new URLSearchParams(url.hash.slice(1)).has('guest')) url.hash = ''
+    history.replaceState(null, '', url)
+  }
   S.view = 'lobby'
   loadRooms()
 }
@@ -265,10 +310,10 @@ export function guess(text: string) {
   return send({ type: 'guess', text: body })
 }
 
-export function talk(text: string) {
+export function talk(text: string, extra: Record<string, unknown> = {}) {
   const body = text.trim()
   if (!body) return false
-  return send({ type: 'talk', text: body })
+  return send({ type: 'talk', text: body, round_id: S.state?.round_id, ...extra })
 }
 
 export function setReady(value: boolean) {
@@ -279,7 +324,7 @@ export function setSettings(settings: { rounds: number; hints_per_round: number;
   return send({ type: 'settings', ...settings })
 }
 
-/** 私密房间开关：guest_invite 为空 = 只能靠邀请码进来 */
+/** 控制访客邀请是否开放 */
 export async function setGuestsAllowed(enabled: boolean) {
   if (!S.room) return
   try {
@@ -291,7 +336,7 @@ export async function setGuestsAllowed(enabled: boolean) {
     const data = await res.json().catch(() => null)
     if (!res.ok) throw new Error(data?.detail || '开关没保存成功')
     S.guestsAllowed = !!data?.invite
-    toast(enabled ? '已开放访客加入' : '已设为私密，只能靠邀请链接进入')
+    toast(enabled ? '已开放访客加入' : '已关闭访客加入')
   } catch (e) {
     toast(e instanceof Error ? e.message : '开关没保存成功')
   }
@@ -299,9 +344,10 @@ export async function setGuestsAllowed(enabled: boolean) {
 
 export async function loadGuestInvite() {
   if (!S.room || !S.room.can_manage) return
+  const code = S.room.code
   try {
-    const data = await request<{ invite: string | null }>(`/api/rooms/${S.room.code}/guest-invite`, undefined, S.token)
-    S.guestsAllowed = !!data.invite
+    const data = await request<{ invite: string | null }>(`/api/rooms/${code}/guest-invite`, undefined, S.token)
+    if (S.room?.code === code) S.guestsAllowed = !!data.invite
   } catch {
     S.guestsAllowed = false
   }
@@ -314,6 +360,17 @@ export function useHint() {
 
 export function endRound() {
   return send({ type: 'end' })
+}
+
+export function setDeductionTable(present: boolean) {
+  const round = S.state?.round_id
+  if (!round || !send({ type: 'table_presence', round_id: round, present })) return
+  if (present) sessionStorage.setItem(TABLE_ROUND, round)
+  else sessionStorage.removeItem(TABLE_ROUND)
+}
+
+export function editCausalChain(edit: CausalEdit, revision: number) {
+  return send({ type: 'causal_chain', round_id: S.state?.round_id, revision, ...edit })
 }
 
 export function followClue(seq: number, follow: boolean) {
@@ -372,9 +429,10 @@ export function togglePranks(enabled: boolean) {
 }
 
 export async function loadRoomPuzzles(code: string) {
+  S.puzzles = []
   try {
     const data = await request<{ puzzles: any[] }>(`/api/rooms/${code}/puzzles`, undefined, S.token)
-    S.puzzles = data.puzzles
+    if (S.room?.code === code) S.puzzles = data.puzzles
   } catch (e) {
     toast(e instanceof Error ? e.message : '汤库加载失败')
   }

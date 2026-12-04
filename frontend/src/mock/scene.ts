@@ -111,7 +111,7 @@ export const deskState: GameState = {
   ready: ["u2", "u3"],
   prank_flights: [],
   round_awards: null,
-  board: { confirmed: ["f1", "f2", "f3"], total: 6, openers: [], openers_shown: 0, clues: [], clue_followers: {} },
+  board: { confirmed: ["f1", "f2", "f3"], total: 6, openers: [], openers_shown: [], clues: [], clue_followers: {} },
   table: {
     members: ["u1", "u2", "u3", "u4"],
     cards: {
@@ -134,7 +134,7 @@ export const deskState: GameState = {
   history: [],
   notice: "",
   vote: null,
-  next_cards: null,
+  next_cards: [],
   reviews: [],
 };
 
@@ -184,12 +184,12 @@ export const quizState: GameState = {
   ready: ["u2", "u3"],
   prank_flights: [],
   round_awards: null,
-  board: { confirmed: ["f1", "f2", "f3"], total: 8, openers: [], openers_shown: 0, clues: [], clue_followers: {} },
+  board: { confirmed: ["f1", "f2", "f3"], total: 8, openers: [], openers_shown: [], clues: [], clue_followers: {} },
   table: null,
   history: [],
   notice: "",
   vote: null,
-  next_cards: null,
+  next_cards: [],
   reviews: [],
 };
 

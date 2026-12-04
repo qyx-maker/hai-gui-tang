@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import SoupVote from "../components/SoupVote.vue";
+import CausalReview from "../components/CausalReview.vue";
 import Icon from "../components/Icon.vue";
 import BrandMark from "../components/BrandMark.vue";
 import CoverArt from "../components/CoverArt.vue";
@@ -13,22 +15,21 @@ const props = defineProps<{
   state: GameState;
   me: Me;
   chat: HistoryItem[];
-  ready: Record<string, boolean>;
   guestsAllowed?: boolean;
+  votedFor?: string | null;
 }>();
 
 const emit = defineEmits<{
-  (e: "start", puzzleId: string): void;
+  (e: "vote", puzzleId: string): void;
   (e: "leave"): void;
-  (e: "talk", text: string): void;
   (e: "ready", value: boolean): void;
   (e: "settings", value: { rounds: number; hints_per_round: number; ruleset: string }): void;
   (e: "private", value: boolean): void;
   (e: "pranks", value: boolean): void;
+  (e: "guided"): void;
 }>();
 
 const tab = ref<"chat" | "log">("chat");
-const draft = ref("");
 const picked = ref<any>(null);
 const pickerOpen = ref(false);
 const hovering = ref<any>(null);
@@ -36,12 +37,15 @@ const hovering = ref<any>(null);
 const isHost = computed(() => props.state?.host === props.me.id);
 const seats = computed(() => props.state?.players ?? []);
 const card = computed(() => picked.value ?? props.state?.card ?? null);
-const capacity = 6;
+const voteCards = computed(() => S.puzzles.filter(item => item.votable)
+  .sort((a, b) => (b.quality_score ?? 0) - (a.quality_score ?? 0)));
+const voteTitle = computed(() => voteCards.value.find(item => item.id === props.votedFor)?.title);
+const capacity = 10;
 const filled = computed(() => seats.value.length);
 
 const readyIds = computed<string[]>(() => (props.state as any)?.ready ?? []);
 const myReady = computed(() => readyIds.value.includes(props.me.id));
-const notReady = computed(() => seats.value.filter((p: any) => !readyIds.value.includes(p.id)));
+const notReady = computed(() => seats.value.filter(p => p.online && !p.guest && !readyIds.value.includes(p.id)));
 const roundIndex = computed(() => (props.state as any)?.round_index ?? 0);
 const pranksOn = computed(() => !!(props.state as any)?.pranks_enabled);
 
@@ -77,16 +81,9 @@ function initial(name: string) {
   return (name || "?").slice(0, 1);
 }
 
-function send() {
-  const text = draft.value.trim();
-  if (!text) return;
-  emit("talk", text);
-  draft.value = "";
-}
-
 async function openPicker() {
   pickerOpen.value = true;
-  if (!S.puzzles.length) await loadRoomPuzzles(props.room.code);
+  await loadRoomPuzzles(props.room.code);
 }
 
 function choose(item: any) {
@@ -98,17 +95,17 @@ function choose(item: any) {
 /** 库里 mature 是布尔；题材偏重只提示换题，不点名死因 */
 const maturity = (p: any) => Boolean(p?.mature);
 
-function start() {
-  const id = card.value?.id;
+function vote() {
+  const id = picked.value?.id;
   if (!id) return toast("先选一碗汤");
-  emit("start", id);
+  emit("vote", id);
 }
 
 async function invite() {
   try {
     const data = await request<{ invite: string }>(`/api/rooms/${props.room.code}/guest-invite`, undefined, S.token);
     const url = `${location.origin}/preview/?room=${props.room.code}` + (data.invite ? `#guest=${data.invite}` : "");
-    await navigator.clipboard?.writeText(url);
+    await navigator.clipboard.writeText(url);
     toast("邀请链接已复制");
   } catch (e) {
     toast(e instanceof Error ? e.message : "邀请链接生成失败");
@@ -127,17 +124,15 @@ async function invite() {
           <Icon name="door" :size="18" />
           <div>
             <h2>{{ room.name || "房间内部" }}</h2>
-            <p>{{ state.phase === "lobby" ? "等待玩家准备 · 即将开始新一轮海龟汤" : "对局进行中" }}</p>
+            <p>{{ state.phase === "lobby" ? "等待全桌投票" : "对局进行中" }}</p>
           </div>
         </div>
         <nav class="quick">
           <a class="qlink" href="/"><Icon name="help" :size="15" /> 经典界面</a>
-          <button @click="openPicker"><Icon name="book" :size="15" /> 题库</button>
         </nav>
         <div class="me">
           <div class="avatar">{{ initial(me.name) }}</div>
           <span>{{ me.name }}</span>
-          <Icon name="chevronDown" :size="14" />
         </div>
       </header>
 
@@ -148,7 +143,6 @@ async function invite() {
             房间玩家
             <span class="count">{{ filled }}/{{ capacity }}</span>
             <span class="spacer"></span>
-            <Icon name="sliders" :size="15" class="dim" />
           </div>
 
           <ul class="seats">
@@ -162,35 +156,35 @@ async function invite() {
                 <span v-if="p.id === state.host" class="tag wine">房主</span>
                 <span v-if="!p.online" class="tag mute">离线</span>
               </div>
-              <Icon :name="p.online ? 'mic' : 'micOff'" :size="15" class="mic" :class="{ off: !p.online }" />
               <span class="state">
                 <template v-if="p.solved"><Icon name="check" :size="12" /> 已通关</template>
                 <template v-else-if="!p.online">离线</template>
-                <template v-else>在座</template>
+                <template v-else>{{ readyIds.includes(p.id) ? "已准备" : "在座" }}</template>
               </span>
             </li>
 
             <li class="seat empty" v-if="filled < capacity">
               <div class="avatar-wrap"><div class="avatar ghost"><Icon name="users" :size="16" /></div></div>
               <div class="who"><span class="muted">空位 ({{ capacity - filled }})</span></div>
-              <button class="invite" @click="invite"><Icon name="plus" :size="13" /> 邀请</button>
             </li>
           </ul>
 
           <div class="seat-foot">
             <span class="tag ok"><Icon name="check" :size="11" /> {{ filled }} 人在座</span>
-            <span class="dim small">房主开局后自动锁房</span>
           </div>
         </section>
 
         <div class="mid">
           <section class="panel soup">
             <div class="tabs">
-              <button class="on"><Icon name="flame" :size="14" /> 本轮汤题</button>
-              <button @click="openPicker"><Icon name="book" :size="14" /> 题库浏览</button>
+              <span class="soup-title"><Icon name="flame" :size="14" /> {{ state.guided ? "新人路线" : "本轮汤题" }}</span>
+              <button v-if="!state.guided" @click="openPicker">
+                <Icon name="book" :size="14" /> 选汤投票
+              </button>
             </div>
 
-            <div class="soup-body" v-if="card">
+            <div v-if="state.guided" class="soup-empty">按顺序体验 {{ state.guided.total }} 碗练习汤。</div>
+            <div class="soup-body" v-else-if="card">
               <figure class="photo">
                 <span class="pin"></span>
                 <CoverArt :tone="card.tone" :seed="3" />
@@ -207,13 +201,7 @@ async function invite() {
                 <dl class="facts">
                   <div>
                     <dt><Icon name="star" :size="13" /> 难度</dt>
-                    <dd class="stars">
-                      <i v-for="n in 5" :key="n" :class="{ lit: n <= (card.difficulty || 0) }"></i>
-                    </dd>
-                  </div>
-                  <div>
-                    <dt><Icon name="clock" :size="13" /> 预计时长</dt>
-                    <dd>{{ card.per_player || 15 }} - {{ (card.per_player || 15) + 15 }} 分钟</dd>
+                    <dd>{{ card.difficulty }} · 基准 {{ card.per_player }} 问</dd>
                   </div>
                   <div>
                     <dt><Icon name="book" :size="13" /> 类型</dt>
@@ -226,11 +214,14 @@ async function invite() {
             <div class="soup-empty" v-else>
               <Icon name="flame" :size="26" />
               <p>这一轮还没选汤</p>
-              <button class="btn" @click="openPicker">从题库抽一碗</button>
+
             </div>
+            <SoupVote v-if="!state.guided" :state="state" :voted-for="voteTitle" />
           </section>
 
-          <section class="panel settings">
+          <CausalReview :chain="state.causal_review" :tone="state.card?.tone" />
+
+          <section v-if="!state.guided" class="panel settings">
             <div class="panel-head">
               <Icon name="gear" :size="15" /> 房间设置
               <span class="spacer"></span>
@@ -281,7 +272,7 @@ async function invite() {
                   <b class="name">{{ m.name }}：</b><span>{{ m.text }}</span>
                 </template>
               </li>
-              <li v-if="!chat.length" class="sysline">还没有人说话，打个招呼吧。</li>
+              <li v-if="!chat.length" class="sysline">暂无讨论记录。</li>
             </ul>
 
             <ul v-else class="msgs">
@@ -291,13 +282,6 @@ async function invite() {
               <li v-if="!logs.length" class="sysline">暂无活动记录。</li>
             </ul>
 
-            <div class="composer">
-              <div class="field">
-                <Icon name="chat" :size="15" class="dim" />
-                <input v-model="draft" placeholder="输入聊天内容…" maxlength="500" @keydown.enter="send" />
-              </div>
-              <button class="send" @click="send"><Icon name="send" :size="15" /></button>
-            </div>
           </section>
         </div>
 
@@ -305,32 +289,22 @@ async function invite() {
           <div class="panel-head"><Icon name="sliders" :size="15" /> 房间控制</div>
 
           <div class="rows">
-            <button class="row" @click="invite">
+            <button v-if="room.can_manage" class="row" @click="invite">
               <Icon name="users" :size="16" />
-              <span class="row-main"><b>邀请好友</b><em>复制访客链接</em></span>
+              <span class="row-main"><b>邀请好友</b><em>复制房间链接</em></span>
               <Icon name="chevronRight" :size="15" class="dim" />
             </button>
-            <button class="row" @click="openPicker" :disabled="!isHost">
-              <Icon name="refresh" :size="16" />
-              <span class="row-main"><b>抽取汤题</b><em>{{ card ? '换一碗' : '选一碗开汤' }}</em></span>
-              <Icon name="chevronRight" :size="15" class="dim" />
-            </button>
-            <a class="row" href="/">
-              <Icon name="book" :size="16" />
-              <span class="row-main"><b>经典界面</b><em>建房 / 汤库 / 档案</em></span>
-              <Icon name="chevronRight" :size="15" class="dim" />
-            </a>
           </div>
 
           <div class="split"></div>
 
           <div class="privacy">
             <div>
-              <b><Icon name="lock" :size="14" /> 私密房间</b>
-              <p>{{ guestsAllowed ? "已开放：有邀请链接的人可以进来" : "关闭后只能靠邀请链接进入" }}</p>
+              <b><Icon name="lock" :size="14" /> 访客加入</b>
+              <p>{{ guestsAllowed ? "已开放：拿到访客链接可用临时昵称进房" : "已关闭：使用账号进房" }}</p>
             </div>
             <button
-              class="switch" :class="{ on: guestsAllowed }"
+              class="switch" role="switch" aria-label="访客加入" :aria-checked="!!guestsAllowed" :class="{ on: guestsAllowed }"
               :disabled="!room.can_manage"
               @click="emit('private', !guestsAllowed)"
             ><span></span></button>
@@ -342,7 +316,7 @@ async function invite() {
               <p>{{ pranksOn ? "已开启：可以互相丢，也能拍桌" : "开着才允许互相丢大便" }}</p>
             </div>
             <button
-              class="switch" :class="{ on: pranksOn }"
+              class="switch" role="switch" aria-label="丢大便" :aria-checked="pranksOn" :class="{ on: pranksOn }"
               :disabled="!isHost"
               @click="emit('pranks', !pranksOn)"
             ><span></span></button>
@@ -350,11 +324,14 @@ async function invite() {
 
           <div class="push"></div>
 
-          <button class="btn wide" :class="{ ready: myReady }" @click="emit('ready', !myReady)">
+          <button v-if="!S.guest" class="btn wide" :class="{ ready: myReady }" @click="emit('ready', !myReady)">
             <Icon name="check" :size="16" /> {{ myReady ? "已准备" : "准备" }}
           </button>
-          <button class="btn wide primary" :disabled="!isHost || !card" @click="start">
-            {{ isHost ? "开始游戏" : "等房主开始" }} <Icon name="chevronRight" :size="16" />
+          <button v-if="state.guided" class="btn wide primary" :disabled="!isHost" @click="emit('guided')">
+            {{ isHost ? "开始新人路线" : "等房主开始" }}
+          </button>
+          <button v-else-if="picked" class="btn wide primary" :disabled="!S.online || votedFor === picked.id" @click="vote">
+            {{ votedFor === picked.id ? "已投这碗" : "投这碗" }} <Icon name="chevronRight" :size="16" />
           </button>
           <button class="btn wide ghost" @click="emit('leave')">退出房间</button>
         </section>
@@ -365,28 +342,32 @@ async function invite() {
       <div class="modal-card wide">
         <header>
           <h3>选一碗汤</h3>
-          <span class="pick-count">{{ S.puzzles.length }} 碗可选</span>
+          <span class="pick-count">{{ voteCards.length }} 碗可投</span>
           <button class="close" @click="pickerOpen = false"><Icon name="x" :size="16" /></button>
         </header>
 
         <div class="pick-body">
           <ul class="picklist" @mouseleave="hovering = null">
             <li
-              v-for="item in S.puzzles" :key="item.id"
+              v-for="item in voteCards" :key="item.id"
               :class="{ on: item.id === card?.id, hover: hovering?.id === item.id }"
               tabindex="0"
               @mouseenter="hovering = item"
               @focus="hovering = item"
               @click="choose(item)"
+              @keydown.enter.prevent="choose(item)"
+              @keydown.space.prevent="choose(item)"
             >
               <div class="pick-main">
                 <b>{{ item.title }}</b>
+                <span v-if="item.quality_score" class="tag ok">好汤推荐</span>
+                <span v-if="state.vote" class="tag">{{ state.vote.counts[item.id] ?? 0 }} 票</span>
                 <span v-if="item.series" class="tag">{{ item.series }}</span>
                 <span v-if="item.tone" class="tag mute">{{ item.tone }}</span>
               </div>
               <p>{{ surfaceText(item).slice(0, 40) }}…</p>
             </li>
-            <li v-if="!S.puzzles.length" class="pick-empty">题库里暂时没有能用的汤</li>
+            <li v-if="!voteCards.length" class="pick-empty">题库里暂时没有能用的汤</li>
           </ul>
 
           <aside class="pick-detail" :class="{ empty: !hovering }">
@@ -394,7 +375,7 @@ async function invite() {
               <h4>《{{ hovering.title }}》</h4>
               <div class="d-tags">
                 <span v-for="t in [hovering.series, hovering.tradition, hovering.tone].filter(Boolean)" :key="t" class="tag">{{ t }}</span>
-                <span v-if="hovering.difficulty" class="tag warn">难度 {{ hovering.difficulty }} / 5</span>
+                <span v-if="hovering.difficulty" class="tag warn">难度 {{ hovering.difficulty }}</span>
                 <span v-if="hovering.per_player" class="tag mute">基准 {{ hovering.per_player }} 问</span>
               </div>
               <p v-if="hovering.type" class="d-type">类型 · {{ hovering.type }}</p>
@@ -483,7 +464,7 @@ async function invite() {
 .panel { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .seat-panel, .control { align-self: start; max-height: 100%; }
 .seat-panel { height: 100%; }
-.mid { display: grid; grid-template-rows: auto auto minmax(140px, 1fr); gap: 16px; min-height: 0; }
+.mid { display: grid; grid-auto-rows: max-content; overflow-y: auto; gap: 16px; min-height: 0; }
 
 /* ---------- 玩家 ---------- */
 .seats { flex: 1; overflow: auto; padding: 6px 10px; }
@@ -613,7 +594,7 @@ legend { font-size: 11px; color: var(--text-mute); display: flex; align-items: c
 }
 
 /* ---------- 聊天 ---------- */
-.chat { min-height: 0; }
+.chat { min-height: 140px; }
 .msgs {
   flex: 1; overflow: auto; padding: 12px 18px;
   display: flex; flex-direction: column; gap: 6px;
@@ -669,6 +650,19 @@ legend { font-size: 11px; color: var(--text-mute); display: flex; align-items: c
 .push { flex: 1; min-height: 12px; }
 .btn.wide { margin: 0 16px 8px; padding: 11px; border-radius: 9px; font-size: 13px; }
 .btn.wide.ready { color: #9ed4b3; border-color: rgba(78,155,107,.45); background: rgba(78,155,107,.12); }
+.soup-title { display: flex; align-items: center; gap: 6px; margin-right: auto; color: var(--text); }
+@media (max-width: 1050px) {
+  .stage { height: auto; }
+  .grid { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+  .control { grid-column: 1 / -1; }
+}
+@media (max-width: 680px) {
+  .stage { padding: 0 12px 16px; }
+  .topbar { height: auto; padding: 10px 0; gap: 12px; flex-wrap: wrap; }
+  .grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .mid { grid-row: 1; }
+  .pick-body, .soup-body { grid-template-columns: minmax(0, 1fr); }
+}
 </style>
 
 <style scoped>
@@ -720,4 +714,8 @@ legend { font-size: 11px; color: var(--text-mute); display: flex; align-items: c
 }
 .d-surface p + p { margin-top: 8px; }
 .pick-detail .btn.wide { margin: 0; padding: 10px; font-size: 12.5px; }
+@media (max-width: 680px) {
+  .pick-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(110px, 1fr) minmax(0, 1fr); }
+  .picklist { border-right: 0; border-bottom: 1px solid var(--line); }
+}
 </style>

@@ -1,23 +1,24 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import {
-  S, boot, phase, leaveRoom, startRound, talk, ask, guess, useHint, endRound, followClue,
+  S, boot, phase, leaveRoom, talk, ask, guess, useHint, endRound, followClue,
   setReady, setSettings, setGuestsAllowed, reviewAnswer, groupAnswer, giveUp, watchRound, unwatch,
-  throwPrank, reflectPrank, washPrank, slapTable, togglePranks,
+  throwPrank, reflectPrank, washPrank, slapTable, togglePranks, send, replyGroupAnswer, setDeductionTable,
 } from './store'
 import LoginView from './LoginView.vue'
 import Lobby from './views/Lobby.vue'
+import QualityDesk from './views/QualityDesk.vue'
 import RoomInterior from './views/RoomInterior.vue'
+import MechanismRoom from './views/MechanismRoom.vue'
 import QuizDesk from './views/QuizDesk.vue'
 
+const qualityOpen = ref(false)
 onMounted(boot)
 
 const chat = computed(() =>
   (S.state?.history ?? []).filter((m: any) => m.kind === 'talk' || m.kind === 'system')
 )
 
-/** 后端还没有「准备」状态，先按空对象传给视图，按钮会显示未准备 */
-const ready = computed<Record<string, boolean>>(() => ({}))
 
 const qa = computed(() =>
   (S.state?.history ?? [])
@@ -26,7 +27,7 @@ const qa = computed(() =>
     .map((m: any) => ({
       seq: m.seq,
       name: m.name || '玩家',
-      self: m.name === S.me?.name,
+      self: m.pid === S.me?.id,
       q: m.q || '',
       a: m.a === '一半对' ? '一半对。' : (m.a || '无关') + '。',
       review: m.review ?? null,
@@ -35,13 +36,12 @@ const qa = computed(() =>
     }))
 )
 
-const clues = computed(() => {
-  const list = S.state?.board?.clues ?? []
-  return list.map((c: any) => ({ text: `线索 ${c.seq}：${c.label || c.q}`, found: true }))
-})
+function guided(action: 'advance' | 'reveal' | 'continue', puzzleId?: string) {
+  send({ type: 'guided_' + action, round_id: S.state.round_id, puzzle_id: puzzleId ?? null })
+}
 
-function onStart(puzzleId: string) {
-  if (puzzleId) startRound(puzzleId)
+function vote(puzzleId: string) {
+  send({ type: 'vote_soup', puzzle_id: puzzleId })
 }
 </script>
 
@@ -54,24 +54,28 @@ function onStart(puzzleId: string) {
 
   <LoginView v-else-if="S.view === 'login'" />
 
-  <Lobby v-else-if="S.view === 'lobby' || !S.state" />
+  <QualityDesk v-else-if="S.view === 'lobby' && qualityOpen && !S.guest" @close="qualityOpen = false" />
+  <Lobby v-else-if="S.view === 'lobby' || !S.state" @quality="qualityOpen = true" />
 
   <template v-else>
+    <MechanismRoom v-if="S.state.mechanism" :key="`${S.state.phase === 'lobby' ? 'lobby' : 'scene'}:${S.state.round_id}`"
+      :state="S.state" :evidence="S.priv.mechanism_evidence ?? []" :followed="S.priv.followed_clues ?? []"
+      :me="S.me?.id ?? ''" :online="S.online" :voted-for="S.priv.voted_for" @leave="leaveRoom" />
     <RoomInterior
-      v-if="phase === 'lobby'"
+      v-else-if="phase === 'lobby'"
       :room="S.room as any"
       :state="S.state"
       :me="{ id: S.me?.id ?? 'u0', name: S.me?.name ?? '' }"
       :chat="chat"
-      :ready="ready"
       :guests-allowed="S.guestsAllowed"
-      @start="onStart"
+      :voted-for="S.priv.voted_for"
+      @vote="vote"
       @leave="leaveRoom"
-      @talk="talk"
       @ready="setReady"
       @settings="setSettings"
       @private="setGuestsAllowed"
       @pranks="togglePranks"
+      @guided="guided('advance')"
     />
     <QuizDesk
       v-else
@@ -79,10 +83,17 @@ function onStart(puzzleId: string) {
       :priv="S.priv"
       :me="{ id: S.me?.id ?? 'u0', name: S.me?.name ?? '', level: 1 }"
       :qa="qa"
-      :clues="clues"
+      :key="S.state.round_id"
+      :online="S.online"
+      :practice="S.room?.practice"
+      @table="setDeductionTable"
+      @follow="followClue"
+      @group-reply="replyGroupAnswer"
+      @guided="guided"
       @ask="(text: string, extra?: any) => ask(text, extra || {})"
       @guess="(text: string, mates?: string[]) => (mates?.length ? groupAnswer(text, mates) : guess(text))"
       @talk="talk"
+      @judge-talk="send({ type: 'judge_talk' })"
       @hint="useHint"
       @end="endRound"
       @leave="leaveRoom"

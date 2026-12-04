@@ -26,8 +26,9 @@ from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocket
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy.exc import IntegrityError
 
-from . import auth, config, host, puzzles, store
+from . import auth, config, host, puzzle_quality, puzzles, store
 from .awards import RoundAwards, validate_awards
 from .game import GuidedRoom, MAX_PLAYERS, Player, PrankFlight, Question, Room, SoupVote, registry
 from .library import HALL_PUZZLES
@@ -45,6 +46,7 @@ USER_WS: dict[int, WebSocket] = {}
 USER_ROOM: dict[int, str] = {}
 WEB_PRESENCE: dict[int, dict[WebSocket, str]] = defaultdict(dict)
 VOTE_TASKS: set[asyncio.Task] = set()
+QUALITY_JOBS: set[tuple[str, str]] = set()
 ASK_TASKS: set[asyncio.Task] = set()
 PRANK_TASKS: set[asyncio.Task] = set()
 AWARD_TASKS: set[asyncio.Task] = set()
@@ -55,7 +57,7 @@ GUEST_RECONNECT_TIMEOUT = 180
 GUEST_ACTIONS = {
     "ask", "talk", "judge_talk", "guess", "group_answer", "group_answer_reply", "hint", "reveal", "give_up",
     "vote_soup", "next_suggest", "next_vote", "review_answer", "clue_follow", "table_presence",
-    "watch", "unwatch", "leave", "resync", "ping", "table_slap", "prank_throw", "prank_wash", "prank_reflect",
+    "causal_chain", "watch", "unwatch", "leave", "resync", "ping", "table_slap", "prank_throw", "prank_wash", "prank_reflect",
     "mechanism_role", "mechanism_inspect", "mechanism_share", "mechanism_timeline", "mechanism_talk",
     "mechanism_follow", "mechanism_ask", "mechanism_submit",
 }
@@ -273,6 +275,24 @@ class CustomPuzzle(BaseModel):
     series: str | None = None
 
 
+class ImportedPuzzle(CustomPuzzle):
+    surface: str | list[str]
+    id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,39}$")
+    warnings: list[Literal["死亡", "超自然"]] = Field(default_factory=list, max_length=2)
+
+
+class QualityAction(BaseModel):
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    action: Literal["submit", "audit", "blind", "approve", "reject"]
+    note: str = Field(default="", max_length=1000)
+    trial: str = Field(default="", max_length=1000)
+
+
+class SoupRating(BaseModel):
+    rating: int = Field(strict=True, ge=1, le=5)
+    feedback: str = Field(default="", max_length=400)
+
+
 class Visibility(BaseModel):
     public: bool
 
@@ -316,6 +336,7 @@ async def api_puzzle_catalog(req: Request):
     for puzzle in store.list_puzzles():
         if puzzle["source"] == "builtin":
             (tutorials if puzzles.is_tutorial(puzzle) else hall).append(puzzles.public_card(puzzle))
+    hall.extend(puzzles.public_card(puzzle) for puzzle in store.approved_puzzles() if puzzle["source"] != "builtin")
     return {"tutorials": tutorials, "hall": hall}
 
 
@@ -329,6 +350,7 @@ def _puzzle_cards(user: dict, room: dict | None = None) -> dict:
     if room and room["mode"] == "mechanism":
         return {"puzzles": []}
     out = []
+    recommended = {p["id"]: p["quality_score"] for p in store.approved_puzzles(recommended_only=True)}
     for p in store.list_puzzles_for(user, room):
         if room and puzzles.is_tutorial(p):
             continue
@@ -337,6 +359,8 @@ def _puzzle_cards(user: dict, room: dict | None = None) -> dict:
         card["source"] = p.get("source") or "builtin"
         card["status"] = p.get("status")
         card["room_scoped"] = bool(p.get("room_code"))
+        card["votable"] = _votable(p, room["code"]) if room else False
+        card["quality_score"] = recommended.get(p["id"])
         out.append(card)
     return {"puzzles": out}
 
@@ -474,14 +498,110 @@ async def api_delete_puzzle(pid: str, req: Request):
     user = cur_user(req)
     p = store.get_puzzle(pid)
     _assert_can_edit(p, user)
-    if p["source"] == "builtin":
-        store.set_puzzle_status(pid, "hidden", user["id"])
+    store.set_puzzle_status(pid, "hidden", user["id"])
+    await _builtin_puzzles_changed()
+    return {"ok": True, "message": "已下架"}
+
+
+@app.get("/api/puzzles/recommended")
+async def api_recommended_puzzles(req: Request):
+    cur_user(req)
+    rows = store.approved_puzzles(recommended_only=True)
+    rows = [row for row in rows if not puzzles.is_tutorial(row)]
+    rows.sort(key=lambda row: (-row["quality_score"], row["title"]))
+    stats = store.puzzle_statistics([row["id"] for row in rows[:12]])
+    return {"puzzles": [{**puzzles.public_card(row), "quality_score": row["quality_score"],
+                         "rating": (stats.get(row["id"]) or {}).get("rating")}
+                        for row in rows[:12]]}
+
+
+@app.get("/api/puzzle-quality")
+async def api_quality_queue(req: Request):
+    user = cur_user(req)
+    rows = [p for p in store.list_puzzles(include_hidden=True)
+            if user["role"] == "admin" or p["owner_id"] == user["id"]]
+    current = store.current_quality_status(rows)
+    return {"puzzles": [{**puzzles.public_card(row), "source": row["source"], "status": row["status"],
+                         "digest": puzzle_quality.fingerprint(row), **current.get(row["id"], {})} for row in rows]}
+
+
+@app.post("/api/puzzle-quality/import", status_code=201)
+async def api_import_puzzle(body: ImportedPuzzle, req: Request):
+    user = admin_user(req)
+    data = body.model_dump(exclude={"id"})
+    surface = body.surface if isinstance(body.surface, str) else "\n".join(body.surface)
+    if len(surface) > 6000 or len(body.truth) > 4000 or len(body.facts or []) > 40 or len(body.model_dump_json()) > 40_000:
+        raise HTTPException(400, "汤面、汤底或 facts 超出导入长度限制")
+    if store.get_puzzle(body.id):
+        raise HTTPException(409, "该题目 ID 已存在，请通过编辑保留原版本")
+    try:
+        saved = store.create_custom_puzzle(user["id"], data, puzzle_id=body.id)
+    except IntegrityError:
+        raise HTTPException(409, "该题目 ID 已存在")
+    return {"id": saved["id"]}
+
+
+@app.get("/api/puzzle-quality/{pid}")
+async def api_quality_detail(pid: str, req: Request):
+    user = cur_user(req)
+    puzzle = store.get_puzzle(pid)
+    _assert_can_edit(puzzle, user)
+    record = store.puzzle_quality_record(pid)
+    if not record:
+        raise HTTPException(404, "没有这碗汤")
+    store.record_puzzle_reveals(pid, [user["id"]], "editor")
+    return {**record, "checks": puzzle_quality.check(record["puzzle"]),
+            "feedback": store.puzzle_feedback(pid)}
+
+
+@app.post("/api/puzzle-quality/{pid}")
+async def api_quality_action(pid: str, body: QualityAction, req: Request):
+    user = cur_user(req)
+    puzzle = store.get_puzzle(pid)
+    _assert_can_edit(puzzle, user)
+    if body.action != "submit":
+        admin_user(req)
+    if puzzle_quality.fingerprint(puzzle) != body.digest:
+        raise HTTPException(409, "题目已更新，请重新打开当前版本")
+    meta = {"at": time.time(), "by": user["id"]}
+    if body.action == "submit":
+        column, value = "submission", {**meta, "note": body.note.strip()}
+    elif body.action in ("approve", "reject"):
+        if not body.note.strip() or (body.action == "approve" and not body.trial.strip()):
+            raise HTTPException(400, "请填写审核意见。通过前还需记录真人试玩结果")
+        column, value = "human_review", {**meta, "approved": body.action == "approve",
+                                          "note": body.note.strip(), "trial": body.trial.strip()}
+    else:
+        if not puzzle_quality.check(puzzle)["passed"]:
+            raise HTTPException(400, "请先修复结构检查错误")
+        job = (pid, body.action)
+        if job in QUALITY_JOBS or len(QUALITY_JOBS) >= 2:
+            raise HTTPException(409, "已有 AI 验收在运行，请稍后再试")
+        QUALITY_JOBS.add(job)
+        try:
+            column = "ai_review" if body.action == "audit" else "blind_test"
+            task = host.audit_puzzle_quality(puzzle) if body.action == "audit" else host.blind_test_puzzle(puzzle)
+            value = {**meta, **await asyncio.wait_for(task, timeout=180)}
+        except Exception:
+            log.exception("puzzle quality job failed puzzle=%s kind=%s", pid, body.action)
+            raise HTTPException(502, "AI 验收暂未完成，请稍后重试")
+        finally:
+            QUALITY_JOBS.discard(job)
+    try:
+        store.save_quality_result(pid, body.digest, column, value)
+    except ValueError as error:
+        raise HTTPException(409, str(error))
+    if body.action in ("approve", "reject"):
         await _builtin_puzzles_changed()
-        return {"ok": True, "message": "已下架"}
-    store.delete_puzzle(pid)
-    store.audit(user["id"], "puzzle_delete", pid)
-    await _room_puzzles_changed(p["room_code"])
-    return {"ok": True, "message": "已删除"}
+    return {"result": value}
+
+
+@app.post("/api/rounds/{round_id}/puzzle-rating")
+async def api_puzzle_rating(round_id: str, body: SoupRating, req: Request):
+    user = cur_user(req)
+    if not store.rate_puzzle(round_id, user["id"], body.rating, body.feedback.strip()):
+        raise HTTPException(403, "只有已结算的首次有效参与者可以评价")
+    return {"ok": True}
 
 
 @app.get("/api/puzzles/{pid}")
@@ -534,6 +654,7 @@ async def api_update_puzzle(pid: str, body: CustomPuzzle, req: Request):
     user = cur_user(req)
     p = store.get_puzzle(pid)
     _assert_can_edit(p, user)
+    expected = req.headers.get("if-match")
 
     surface = (body.surface or "").strip()
     truth = (body.truth or "").strip()
@@ -552,37 +673,39 @@ async def api_update_puzzle(pid: str, body: CustomPuzzle, req: Request):
                and isinstance(fact.get("text"), str) and fact["text"].strip()}
         if len(ids) != len(facts) or not 1 <= len(set(keys)) == len(keys) <= 2 or not set(keys) <= ids:
             raise HTTPException(400, "事实需有不同编号，并选择 1–2 个已列出的必解点")
-    updated = store.update_puzzle(
-        pid,
-        {
-            "title": (body.title or p["title"])[:60],
-            "surface": surface,
-            "truth": truth,
-            "type": body.type,
-            "flavor": body.flavor,
-            "difficulty": body.difficulty,
-            "per_player": max(4, min(20, int(body.per_player or 6))),
-            "core": body.core,
-            "facts": body.facts or [],
-            "forbidden": body.forbidden or [],
-            "openers": body.openers or [],
-            "keystones": body.keystones or [],
-            "accepted": body.accepted or [],
-            "reject": body.reject or [],
-            "series": body.series if builtin else None,
-            **_puzzle_author_notes(body),
-        },
-        user["id"],
-    )
+    try:
+        updated = store.update_puzzle(
+            pid,
+            {
+                "title": (body.title or p["title"])[:60],
+                "surface": surface,
+                "truth": truth,
+                "type": body.type,
+                "flavor": body.flavor,
+                "difficulty": body.difficulty,
+                "per_player": max(4, min(20, int(body.per_player or 6))),
+                "core": body.core,
+                "facts": body.facts or [],
+                "forbidden": body.forbidden or [],
+                "openers": body.openers or [],
+                "keystones": body.keystones or [],
+                "accepted": body.accepted or [],
+                "reject": body.reject or [],
+                "series": body.series if builtin else None,
+                **_puzzle_author_notes(body),
+            },
+            user["id"], expected=expected,
+        )
+    except ValueError as error:
+        raise HTTPException(409, str(error))
+    if not updated:
+        raise HTTPException(404, "没有这碗汤")
     store.record_puzzle_reveals(pid, [user["id"]], "editor")
     card = puzzles.public_card(updated)
     card["mine"] = updated["owner_id"] == user["id"]
     card["source"] = updated["source"]
     card["status"] = updated.get("status")
-    if builtin:
-        await _builtin_puzzles_changed()
-    else:
-        await _room_puzzles_changed(p["room_code"])
+    await _builtin_puzzles_changed()
     return {"ok": True, "puzzle": card, "message": "已保存修改"}
 
 
@@ -592,6 +715,8 @@ async def api_puzzle_visibility(pid: str, body: Visibility, req: Request):
     user = cur_user(req)
     p = store.get_puzzle(pid)
     _assert_can_edit(p, user)
+    if p["status"] == "hidden":
+        raise HTTPException(409, "该题已经下架")
     if not p["room_code"]:
         raise HTTPException(400, "旧汤只对作者可见，请在房间里提交新汤")
     status = "active" if body.public else "private"
@@ -1390,7 +1515,7 @@ async def _mechanism_action(room: MechanismRoom, pid: str, kind: str, msg: dict)
 
 def _votable(puzzle: dict | None, room_code: str) -> bool:
     return bool(puzzle and puzzle["status"] == "active" and not puzzles.is_tutorial(puzzle) and (
-        puzzle["source"] == "builtin" or puzzle["room_code"] == room_code
+        puzzle["source"] == "builtin" or puzzle["room_code"] == room_code or store.is_published(puzzle)
     ))
 
 
@@ -1435,7 +1560,8 @@ def _suggest_next(room: Room) -> None:
     for card in cards:
         card["seen"] = seen.get(keys[card["id"]], 0)
     random.shuffle(cards)
-    cards.sort(key=lambda card: (card.get("min_players", 0) > len(online), card["seen"]))
+    recommended = {p["id"] for p in store.approved_puzzles(recommended_only=True)} if not isinstance(room, MechanismRoom) else set()
+    cards.sort(key=lambda card: (card.get("min_players", 0) > len(online), card["seen"], card["id"] not in recommended))
     room.next_cards = cards[:3]
 
 
@@ -1696,6 +1822,9 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                         raise ValueError("请选择进入或离开推理桌")
                     room.set_table_presence(pid, msg.get("round_id"), msg["present"])
                     await broadcast(room)
+                elif kind == "causal_chain":
+                    if room.edit_causal_chain(pid, msg):
+                        await broadcast(room)
                 elif kind in ("review_answer", "next_suggest", "next_vote"):
                     if msg.get("round_id") != room.round_id:
                         raise ValueError("对局已更新，请重新选择")

@@ -10,8 +10,9 @@ from unicodedata import normalize
 from uuid import uuid4
 from dataclasses import dataclass, field
 
-from . import host, puzzles, store
+from . import host, puzzle_quality, puzzles, store
 from .awards import RoundAwards, award_events
+from .causal_chain import CausalChain
 from .library import GUIDED_ROUTE
 from .ranks import contribution_breakdown
 
@@ -92,6 +93,10 @@ class Player:
     guess_feedback: str = ""
     ask_error: str = ""
     questions: list[QuestionProgress] = field(default_factory=list)
+    play_started: float = 0.0
+    play_finished: float = 0.0
+    hints_taken: int = 0
+    disputes: int = 0
     hint_asks: int = 0
     prank_asks: int = 0
     prank_throws: int = 0
@@ -243,6 +248,8 @@ class Room:
         self.full_review: dict | None = None
         self.group_answer: GroupAnswer | None = None
         self.table_members: set[str] = set()
+        self.causal_chain: CausalChain | None = None
+        self.causal_review: dict | None = None
         self.ranked_keys: set[str] = set()
         self.assist_facts: set[str] = set()
         self.credited_discussions: set[int] = set()
@@ -321,6 +328,7 @@ class Room:
             self.guest_round = True
         if self.phase == "playing" and self.puzzle and not previous:
             p.replay = self._already_knows(p)
+            p.play_started = time.time()
             self._recalc_budget()
             self._push("system", f"{p.name} 加入，全场预算调整为 {self.budget} 问，每人最多 {self.cap} 问")
         return p
@@ -439,8 +447,11 @@ class Room:
         puzzle = store.get_puzzle(puzzle_id)
         if not puzzle:
             raise ValueError("没有这碗汤")
+        self.archive_causal_chain()
         self.puzzle = puzzle
         self.round_id = uuid4().hex
+        if not self.practice:
+            self.causal_chain = CausalChain(puzzle["title"])
         self.phase = "playing"
         # 开局冻结：改设置只影响下一碗
         self.frozen = dict(self.settings)
@@ -468,7 +479,11 @@ class Room:
         self.assist_facts.clear()
         self.credited_discussions.clear()
         self.departed.clear()
+        self.started_at = time.time()
         for chat_color, p in enumerate(self.players.values()):
+            p.play_started = self.started_at
+            p.play_finished = 0.0
+            p.hints_taken = p.disputes = 0
             p.chat_color = chat_color
             p.score = 0
             p.asks = 0
@@ -690,6 +705,7 @@ class Room:
         for player in players:
             self._cancel_questions(player)
             player.solved = True
+            player.play_finished = time.time()
             player.completion_bonus = 2 + min(2, efficiency)
             player.score += 5 + efficiency
             player.guess_feedback = ""
@@ -941,7 +957,7 @@ class Room:
         return item
 
     def begin_review(self, pid: str, seq: int) -> dict:
-        self.active_player(pid)
+        player = self.active_player(pid)
         item = next((item for item in self.history if item["seq"] == seq), None)
         if self.practice or type(seq) is not int or not item or not (item["kind"] == "answer" or item.get("reviewable")):
             raise ValueError("这条消息不能复核")
@@ -950,6 +966,7 @@ class Room:
         if any(other.get("review") == "pending" for other in self.history):
             raise ValueError("主持人正在复核另一条消息")
         item["review"] = "pending"
+        player.disputes += 1
         return item
 
     async def _recheck(self, item: dict) -> dict:
@@ -1049,6 +1066,33 @@ class Room:
             self.table_members.add(pid)
         else:
             self.table_members.discard(pid)
+
+    def causal_sources(self) -> dict[int, dict]:
+        return {
+            clue["seq"]: {
+                "seq": clue["seq"], "text": clue["q"], "verdict": clue["a"],
+                "finder": {"id": clue["pid"], "name": clue["name"]},
+            }
+            for clue in self._public_clues()
+            if clue["a"] == "是" and clue["label"] and not clue["repeat"]
+        }
+
+    def edit_causal_chain(self, pid: str, message: dict) -> bool:
+        if self.causal_chain is None or message.get("round_id") != self.round_id:
+            raise ValueError("对局已切换，请重新打开推理桌")
+        player = self.active_player(pid)
+        if pid not in self.table_members:
+            raise ValueError("请先进入推理桌")
+        return self.causal_chain.edit(
+            message, {"id": pid, "name": player.name}, self.causal_sources(),
+        )
+
+    def archive_causal_chain(self) -> None:
+        if self.causal_chain and self.causal_chain.revision:
+            self.causal_review = self.causal_chain.public(self.causal_sources())
+        else:
+            self.causal_review = None
+        self.causal_chain = None
 
     def table_cards(self) -> dict[str, list[dict]]:
         cards = {"confirmed": [], "excluded": [], "pending": []}
@@ -1281,6 +1325,7 @@ class Room:
             self.free_hints_used += 1
         self.asks_used += cost
         p.hint_asks += cost
+        p.hints_taken += 1
         verb = "买了" if cost else "领取了"
         self._push("hint", f"{p.name} {verb}方向 {idx + 1}／{len(openers)}：{openers[idx]}", pid=pid, name=p.name)
         return self.snapshot()
@@ -1324,11 +1369,30 @@ class Room:
         first = store.first_puzzle_reveal(player.user_id, self.puzzle["id"])
         return self.puzzle.get("owner_id") == player.user_id or (first is not None and first != self.round_id)
 
+    def _record_puzzle_plays(self) -> None:
+        if not self.puzzle or self.practice or not self.round_id:
+            return
+        now = time.time()
+        digest = puzzle_quality.fingerprint(self.puzzle)
+        try:
+            store.record_puzzle_plays([
+                {"round_id": self.round_id, "user_id": p.user_id, "puzzle_id": self.puzzle["id"], "digest": digest,
+                 "solved": int(p.solved), "asks": p.asks, "hinted": int(bool(p.hints_taken)),
+                 "seconds": max(0, round(min(p.play_finished or now, p.offline_since or now) - p.play_started)),
+                 "gave_up": int(p.gave_up), "disputes": p.disputes}
+                for p in (*self.players.values(), *self.departed.values())
+                if not p.guest and not p.replay and p.play_started and
+                (p.asks or p.last_guess_at or p.hints_taken or p.disputes or p.has_progress or p.finished)
+            ])
+        except Exception:
+            log.exception("puzzle statistics failed room=%s", self.id)
+
     def _settle(self, ranked: bool = False) -> None:
         """结算未知答案时的有效参与，提前回大厅时已通关者仍正常结算。"""
         if self.settled or not self.puzzle or self.practice:
             return
         self.settled = True
+        self._record_puzzle_plays()
         events = award_events(self.history)
         self.round_awards = RoundAwards(self.round_id, self.puzzle["title"], events,
                                         status="queued" if events else "complete")
@@ -1407,6 +1471,7 @@ class Room:
             raise ValueError("先完成一次有效推理，再放弃并查看汤底")
         store.record_puzzle_reveals(self.puzzle["id"], [player.user_id], self.round_id)
         player.gave_up = True
+        player.play_finished = time.time()
         self._cancel_questions(player)
         player.guess_feedback = ""
         self._cancel_group_for(pid)
@@ -1421,6 +1486,7 @@ class Room:
         if self.phase == "lobby":
             return self.snapshot()
         self._settle()
+        self.archive_causal_chain()
         self.phase = "lobby"
         self.guest_round = False
         self.vote = None
@@ -1508,6 +1574,10 @@ class Room:
                 "ask_error": player.ask_error if self.phase == "playing" else "",
                 "questions": [question.public() for question in player.questions] if self.round_id else [],
                 "can_give_up": self.phase == "playing" and player.has_progress and not player.finished,
+                "can_rate": self.phase == "revealed" and not self.practice and self.puzzle is not None
+                and not player.guest and not player.replay and bool(
+                    player.asks or player.last_guess_at or player.hints_taken or player.disputes
+                    or player.has_progress or player.finished),
                 "voted_for": self.vote.ballots.get(pid) if self.vote else None,
                 "followed_clues": [seq for seq, followers in self.clue_followers.items() if pid in followers]}
 
@@ -1553,6 +1623,11 @@ class Room:
             "table": {"members": [pid for pid in self.order if pid in self.table_members],
                       "cards": self.table_cards()} if self.table_members else None,
             "history": self.history[-40:],
+            "causal_chain": (
+                self.causal_chain.public(self.causal_sources() if self.causal_chain.cards else {})
+                if self.causal_chain else None
+            ),
+            "causal_review": self.causal_review if self.phase == "lobby" else None,
             "notice": self.notice,
             "vote": self.vote.public() if self.vote else None,
             "next_cards": self.next_cards,
@@ -1612,6 +1687,8 @@ class GuidedRoom(Room):
 
     def _settle(self, ranked: bool = False) -> None:
         if self.guided_active:
+            if not self.settled:
+                self._record_puzzle_plays()
             self.settled = True
         else:
             super()._settle(ranked)

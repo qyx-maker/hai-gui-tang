@@ -45,6 +45,8 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 
+from . import puzzle_quality
+
 ROOT = Path(__file__).resolve().parent.parent
 
 PBKDF2_ROUNDS = 200_000
@@ -183,6 +185,35 @@ puzzles = Table(
     Column("warnings", JSON),   # 内容提示：死亡 / 超自然
     Column("source", String(16), nullable=False, default="builtin"),  # builtin | custom
     Column("created_at", Float, nullable=False),
+)
+
+puzzle_versions = Table(
+    "puzzle_versions", metadata,
+    Column("puzzle_id", String(40), primary_key=True),
+    Column("digest", String(64), primary_key=True),
+    Column("saved_at", Float, nullable=False),
+    Column("actor_id", Integer),
+    Column("content", JSON, nullable=False),
+    Column("ai_review", JSON),
+    Column("blind_test", JSON),
+    Column("submission", JSON),
+    Column("human_review", JSON),
+)
+
+puzzle_plays = Table(
+    "puzzle_plays", metadata,
+    Column("round_id", String(32), primary_key=True),
+    Column("user_id", Integer, primary_key=True),
+    Column("puzzle_id", String(40), nullable=False, index=True),
+    Column("digest", String(64), nullable=False),
+    Column("solved", Integer, nullable=False),
+    Column("asks", Integer, nullable=False),
+    Column("seconds", Integer, nullable=False),
+    Column("hinted", Integer, nullable=False),
+    Column("gave_up", Integer, nullable=False),
+    Column("disputes", Integer, nullable=False),
+    Column("rating", Integer),
+    Column("feedback", String(400)),
 )
 
 puzzle_reveals = Table(
@@ -978,6 +1009,145 @@ def record_puzzle_reveals(puzzle_id: str, user_ids: list[int], round_id: str) ->
                 c.execute(insert(puzzle_reveals).values(user_id=uid, puzzle_id=puzzle_id, first_round_id=round_id))
 
 
+def _insert_once(c, table, values, keys):
+    if c.dialect.name == "sqlite":
+        stmt = sqlite_insert(table).values(values).on_conflict_do_nothing(index_elements=keys)
+    else:
+        raw = mysql_insert(table).values(values)
+        stmt = raw.on_duplicate_key_update(**{keys[0]: table.c[keys[0]]})
+    c.execute(stmt)
+
+
+def _save_version(c, puzzle, actor_id=None):
+    digest = puzzle_quality.fingerprint(puzzle)
+    _insert_once(c, puzzle_versions, {
+        "puzzle_id": puzzle["id"], "digest": digest, "content": puzzle_quality.content(puzzle),
+        "saved_at": time.time(), "actor_id": actor_id,
+    }, ["puzzle_id", "digest"])
+    return digest
+
+
+def current_quality_status(rows: list[dict]) -> dict:
+    if not rows:
+        return {}
+    digests = {row["id"]: puzzle_quality.fingerprint(row) for row in rows}
+    version = puzzle_versions.c
+    with engine().connect() as c:
+        saved = c.execute(select(version.puzzle_id, version.digest, version.ai_review, version.submission, version.human_review)
+                          .where(version.puzzle_id.in_(digests))).mappings()
+        return {row["puzzle_id"]: {"ai_reviewed": bool(row["ai_review"]),
+                                  "submitted": bool(row["submission"]),
+                                  "review": (row["human_review"] or {}).get("approved")}
+                for row in saved if row["digest"] == digests[row["puzzle_id"]]}
+
+
+def puzzle_quality_record(puzzle_id: str) -> dict | None:
+    with engine().begin() as c:
+        puzzle = c.execute(select(puzzles).where(puzzles.c.id == puzzle_id).with_for_update()).mappings().first()
+        if not puzzle:
+            return None
+        digest = _save_version(c, puzzle)
+        history = _rows(c.execute(select(puzzle_versions).where(puzzle_versions.c.puzzle_id == puzzle_id)
+                                  .order_by(puzzle_versions.c.saved_at.desc())).all())
+    return {"puzzle": dict(puzzle), "digest": digest, "versions": history,
+            "stats": puzzle_statistics([puzzle_id]).get(puzzle_id)}
+
+
+def save_quality_result(puzzle_id: str, digest: str, column: str, value: dict) -> None:
+    if column not in ("ai_review", "blind_test", "submission", "human_review"):
+        raise ValueError("未知的验收记录")
+    with engine().begin() as c:
+        puzzle = c.execute(select(puzzles).where(puzzles.c.id == puzzle_id).with_for_update()).mappings().first()
+        if not puzzle or (current := _save_version(c, puzzle)) != digest:
+            raise ValueError("题目已更新，请重新打开当前版本")
+        key = and_(puzzle_versions.c.puzzle_id == puzzle_id, puzzle_versions.c.digest == current)
+        old = c.execute(select(puzzle_versions).where(key)).mappings().one()
+        if column == "submission" and (old["human_review"] or {}).get("approved"):
+            raise ValueError("该版本已经通过审核")
+        updates = {column: value}
+        if column == "submission":
+            updates["human_review"] = None
+        if column == "human_review" and value["approved"]:
+            if not puzzle_quality.check(puzzle)["passed"]:
+                raise ValueError("请先修复结构检查错误")
+            if puzzle["status"] == "hidden":
+                raise ValueError("题目已下架，请先恢复可见性")
+            if puzzle["source"] != "builtin" and not old["submission"]:
+                raise ValueError("请先提交此版本审核")
+        c.execute(update(puzzle_versions).where(key).values(**updates))
+        if column == "human_review" and value["approved"] and puzzle["source"] != "builtin":
+            c.execute(update(puzzles).where(puzzles.c.id == puzzle_id).values(status="active"))
+
+
+def approved_puzzles(*, recommended_only=False) -> list[dict]:
+    with engine().connect() as c:
+        rows = c.execute(select(puzzles, puzzle_versions.c.digest, puzzle_versions.c.ai_review,
+                                puzzle_versions.c.human_review)
+                         .join(puzzle_versions, puzzle_versions.c.puzzle_id == puzzles.c.id)
+                         .where(puzzles.c.status == "active", puzzle_versions.c.human_review.is_not(None))).mappings()
+        result = []
+        for row in rows:
+            human = row["human_review"] or {}
+            ai = row["ai_review"]
+            if (not human.get("approved") or not human.get("trial") or
+                row["digest"] != puzzle_quality.fingerprint(row)):
+                continue
+            is_recommended = puzzle_quality.recommended(ai)
+            if not recommended_only or is_recommended:
+                result.append({**row, "recommended": is_recommended,
+                               "quality_score": round(sum(ai["scores"].values()) / len(ai["scores"]), 1) if is_recommended else 0})
+    return result
+
+
+def is_published(puzzle: dict) -> bool:
+    if puzzle["status"] != "active" or puzzle["source"] == "builtin":
+        return False
+    digest = puzzle_quality.fingerprint(puzzle)
+    with engine().connect() as c:
+        review = c.scalar(select(puzzle_versions.c.human_review).where(
+            puzzle_versions.c.puzzle_id == puzzle["id"], puzzle_versions.c.digest == digest,
+        ))
+    return bool(review and review.get("approved") and review.get("trial"))
+
+
+def record_puzzle_plays(rows: list[dict]) -> None:
+    if rows:
+        with engine().begin() as c:
+            for row in rows:
+                _insert_once(c, puzzle_plays, row, ["round_id", "user_id"])
+
+
+def rate_puzzle(round_id: str, user_id: int, rating: int, feedback: str) -> bool:
+    with engine().begin() as c:
+        key = and_(puzzle_plays.c.round_id == round_id, puzzle_plays.c.user_id == user_id)
+        if not c.scalar(select(puzzle_plays.c.user_id).where(key)):
+            return False
+        c.execute(update(puzzle_plays).where(key).values(rating=rating, feedback=feedback))
+    return True
+
+
+def puzzle_statistics(ids: list[str]) -> dict:
+    if not ids:
+        return {}
+    plays = puzzle_plays.c
+    stmt = select(plays.puzzle_id, func.count().label("samples"),
+                  func.avg(plays.solved).label("completion_rate"), func.avg(plays.asks).label("average_questions"),
+                  func.avg(plays.seconds).label("average_seconds"), func.avg(plays.hinted).label("hint_rate"),
+                  func.avg(plays.gave_up).label("give_up_rate"), func.sum(plays.disputes).label("disputes"),
+                  func.avg(plays.rating).label("rating"), func.count(plays.rating).label("rating_count"),
+                  ).where(plays.puzzle_id.in_(ids)).group_by(plays.puzzle_id)
+    with engine().connect() as c:
+        return {row["puzzle_id"]: {key: float(value) if value is not None else None for key, value in row.items()
+                                  if key != "puzzle_id"} for row in c.execute(stmt).mappings()}
+
+
+def puzzle_feedback(puzzle_id: str) -> list[dict]:
+    with engine().connect() as c:
+        return _rows(c.execute(select(puzzle_plays.c.rating, puzzle_plays.c.feedback)
+                               .where(puzzle_plays.c.puzzle_id == puzzle_id, puzzle_plays.c.rating.is_not(None))
+                               .limit(50)).all())
+
+
 def seed_puzzles(items: list[dict], *, refresh_existing: bool = False) -> int:
     """按 ID 导入内置题。刷新只更新未被管理员编辑的内置题内容。"""
     eng = engine()
@@ -1000,6 +1170,7 @@ def seed_puzzles(items: list[dict], *, refresh_existing: bool = False) -> int:
                 if refresh_existing and current["source"] == "builtin" and any(
                     current[key] != value for key, value in content.items()
                 ):
+                    _save_version(c, current)
                     result = c.execute(update(puzzles).where(
                         puzzles.c.id == p["id"], puzzles.c.source == "builtin", ~edited,
                     ).values(**content))
@@ -1034,10 +1205,13 @@ def list_puzzles_for(user: dict, room: dict | None = None) -> list[dict]:
         scopes.append(puzzles.c.room_code == room["code"])
     if room is None or room["host_id"] == user["id"]:
         scopes.append(and_(puzzles.c.room_code.is_(None), puzzles.c.owner_id == user["id"]))
+    published = {p["id"]: p["digest"] for p in approved_puzzles() if p["source"] != "builtin"}
+    scopes.append(puzzles.c.id.in_(published))
     stmt = select(puzzles).where(or_(*scopes))
     with engine().connect() as c:
         rows = _rows(c.execute(stmt.order_by(puzzles.c.created_at)).all())
-    return [p for p in rows if can_use_puzzle(p, user, room)]
+    return [p for p in rows if (p["status"] == "active" and published.get(p["id"]) == puzzle_quality.fingerprint(p))
+            or can_use_puzzle(p, user, room)]
 
 
 def can_use_puzzle(p: dict | None, user: dict, room: dict | None = None) -> bool:
@@ -1045,6 +1219,8 @@ def can_use_puzzle(p: dict | None, user: dict, room: dict | None = None) -> bool
         return False
     if p["source"] == "builtin":
         return p["status"] == "active"
+    if is_published(p):
+        return True
     if not p["room_code"]:
         return p["owner_id"] == user["id"] and (room is None or room["host_id"] == user["id"])
     return bool(room and p["room_code"] == room["code"] and (
@@ -1052,17 +1228,17 @@ def can_use_puzzle(p: dict | None, user: dict, room: dict | None = None) -> bool
     ))
 
 
-def create_custom_puzzle(owner_id: int, data: dict) -> dict:
+def create_custom_puzzle(owner_id: int, data: dict, *, puzzle_id: str | None = None) -> dict:
     """自定义汤只进数据库，不动代码里的内置题库。默认私有，只有作者和管理员能选。"""
-    pid = "c" + secrets.token_hex(6)
+    pid = puzzle_id or "c" + secrets.token_hex(6)
     with engine().begin() as c:
         c.execute(
             insert(puzzles).values(
                 id=pid,
                 title=(data.get("title") or "无题")[:60],
-                type=data.get("type"),
-                flavor=data.get("flavor"),
-                difficulty=data.get("difficulty"),
+                type=(data.get("type") or "")[:40],
+                flavor=(data.get("flavor") or "")[:60],
+                difficulty=(data.get("difficulty") or "")[:16],
                 per_player=int(data.get("per_player") or 6),
                 surface=data["surface"],
                 truth=data["truth"],
@@ -1079,6 +1255,8 @@ def create_custom_puzzle(owner_id: int, data: dict) -> dict:
                 status=data.get("status") or "private",
                 owner_id=owner_id,
                 room_code=data.get("room_code"),
+                series=data.get("series"),
+                warnings=data.get("warnings") or [],
                 source="custom",
                 created_at=time.time(),
             )
@@ -1098,25 +1276,25 @@ _PUZZLE_EDITABLE = {
 }
 
 
-def update_puzzle(puzzle_id: str, data: dict, actor_id: int | None = None) -> dict | None:
+def update_puzzle(puzzle_id: str, data: dict, actor_id: int | None = None, *, expected: str | None = None) -> dict | None:
     allowed = {k: v for k, v in data.items() if k in _PUZZLE_EDITABLE and v is not None}
     if not allowed:
         return get_puzzle(puzzle_id)
     with engine().begin() as c:
+        current = c.execute(select(puzzles).where(puzzles.c.id == puzzle_id).with_for_update()).mappings().first()
+        if not current:
+            return None
+        if expected is not None and puzzle_quality.fingerprint(current) != expected:
+            raise ValueError("题目已更新，请重新打开当前版本")
+        _save_version(c, current, actor_id)
         c.execute(update(puzzles).where(puzzles.c.id == puzzle_id).values(**allowed))
+        _save_version(c, {**current, **allowed}, actor_id)
         c.execute(
             insert(audit_log).values(
                 at=time.time(), actor_id=actor_id, action="puzzle_update", detail=puzzle_id
             )
         )
     return get_puzzle(puzzle_id)
-
-
-def delete_puzzle(puzzle_id: str) -> bool:
-    with engine().begin() as c:
-        c.execute(delete(puzzle_reveals).where(puzzle_reveals.c.puzzle_id == puzzle_id))
-        res = c.execute(delete(puzzles).where(puzzles.c.id == puzzle_id))
-        return bool(res.rowcount)
 
 
 def set_puzzle_status(puzzle_id: str, status: str, actor_id: int | None = None) -> None:
@@ -1132,34 +1310,6 @@ def set_puzzle_status(puzzle_id: str, status: str, actor_id: int | None = None) 
 def get_puzzle(puzzle_id: str) -> dict | None:
     with engine().connect() as c:
         return _row(c.execute(select(puzzles).where(puzzles.c.id == puzzle_id)).first())
-
-
-def upsert_puzzle(p: dict) -> None:
-    """管理面板导入/更新一碗汤。"""
-    values = {
-        "id": p["id"],
-        "title": p["title"],
-        "type": p.get("type"),
-        "flavor": p.get("flavor"),
-        "difficulty": p.get("difficulty"),
-        "per_player": int(p.get("per_player") or 5),
-        "surface": p["surface"],
-        "truth": p["truth"],
-        "core": p["core"],
-        "facts": p["facts"],
-        "forbidden": p.get("forbidden") or [],
-        "openers": p.get("openers") or [],
-        "status": p.get("status", "active"),
-        "created_at": time.time(),
-    }
-    eng = engine()
-    with eng.begin() as c:
-        exists = c.scalar(select(func.count()).select_from(puzzles).where(puzzles.c.id == p["id"]))
-        if exists:
-            values.pop("created_at")
-            c.execute(update(puzzles).where(puzzles.c.id == p["id"]).values(**values))
-        else:
-            c.execute(insert(puzzles).values(**values))
 
 
 # ---------------- 初始化 ----------------

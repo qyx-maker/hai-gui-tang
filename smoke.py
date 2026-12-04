@@ -255,9 +255,9 @@ async def check_leaving() -> None:
     # 结束本局回大厅
     r2.end_round(y.id)
     snap = r2.snapshot()
-    assert snap["phase"] == "lobby" and snap["card"] is None
+    assert snap["phase"] == "lobby" and snap["card"]["id"] == "seven_minutes" and snap["round_id"] is None
     assert all(p["score"] == 0 and p["asks"] == 0 for p in snap["players"])
-    print("✓ 结束本局回大厅：阶段 / 汤 / 分数 / 进度全部重置")
+    print("✓ 结束本局回大厅：轮次 / 分数 / 进度已重置，上一碗公开卡片仍可看")
 
     # 掉线超时的座位被回收
     r2.leave(x.id, hard=False)

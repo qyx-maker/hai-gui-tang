@@ -12,13 +12,14 @@ export interface PuzzleCard {
   title: string;
   type: string;
   flavor: string;
-  difficulty: number;
+  difficulty: number | string;
   per_player: number;
   surface: string | string[];
   series: string;
   tone: "黑汤" | "红汤" | "清汤";
   tradition: string | null;
   mature: boolean;
+  votable?: boolean;
 }
 
 /** Player.public() */
@@ -48,6 +49,9 @@ export interface ClueRow {
   q: string;
   a: string;
   label: string;
+  text?: string;
+  to?: string;
+  activity?: string;
   n?: number;
   name?: string;
   delta?: number;
@@ -71,7 +75,7 @@ export interface Board {
   confirmed: string[];
   total: number;
   openers: string[];
-  openers_shown: number;
+  openers_shown: number[];
   clues: ClueRow[];
   clue_followers: Record<string, number>;
 }
@@ -86,6 +90,8 @@ export interface HistoryItem {
   n?: number;
   delta?: number;
   review?: unknown;
+  to?: string;
+  pid?: string;
 }
 
 /** 房间设置：房主可改，开局冻结到本局 */
@@ -95,12 +101,72 @@ export interface RoomSettings {
   ruleset: "standard" | "explore";
 }
 
+export interface MechanismState {
+  cases: Array<{ id: string; title: string; summary: string; min_players: number }>;
+  title: string;
+  surface: string | string[];
+  host_name: string;
+  role_label: string;
+  roles: Array<{ id: string; label: string }>;
+  holders: Record<string, string>;
+  objects: Array<{ id: string; label: string; text: string }>;
+  timeline: Array<{ id: string; label: string }>;
+  pending: string[];
+  ending_button: string;
+  explain_ending: boolean;
+  outcome: string | null;
+  reveal: string;
+  clue_followers: Record<string, number>;
+}
+
+export const causalStages = [
+  { key: "cause", name: "起因" },
+  { key: "action", name: "行动" },
+  { key: "mechanism", name: "机制" },
+  { key: "outcome", name: "结果" },
+] as const;
+
+export type CausalStage = typeof causalStages[number]["key"];
+type Contributor = { id: string; name: string };
+
+export interface EvidenceCard {
+  seq: number;
+  text: string;
+  verdict: string;
+  stage: CausalStage | null;
+  valid: boolean;
+  finder: Contributor;
+  added_by: Contributor;
+  organized_by: Contributor | null;
+}
+
+interface CausalVersion {
+  cards: EvidenceCard[];
+  links: Array<{ source: number; target: number; reason: string; by: Contributor }>;
+  contributions: Array<Contributor & { found: number; added: number; organized: number; linked: number }>;
+}
+
+export interface CausalChain extends CausalVersion {
+  title: string;
+  revision: number;
+  submission: (CausalVersion & { revision: number; by: Contributor }) | null;
+}
+
+export type CausalEdit =
+  | { action: "add" | "remove"; seq: number }
+  | { action: "stage"; seq: number; stage: CausalStage | null }
+  | { action: "link"; source: number; target: number; reason: string }
+  | { action: "unlink"; source: number; target: number }
+  | { action: "submit" };
+
 /** Room.snapshot() */
 export interface GameState {
   room: string;
   round_id: string;
   phase: Phase;
   guest_round: boolean;
+  mechanism?: MechanismState;
+  guided?: { step: number; total: number; opening: string; recommendation?: PuzzleCard | null };
   host: string;
   card: PuzzleCard | null;
   ambience: string | null;
@@ -120,10 +186,12 @@ export interface GameState {
   round_awards: unknown;
   board: Board | null;
   table: { members: string[]; cards: TableCards } | null;
+  causal_chain?: CausalChain | null;
+  causal_review?: CausalChain | null;
   history: HistoryItem[];
   notice: string;
-  vote: unknown;
-  next_cards: unknown;
+  vote: { id: string; expires_at: number; eligible: number; voted: number; counts: Record<string, number> } | null;
+  next_cards: Array<{ id: string; title: string; summary: string; seen: number; min_players?: number }>;
   reviews: HistoryItem[];
 }
 

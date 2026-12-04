@@ -8,6 +8,7 @@ import uuid
 from dataclasses import dataclass
 from hashlib import sha256
 
+from .causal_chain import CausalChain
 from . import host, store
 from .awards import RoundAwards, award_events
 from .game import QuestionProgress, Room, table_question_key
@@ -96,6 +97,7 @@ class MechanismRoom(Room):
         self.case = case
         self.phase = "playing"
         self.round_id = uuid.uuid4().hex
+        self.causal_chain = CausalChain(case.title)
         for player in self.players.values():
             player.questions.clear()
         solution = [step.id for step in case.ending.timeline]
@@ -109,6 +111,7 @@ class MechanismRoom(Room):
         self._require_host(pid)
         if self.phase != "revealed":
             raise ValueError("请先完成交接，或结束本局并揭底")
+        self.archive_causal_chain()
         self.phase = "lobby"
         self.round_id = None
         self.history.clear()
@@ -404,6 +407,15 @@ class MechanismRoom(Room):
         if self.phase == "revealed":
             state["round_review"] = self.full_review
         return state
+
+    def causal_sources(self) -> dict[int, dict]:
+        return {
+            row["seq"]: {
+                "seq": row["seq"], "text": row["text"], "verdict": "共享证物",
+                "finder": {"id": row["finder_pid"], "name": row["finder_name"]},
+            }
+            for row in self.history if row.get("evidence_id") and not row.get("to")
+        }
 
     def table_cards(self) -> dict[str, list[dict]]:
         confirmed, pending = [], {}

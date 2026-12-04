@@ -133,6 +133,14 @@ for name in app.js style.css; do
     hash=$(sha256sum "$source_dir/web/$name" | awk '{print $1}')
     https_get "/static/$name?v=${hash:0:16}" | sha256sum | awk -v hash="$hash" '$1 == hash {ok=1} END {exit !ok}'
 done
+preview=$(https_get /preview/)
+preview_hash=$(./dc compose exec -T app sha256sum /app/frontend/dist/index.html | awk '{print $1}')
+https_get /preview/ | sha256sum | awk -v hash="$preview_hash" '$1 == hash {ok=1} END {exit !ok}'
+assets=$(printf '%s\n' "$preview" | grep -Eo '/preview/assets/[[:alnum:]_.-]+')
+while IFS= read -r asset; do
+    hash=$(./dc compose exec -T app sha256sum "/app/frontend/dist/assets/${asset##*/}" | awk '{print $1}')
+    https_get "$asset" | sha256sum | awk -v hash="$hash" '$1 == hash {ok=1} END {exit !ok}'
+done <<< "$assets"
 ./dc compose ps
 trap - EXIT INT TERM
 printf '已发布：%s\n源码：%s\n回滚配置：%s/compose.yaml\n' "$sha" "$source_dir" "$backup"
