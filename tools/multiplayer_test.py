@@ -344,10 +344,41 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         assert st_a["phase"] == "playing" and st_a["card"]["surface"], st_a
         print("✓ 玩家也进入 playing，并拿到汤面")
 
-        # 旧揭底协议也只能尝试个人放弃，房主身份不会解锁汤底。
-        await wo.send(json.dumps({"type": "reveal"}))
+        # 个人结束需要确认，房主身份不会解锁汤底。
+        round_id = st_a["round_id"]
+        await wo.send(json.dumps({"type": "conclude", "round_id": round_id}))
         msg = await recv_until(wo, "error", timeout=10)
-        assert "有效推理" in str(msg), msg
+        assert "请确认" in str(msg), msg
+
+        async def theory_state(ws, condition):
+            async with asyncio.timeout(8):
+                while True:
+                    packet = await recv_until(ws, "state")
+                    assert "私密版本一" not in str(packet["state"])
+                    if condition(packet):
+                        return packet
+
+        async def submit_theory(text, public=False):
+            await wa.send(json.dumps({"type": "theory_submit", "round_id": round_id, "text": text, "public": public}))
+
+        await submit_theory("私密版本一")
+        packet = await theory_state(wa, lambda m: len(m["private"]["theories"]) == 1)
+        assert packet["private"]["theories"][0]["text"] == "私密版本一"
+        assert packet["state"]["asks_used"] == 0 and packet["private"]["can_submit_theory"]
+        await wb.send(json.dumps({"type": "resync"}))
+        packet = await theory_state(wb, lambda m: m["state"]["round_id"] == round_id)
+        assert "私密版本一" not in str(packet) and not packet["private"]["theories"]
+        await submit_theory("全桌版本二", True)
+        packet = await theory_state(wb, lambda m: len(m["state"]["theories"]) == 1)
+        assert packet["state"]["theories"][0]["version"] == 2
+        assert packet["state"]["theories"][0]["text"] == "全桌版本二" and not packet["private"]["theories"]
+        await wa.close()
+        wa, resumed_pid = await connect(ta)
+        assert resumed_pid == id_a
+        await wa.send(json.dumps({"type": "enter", "room": room}))
+        packet = await theory_state(wa, lambda m: len(m["private"]["theories"]) == 2)
+        assert [entry["text"] for entry in packet["private"]["theories"]] == ["私密版本一", "全桌版本二"]
+        print("✓ 无问数提交、私密与公开版本隔离、断线重连恢复")
 
         # 甲的第一问挂起，乙的快问先返回，甲仍可用同一个连接提交第二问。
         asker, solver, spectator = wa, wb, wo
@@ -360,8 +391,11 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         assert "第一条慢问" not in json.dumps(msg["state"], ensure_ascii=False)
         await solver.send(json.dumps({"type": "ask", "text": "另一人的快问"}))
         async with asyncio.timeout(8):
-            while not (msg := await recv_until(solver, "state"))["private"]["can_give_up"]:
-                pass
+            while True:
+                msg = await recv_until(solver, "state")
+                if any(q["text"] == "另一人的快问" and q["status"] == "answered"
+                       for q in msg["private"]["questions"]):
+                    break
         assert msg["private"]["pending_asks"] == 0 and msg["state"]["asks_pending"] == 1
         fast, = msg["private"]["questions"]
         assert fast["text"] == "另一人的快问" and fast["status"] == "answered"
@@ -466,12 +500,15 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         print("✓ 推理桌独立进出，自动整理确认、排除及待验证问答，不消耗问数")
 
         assert msg["private"]["reveal"] is None
-        await asker.send(json.dumps({"type": "give_up"}))
+        await asker.send(json.dumps({"type": "conclude", "round_id": round_id, "confirmed": True,
+                                     "text": "只给自己的结案版本"}))
         async with asyncio.timeout(8):
             while not (msg := await recv_until(asker, "state"))["private"]["reveal"]:
                 pass
         assert msg["state"]["phase"] == "playing" and msg["private"]["round_review"] is None
         assert "reveal" not in msg["state"]
+        assert msg["private"]["theories"][-1]["text"] == "只给自己的结案版本"
+        assert "只给自己的结案版本" not in str(msg["state"])
 
         await solver.send(json.dumps({"type": "guess", "text": "这是私下提交的完整答案"}))
         async with asyncio.timeout(8):
@@ -491,13 +528,14 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         review = summary["private"]["round_review"]
         assert review["story"] and any(entry["name"] == ADMIN for entry in review["clues"]), review
         assert "私下提交的完整答案" not in str(review)
-        print("✓ 放弃者和通关者各自看到汤底，旁观者在结算后仍不收到汤底")
+        print("✓ 结束者和通关者各自看到汤底，旁观者在结算后仍不收到汤底")
 
         await wo.send(json.dumps({"type": "end"}))
         async with asyncio.timeout(8):
             while (msg := await recv_until(spectator, "state"))["state"]["phase"] != "lobby":
                 assert "reveal" not in msg["state"] and msg["private"]["reveal"] is None
         assert msg["state"]["table"] is None
+        assert msg["state"]["theories"] == [] and msg["private"]["theories"] == []
         assert msg["private"]["reveal"] is None
         print("✓ 房主不能强制公开汤底，回大厅也不会泄露")
 

@@ -39,6 +39,8 @@ export interface PlayerPublic {
   watching: boolean;
   solved: boolean;
   gave_up: boolean;
+  concluded?: boolean;
+  theory_submitted?: boolean;
   chat_color: string;
 }
 
@@ -159,6 +161,16 @@ export type CausalEdit =
   | { action: "unlink"; source: number; target: number }
   | { action: "submit" };
 
+export interface TheorySubmission {
+  author_id: string;
+  author_name: string;
+  text: string;
+  round_id: string;
+  version: number;
+  submitted_at: number;
+  public: boolean;
+}
+
 /** Room.snapshot() */
 export interface GameState {
   room: string;
@@ -189,6 +201,7 @@ export interface GameState {
   causal_chain?: CausalChain | null;
   causal_review?: CausalChain | null;
   history: HistoryItem[];
+  theories?: TheorySubmission[];
   notice: string;
   vote: { id: string; expires_at: number; eligible: number; voted: number; counts: Record<string, number> } | null;
   next_cards: Array<{ id: string; title: string; summary: string; seen: number; min_players?: number }>;
@@ -213,6 +226,10 @@ export interface RoomPublic {
 export interface PrivateView {
   questions: ClueRow[];
   can_give_up: boolean;
+  can_submit_theory?: boolean;
+  can_conclude?: boolean;
+  theory_submitted?: boolean;
+  theories?: TheorySubmission[];
   asks_available: number;
 }
 

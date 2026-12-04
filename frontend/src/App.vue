@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import {
   S, boot, phase, leaveRoom, talk, ask, guess, useHint, endRound, followClue,
-  setReady, setSettings, setGuestsAllowed, reviewAnswer, groupAnswer, giveUp, watchRound, unwatch,
+  setReady, setSettings, setGuestsAllowed, reviewAnswer, groupAnswer, submitTheory, concludeTheory, watchRound, unwatch,
   throwPrank, reflectPrank, washPrank, slapTable, togglePranks, send, replyGroupAnswer, setDeductionTable,
 } from './store'
 import LoginView from './LoginView.vue'
@@ -98,7 +98,8 @@ function vote(puzzleId: string) {
       @end="endRound"
       @leave="leaveRoom"
       @review="reviewAnswer"
-      @give-up="giveUp"
+      @submit-theory="submitTheory"
+      @conclude-theory="concludeTheory"
       @throw="(id: string, cost: number, power: number) => throwPrank(id, cost, power)"
       @reflect="reflectPrank"
       @wash="washPrank"

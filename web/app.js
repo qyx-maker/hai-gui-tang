@@ -2008,7 +2008,7 @@
         );
       } else {
         const reasons = {
-          gave_up: "本局已放弃，排位场次保持不变。",
+          gave_up: "已结束个人推理。",
           guest: "访客积分仅在本局显示。",
           guest_round: "本桌有访客，已保存普通战绩。",
           replay: "已知汤底或作者复玩，本次只计局内积分。",
@@ -2646,7 +2646,7 @@
       if (S.me && r.id === S.me.id) nm.appendChild(el("span", "me", "我"));
       li.appendChild(nm);
       li.appendChild(
-        el("span", r.solved ? "st solved" : "st", r.solved ? "已通关" : r.gave_up ? "已放弃" : !r.online ? "未连接房间" : r.watching ? "旁观" : `${r.hits}中/${r.asks}问`)
+        el("span", r.solved ? "st solved" : "st", r.solved ? "已通关" : r.gave_up ? "已结束推理" : !r.online ? "未连接房间" : r.watching ? "旁观" : `${r.hits}中/${r.asks}问`)
       );
       li.appendChild(el("span", "sc", String(r.score)));
       li.onclick = () => {
@@ -3058,7 +3058,7 @@
     $("#surfaceDraftLabel").textContent = S.surfaceQuote ? `汤面 · ${S.surfaceQuote.text}` : "";
     const giveUp = $("#giveUpBtn");
     giveUp.disabled = !S.privateRound.can_give_up;
-    giveUp.textContent = S.giveUpTimer ? "确认放弃（本局不计战绩）" : "放弃并看汤底";
+    giveUp.textContent = S.giveUpTimer ? "确认查看（之后只能旁观）" : "结束我的推理并查看真相";
     $("#answerTeammates").hidden = true;
     if (!playing) return;
 
@@ -3068,7 +3068,7 @@
     line.innerHTML = "";
 
     if (!canPlay) {
-      line.appendChild(el("b", "", seat?.solved ? "你已通关，留在房间观战。" : seat?.gave_up ? "你已放弃，留在房间观战。" : "你在旁观这一局。"));
+      line.appendChild(el("b", "", seat?.solved ? "你已通关，留在房间观战。" : seat?.gave_up ? "你已结束个人推理，留在房间观战。" : "你在旁观这一局。"));
       return;
     }
 
@@ -3079,7 +3079,7 @@
       $("#askBtn").disabled = blocked || !S.roomReady;
       $("#askInput").placeholder = compactRoom.matches ? "说说你的思路" : "说说你的思路，比如「这两条线索可能是一回事」";
       $("#askBtn").textContent = "讨论";
-      $("#guessBtn").textContent = "交答案";
+      $("#guessBtn").textContent = "尝试完整通关";
       $("#groupToggle").hidden = true;
       $("#talkBtn").textContent = "← 回到提问";
       return;
@@ -3112,7 +3112,7 @@
     $("#groupToggle").hidden = !teammates.length;
     $("#groupToggle").setAttribute("aria-pressed", String(group));
     $("#askBtn").textContent = group ? "发给队友确认" : guessing ? "单独提交" : "提问";
-    $("#guessBtn").textContent = guessing ? "回到提问" : "交答案";
+    $("#guessBtn").textContent = guessing ? "回到提问" : "尝试完整通关";
     $("#talkBtn").textContent = "讨论";
     if (group) {
       const panel = $("#answerTeammates");

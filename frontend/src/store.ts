@@ -393,9 +393,14 @@ export function replyGroupAnswer(id: string, accept: boolean) {
   return send({ type: 'group_answer_reply', id, accept })
 }
 
-/** 完成一次有效推理后可以放弃看汤底 */
-export function giveUp() {
-  return send({ type: 'give_up' })
+export function submitTheory(text: string, isPublic: boolean) {
+  return send({ type: 'theory_submit', round_id: S.state?.round_id, text, public: isPublic })
+}
+
+export function concludeTheory(text: string, isPublic: boolean) {
+  return send({
+    type: 'conclude', round_id: S.state?.round_id, text, public: isPublic, confirmed: true,
+  })
 }
 
 export function watchRound() {

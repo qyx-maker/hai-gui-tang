@@ -25,6 +25,7 @@ EXPECTED_UNUSED = {
     "remove_guest": "不做移除访客，访客自行离开或到期",
     "resync": "重连走 enter",
     "reveal": "give_up 的兼容别名",
+    "give_up": "经典界面的个人结束操作",
 }
 
 

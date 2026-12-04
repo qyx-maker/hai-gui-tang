@@ -110,7 +110,7 @@
           <ul>
             <li><strong>提问通关</strong>　你本人累计问出所有必解点，就会自动通关。</li>
             <li><strong>交答案</strong>　点「交答案」，把关键事件和因果整理成完整推理。想组队时，先邀队友确认同一份答案。</li>
-            <li><strong>看汤底</strong>　通关后会私下看到汤底。有效参与后也可主动放弃并查看，之后仍能在房里观战。</li>
+            <li><strong>看汤底</strong>　通关或主动结束个人推理后可私下查看，之后留在房里观战。</li>
           </ul>
         </article>
         <article class="tutorial-step" hidden>
@@ -205,7 +205,7 @@
       <h3 id="pzParamsTitle">完整出题稿</h3>
       <label for="pzSurface">汤面 · 玩家开局看到</label>
       <textarea id="pzSurface" rows="4" maxlength="600"></textarea>
-      <label for="pzTruth">汤底 · 玩家通关或放弃后可见</label>
+      <label for="pzTruth">汤底 · 玩家通关或结束个人推理后可见</label>
       <textarea id="pzTruth" rows="5" maxlength="4000"></textarea>
       <div id="pzImportKeys">
         <label for="pzKeyText">通关点 · 一到两条，每行一条</label>
@@ -605,9 +605,9 @@
       <button id="starterOpen" class="ghost" type="button" hidden>怎么开口？</button>
       <button id="prankOpen" class="ghost" type="button" hidden>丢大便</button>
       <button id="tableSlap" class="ghost" type="button" hidden>拍桌</button>
-      <button id="guessBtn" class="ghost">交答案</button>
+      <button id="guessBtn" class="ghost">尝试完整通关</button>
       <button id="groupToggle" class="ghost" aria-pressed="false" hidden>邀请队友</button>
-      <button id="giveUpBtn" class="ghost" title="完成一次有效推理后可用">放弃并看汤底</button>
+      <button id="giveUpBtn" class="ghost">结束我的推理并查看真相</button>
       <span class="dim small">Enter 发送 · Shift+Enter 换行</span>
     </div>
   </footer>

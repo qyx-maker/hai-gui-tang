@@ -7,7 +7,8 @@ import SoupRating from "../components/SoupRating.vue";
 import CausalReview from "../components/CausalReview.vue";
 import DeductionTable from "./DeductionTable.vue";
 import CoverArt from "../components/CoverArt.vue";
-import type { GameState, Me } from "../types/game";
+import TheoryPanel from "../components/TheoryPanel.vue";
+import type { GameState, Me, PlayerPublic } from "../types/game";
 import { surfaceLines } from "../lib/format";
 
 const props = defineProps<{
@@ -28,7 +29,8 @@ const emit = defineEmits<{
   (e: "end"): void;
   (e: "leave"): void;
   (e: "review", seq: number): void;
-  (e: "give-up"): void;
+  (e: "submit-theory", text: string, isPublic: boolean): void;
+  (e: "conclude-theory", text: string, isPublic: boolean): void;
   (e: "throw", targetId: string, cost: number, power: number): void;
   (e: "reflect", flightId: string): void;
   (e: "wash"): void;
@@ -104,11 +106,13 @@ const canPlay = computed(() => !revealed.value && !myseat.value.watching && !mys
 const canInput = computed(() => canPlay.value && !uncovered.value && props.online !== false);
 const groupProposal = computed(() => canPlay.value && !groupExpired.value ? props.priv?.group_answer : null);
 
-function playerNote(p: any) {
+function playerNote(p: PlayerPublic) {
   if (p.solved) return "已通关";
+  if (p.concluded || p.gave_up) return "已结束推理 · 旁观中";
   if (p.watching) return "旁观中";
-  if (p.gave_up) return "已放弃";
-  return `${p.asks} 问 · ${p.hits} 钉住`;
+  if (revealed.value) return "本局已结束";
+  if (p.theory_submitted || (p.id === props.me.id && props.priv?.theory_submitted)) return "已提交想法 · 继续推理";
+  return `推理中 · ${p.asks} 问 · ${p.hits} 钉住`;
 }
 
 function submit() {
@@ -294,7 +298,7 @@ const reviewLabel = (r?: string | null) => {
           <CausalReview v-if="revealed && !tableOpen" :chain="state.causal_chain" :tone="state.card?.tone" />
 
           <section v-if="priv?.reveal" class="panel reveal">
-            <h2>汤底</h2>
+            <h2>{{ revealed ? "汤底" : "汤底 · 仅自己可见" }}</h2>
             <p>{{ priv.reveal.truth }}</p>
             <p v-if="priv.reveal.core && priv.reveal.core !== priv.reveal.truth" class="dim">{{ priv.reveal.core }}</p>
           </section>
@@ -312,6 +316,17 @@ const reviewLabel = (r?: string | null) => {
           <p v-if="priv?.guess_feedback" class="feedback">
             <Icon name="crown" :size="12" /> {{ priv.guess_feedback }}
           </p>
+
+          <TheoryPanel
+            v-if="state.theories"
+            :mine="priv.theories ?? []"
+            :shared="state.theories"
+            :can-submit="priv.can_submit_theory === true"
+            :can-conclude="priv.can_conclude === true"
+            :online="online !== false"
+            @submit="(text, isPublic) => emit('submit-theory', text, isPublic)"
+            @conclude="(text, isPublic) => emit('conclude-theory', text, isPublic)"
+          />
 
           <div v-if="incoming" class="prank-incoming">
             <span class="p-mark">💩</span>
@@ -353,7 +368,7 @@ const reviewLabel = (r?: string | null) => {
                 ref="input"
                 v-model="draft"
                 :disabled="!canInput"
-                :placeholder="mode === 'guess' ? '写出你的推理，答全关键事实就算通关' : mode === 'talk' ? '和同桌说点什么' : '请输入你的问题（建议使用是 / 否问句，简洁明确）'"
+                :placeholder="mode === 'guess' ? '可选挑战：写出完整推理，覆盖全部关键事实即可通关' : mode === 'talk' ? '和同桌说点什么' : '请输入你的问题（建议使用是 / 否问句，简洁明确）'"
                 :maxlength="mode === 'talk' ? 200 : mode === 'ask' ? 400 : 1000"
                 @keydown.enter="!$event.isComposing && ($event.preventDefault(), submit())"
               />
@@ -362,12 +377,12 @@ const reviewLabel = (r?: string | null) => {
 
             <div class="ask-actions">
               <div class="compose-modes" role="group" aria-label="输入方式">
-                <button v-for="option in ([['ask', '提问'], ['talk', '发言'], ['guess', '交答']] as const)"
+                <button v-for="option in ([['ask', '提问'], ['talk', '发言'], ['guess', '尝试完整通关']] as const)"
                   :key="option[0]" type="button" class="btn" :aria-pressed="mode === option[0]"
                   @click="mode = option[0]; input?.focus()">{{ option[1] }}</button>
               </div>
               <button class="btn primary" :disabled="!canInput || !draft.trim() || (mode === 'ask' && asksLeft === 0)" @click="submit">
-                {{ mode === "guess" ? "提交推理" : mode === "talk" ? "发送发言" : "发送问题" }}
+                {{ mode === "guess" ? "提交完整答案" : mode === "talk" ? "发送发言" : "发送问题" }}
               </button>
               <button class="btn" :disabled="hinting || hintExhausted || online === false || (asksLeft !== null && asksLeft < state.hint_cost)" @click="hint">
                 <Icon name="bulb" :size="14" /> {{ hintExhausted ? "方向已领完" : `提示（${state.hint_cost ? state.hint_cost + " 问" : "免费"}）` }}
@@ -379,7 +394,6 @@ const reviewLabel = (r?: string | null) => {
                 💩 丢大便（{{ pranks.throw_cost }} 问）
               </button>
               <button v-if="pranksOn" class="mini-act" @click="emit('slap')">✋ 拍桌</button>
-              <button v-if="priv?.can_give_up" class="mini-act warn" @click="emit('give-up')">放弃并看汤底</button>
               <button v-if="!myseat.watching && !myseat.solved && !myseat.gave_up" class="mini-act" @click="emit('watch')">先旁观</button>
             </div>
           </footer>

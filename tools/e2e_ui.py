@@ -262,8 +262,9 @@ async def main():
         await cdp.shot("06-hint-limit.png")
 
         # ---------- 8. 交答 ----------
+        await click_text(cdp, ".compose-modes button", "尝试完整通关")
         await type_into(cdp, ".ask-bar input", "管理员把两条鱼拼成了一条。")
-        await click_text(cdp, ".ask-actions button", "提交推理")
+        await click_text(cdp, ".ask-actions button", "提交完整答案")
         await asyncio.sleep(5.0)
         fb = await cdp.js("document.querySelector('.feedback')?.textContent.trim() ?? ''")
         check("交答有主持人反馈", bool(fb), fb)

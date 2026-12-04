@@ -57,6 +57,7 @@ GUEST_RECONNECT_TIMEOUT = 180
 GUEST_ACTIONS = {
     "ask", "talk", "judge_talk", "guess", "group_answer", "group_answer_reply", "hint", "reveal", "give_up",
     "vote_soup", "next_suggest", "next_vote", "review_answer", "clue_follow", "table_presence",
+    "theory_submit", "conclude",
     "causal_chain", "watch", "unwatch", "leave", "resync", "ping", "table_slap", "prank_throw", "prank_wash", "prank_reflect",
     "mechanism_role", "mechanism_inspect", "mechanism_share", "mechanism_timeline", "mechanism_talk",
     "mechanism_follow", "mechanism_ask", "mechanism_submit",
@@ -1933,6 +1934,15 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                         "type": "prank_action", "round_id": room.round_id,
                         "action": "wash", "target": action["name"], "target_id": pid,
                     })
+                elif kind == "theory_submit":
+                    public = msg.get("public", False)
+                    room.submit_theory(pid, msg.get("round_id"), msg.get("text"), public)
+                    await broadcast(room, only=None if public else pid)
+                elif kind == "conclude":
+                    if msg.get("confirmed") is not True:
+                        raise ValueError("请确认结束个人推理并查看汤底")
+                    room.conclude(pid, msg.get("round_id"), msg.get("text", ""), msg.get("public", False))
+                    await broadcast(room)
                 elif kind in ("give_up", "reveal"):
                     room.give_up(pid)
                     await broadcast(room)

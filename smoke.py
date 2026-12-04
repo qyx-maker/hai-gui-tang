@@ -662,12 +662,8 @@ async def check_private_completion() -> None:
     room = Room("completion")
     a, b, c, d = [room.join(store.create_user(name, "test-pass-123", status="active"), name) for name in names]
     room.start(a.id, "seven_minutes")
-    try:
-        room.give_up(a.id)
-    except ValueError as err:
-        assert "有效推理" in str(err)
-    else:
-        raise AssertionError("开局直接暴露了汤底")
+    assert room.private_state(a.id)["can_conclude"]
+    assert room.private_state(a.id)["reveal"] is None
     def answer(fact, repeat=False):
         return {"answer": "是", "score": 3, "repeat": repeat, "new_facts": [fact], "split": "", "comment": "", "coach": ""}
 
@@ -728,9 +724,9 @@ async def check_private_completion() -> None:
 
 
 async def check_give_up() -> None:
-    uid = store.create_user("主动放弃", "test-pass-123", status="active")
+    uid = store.create_user("主动结束", "test-pass-123", status="active")
     room = Room("give-up")
-    player = room.join(uid, "主动放弃")
+    player = room.join(uid, "主动结束")
     room.start(player.id, "seven_minutes")
     with patch.object(host, "judge_guess", AsyncMock(return_value={"matched": ["f4"]})):
         await room.guess(player.id, "只猜中一半")
@@ -738,12 +734,13 @@ async def check_give_up() -> None:
     room.give_up(player.id)
     assert room.phase == "revealed" and player.gave_up and not player.solved
     assert room.private_state(player.id)["reveal"]
-    assert store.player_profile(uid)["rounds"] == store.player_profile(uid)["rank_rounds"] == 0
+    assert store.player_profile(uid)["rounds"] == store.player_profile(uid)["rank_rounds"] == 1
+    assert room.private_state(player.id)["round_result"]["breakdown"]["completion"] == 0
     room.leave(player.id, hard=True)
     assert room.join(uid, player.name).gave_up and room.private_state(player.id)["reveal"]
     room.start(player.id, "seven_minutes")
     assert room.private_state(player.id)["replay"] and room.private_state(player.id)["reveal"] is None
-    print("✓ 已参与才可放弃、放弃不入战绩、同局重连可恢复汤底")
+    print("✓ 主动结束保留已经获得的贡献、无通关奖励、同局重连可恢复汤底")
 
 
 def check_import_analysis() -> None:

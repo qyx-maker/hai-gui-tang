@@ -60,6 +60,20 @@ class QuestionProgress:
         return row
 
 
+@dataclass(frozen=True)
+class TheorySubmission:
+    author_id: str
+    author_name: str
+    text: str
+    round_id: str
+    version: int
+    submitted_at: float
+    public: bool
+
+    def snapshot(self) -> dict:
+        return vars(self).copy()
+
+
 @dataclass
 class Player:
     id: str            # "u<user_id>"
@@ -84,6 +98,7 @@ class Player:
     last_guess_at: float = 0.0
     solved: bool = False
     gave_up: bool = False
+    theories: list[TheorySubmission] = field(default_factory=list)
     has_progress: bool = False
     replay: bool = False
     personal_facts: set[str] = field(default_factory=set)
@@ -112,8 +127,12 @@ class Player:
         return self.user_id < 0
 
     @property
+    def concluded(self) -> bool:
+        return self.gave_up  # 兼容经典客户端及题库的旧字段
+
+    @property
     def finished(self) -> bool:
-        return self.solved or self.gave_up
+        return self.solved or self.concluded
 
     def track_question(self, text: str, reply: dict | None, quote: dict | None,
                        retry_id: str | None = None, *, discussion_refs: tuple[dict, ...] = ()) -> QuestionProgress:
@@ -143,6 +162,8 @@ class Player:
             "watching": self.watching,
             "solved": self.solved,
             "gave_up": self.gave_up,
+            "concluded": self.concluded,
+            "theory_submitted": any(theory.public for theory in self.theories),
             "chat_color": self.chat_color,
         }
 
@@ -498,6 +519,7 @@ class Room:
             p.watching = False
             p.solved = False
             p.gave_up = p.has_progress = False
+            p.theories.clear()
             p.replay = self._already_knows(p)
             p.personal_facts.clear()
             p.ranked_facts.clear()
@@ -686,7 +708,7 @@ class Room:
         if self.phase != "playing" or player is None or not player.online:
             raise ValueError("现在不在对局中")
         if player.finished:
-            raise ValueError("你已通关，可以旁观剩余对局" if player.solved else "你已放弃，只能旁观本局")
+            raise ValueError("你已通关，可以旁观剩余对局" if player.solved else "你已结束个人推理，只能旁观本局")
         if player.watching:
             raise ValueError("你正在旁观，点「回来玩」后才能参与")
         return player
@@ -719,7 +741,7 @@ class Room:
         if any(p.finished for p in (*self.players.values(), *self.departed.values())) and all(
             p.finished or p.watching for p in self.players.values()
         ):
-            self._reveal("本局解谜结束")
+            self._reveal("本桌推理已结束")
 
     def _message_reference(self, seq: int, *, only_answer: bool = False) -> dict:
         if self.practice or type(seq) is not int:
@@ -1199,7 +1221,7 @@ class Room:
                 for player in players:
                     player.has_progress |= bool(matched)
                     player.guess_feedback = (
-                        f"命中 {len(matched)}/{len(keys)} 个通关点，梳理一下因果再试。"
+                        f"本次覆盖 {len(matched)}/{len(keys)} 个通关点。可以继续探索，或结束个人推理。"
                     )
 
     async def talk(self, pid: str, text: str, reply_to: int | None = None, surface_quote: dict | None = None) -> dict:
@@ -1404,16 +1426,13 @@ class Room:
         for p in (*self.players.values(), *self.departed.values()):
             result = {
                 "round_id": self.round_id, "title": self.puzzle["title"], "score": p.score,
-                "solved": p.solved, "status": "unavailable",
+                "solved": p.solved, "concluded": p.concluded, "status": "unavailable",
                 "assist_score": p.assist_score,
             }
             self.round_results[p.id] = result
             try:
                 if p.guest:
                     result["status"] = "guest"
-                    continue
-                if p.gave_up:
-                    result["status"] = "gave_up"
                     continue
                 if p.replay or self._already_knows(p):
                     result["status"] = "replay"
@@ -1423,7 +1442,7 @@ class Room:
                     continue
                 breakdown = contribution_breakdown(
                     len(p.ranked_facts), len(keys), p.question_quality, p.talk_score + p.assist_score, p.completion_bonus,
-                ) if not self.guest_round and (ranked or p.solved) else None
+                ) if not self.guest_round and (ranked or p.finished) else None
                 rank_score = sum(breakdown.values()) if breakdown is not None else None
                 saved = store.record_round(
                     p.user_id, p.score, p.best_q if p.best >= 2 else "", weight, rank_score=rank_score,
@@ -1461,23 +1480,63 @@ class Room:
         self.notice = reason
         self.group_answer = None
 
+    def _can_submit_theory(self, player: Player) -> bool:
+        return bool(self.round_id and self.puzzle and self.phase == "playing" and
+                    player.online and not player.finished and not player.watching)
+
+    def _prepare_theory(
+        self, pid: str, round_id: str | None, text: object, public: object, *, optional: bool = False,
+    ) -> tuple[Player, TheorySubmission | None]:
+        if not self.round_id or round_id != self.round_id:
+            raise ValueError("对局已更新，请重新提交")
+        player = self.active_player(pid)
+        if not self.puzzle:
+            raise ValueError("当前对局不支持提交想法")
+        if not isinstance(text, str) or not isinstance(public, bool):
+            raise ValueError("请检查想法正文与公开设置")
+        text = text.strip()
+        if not text and optional:
+            return player, None
+        if not 1 <= len(text) <= 1000:
+            raise ValueError("请填写 1–1000 字的想法")
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise ValueError("想法包含无效字符") from exc
+        return player, TheorySubmission(
+            player.id, player.name, text, self.round_id, len(player.theories) + 1, time.time(), public,
+        )
+
+    def submit_theory(self, pid: str, round_id: str | None, text: object, public: object = False) -> None:
+        player, theory = self._prepare_theory(pid, round_id, text, public)
+        if theory is not None:
+            player.theories.append(theory)
+
+    def conclude(self, pid: str, round_id: str | None, text: object = "", public: object = False) -> None:
+        player, theory = self._prepare_theory(pid, round_id, text, public, optional=True)
+        self._conclude_player(player, theory)
+
     def give_up(self, pid: str) -> dict:
+        """经典界面的个人结束操作。"""
         player = self.players.get(pid)
         if self.phase != "playing" or not self.puzzle or not player or not player.online:
             raise ValueError("现在不在对局中")
         if player.finished:
             return self.snapshot()
-        if not player.has_progress:
-            raise ValueError("先完成一次有效推理，再放弃并查看汤底")
+        self._conclude_player(self.active_player(pid))
+        return self.snapshot()
+
+    def _conclude_player(self, player: Player, theory: TheorySubmission | None = None) -> None:
         store.record_puzzle_reveals(self.puzzle["id"], [player.user_id], self.round_id)
+        if theory is not None:
+            player.theories.append(theory)
         player.gave_up = True
         player.play_finished = time.time()
         self._cancel_questions(player)
         player.guess_feedback = ""
-        self._cancel_group_for(pid)
-        self._push("system", f"{player.name} 放弃本局，留在房间旁观")
+        self._cancel_group_for(player.id)
+        self._push("system", f"{player.name} 已结束个人推理，留在房间旁观")
         self._reveal_if_finished()
-        return self.snapshot()
 
     def end_round(self, pid: str) -> dict:
         """房主结束本局，回大厅重新选汤。玩家和房主身份保留，本局分数清零。"""
@@ -1523,6 +1582,7 @@ class Room:
             p.watching = False
             p.solved = False
             p.gave_up = p.has_progress = p.replay = False
+            p.theories.clear()
         self._push("system", "回到大厅，重新选一碗汤")
         return self.snapshot()
 
@@ -1543,6 +1603,7 @@ class Room:
 
     def private_state(self, pid: str) -> dict:
         player = self.players[pid]
+        can_submit_theory = self._can_submit_theory(player)
         proposal = self._pending_group()
         group = None
         if proposal and pid in proposal.members:
@@ -1573,7 +1634,11 @@ class Room:
                 } if self.pranks_enabled and self.phase == "playing" and not player.finished else None,
                 "ask_error": player.ask_error if self.phase == "playing" else "",
                 "questions": [question.public() for question in player.questions] if self.round_id else [],
-                "can_give_up": self.phase == "playing" and player.has_progress and not player.finished,
+                "can_give_up": can_submit_theory,
+                "can_submit_theory": can_submit_theory,
+                "can_conclude": can_submit_theory,
+                "theory_submitted": bool(player.theories),
+                "theories": [theory.snapshot() for theory in player.theories],
                 "can_rate": self.phase == "revealed" and not self.practice and self.puzzle is not None
                 and not player.guest and not player.replay and bool(
                     player.asks or player.last_guess_at or player.hints_taken or player.disputes
@@ -1623,6 +1688,13 @@ class Room:
             "table": {"members": [pid for pid in self.order if pid in self.table_members],
                       "cards": self.table_cards()} if self.table_members else None,
             "history": self.history[-40:],
+            "theories": [
+                theory.snapshot() for theory in sorted(
+                    (theory for player in (*self.players.values(), *self.departed.values())
+                     for theory in player.theories if theory.public),
+                    key=lambda theory: theory.submitted_at,
+                )
+            ],
             "causal_chain": (
                 self.causal_chain.public(self.causal_sources() if self.causal_chain.cards else {})
                 if self.causal_chain else None
