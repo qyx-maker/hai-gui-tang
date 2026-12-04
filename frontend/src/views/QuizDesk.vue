@@ -69,6 +69,15 @@ watch(() => props.state.table?.members.includes(props.me.id) ?? false, (present)
 function toggleTable() {
   emit("table", !tableOpen.value);
 }
+
+function jumpTheory() {
+  document.getElementById("theory-panel")?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function startSolve() {
+  mode.value = "guess";
+  nextTick(() => input.value?.focus({ preventScroll: true }));
+}
 const teammates = ref<Set<string>>(new Set());
 const targetPicker = ref(false);
 
@@ -103,6 +112,7 @@ const peers = computed(() =>
 );
 
 const canPlay = computed(() => !revealed.value && !myseat.value.watching && !myseat.value.solved && !myseat.value.gave_up);
+const theoryCount = computed(() => props.priv?.theories?.length ?? 0);
 const canInput = computed(() => canPlay.value && !uncovered.value && props.online !== false);
 const groupProposal = computed(() => canPlay.value && !groupExpired.value ? props.priv?.group_answer : null);
 
@@ -193,6 +203,10 @@ const reviewLabel = (r?: string | null) => {
           <button v-if="!practice" :class="{ on: tableOpen }" :aria-pressed="tableOpen"
             :disabled="online === false" @click="toggleTable">
             <Icon name="table" :size="15" /> {{ tableOpen ? "收起推理桌" : "推理桌" }}
+          </button>
+          <button v-if="state.theories" type="button" @click="jumpTheory">
+            <Icon name="book" :size="15" /> 推理记录
+            <span v-if="theoryCount" class="nav-badge">{{ theoryCount }}</span>
           </button>
         </nav>
         <div class="meta">
@@ -323,9 +337,11 @@ const reviewLabel = (r?: string | null) => {
             :shared="state.theories"
             :can-submit="priv.can_submit_theory === true"
             :can-conclude="priv.can_conclude === true"
+            :can-solve="canInput"
             :online="online !== false"
             @submit="(text, isPublic) => emit('submit-theory', text, isPublic)"
             @conclude="(text, isPublic) => emit('conclude-theory', text, isPublic)"
+            @solve="startSolve"
           />
 
           <div v-if="incoming" class="prank-incoming">
@@ -509,6 +525,7 @@ const reviewLabel = (r?: string | null) => {
 .nav button { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-radius: 8px; font-size: 13px; color: var(--text-dim); }
 .nav button:hover { color: var(--text); background: rgba(197,181,154,.06); }
 .nav button.on { color: #f0e6d6; background: rgba(122,22,26,.26); box-shadow: inset 0 -2px 0 var(--c-wine-lit); }
+.nav-badge { display: inline-grid; place-items: center; min-width: 15px; height: 15px; padding: 0 4px; color: #f2e3cf; font-family: var(--font-mono); font-size: 9px; background: rgba(122,22,26,.75); border-radius: 8px; }
 .meta { margin-left: auto; display: flex; align-items: center; gap: 16px; }
 .ico { position: relative; color: var(--text-dim); padding: 6px; border-radius: 6px; }
 .ico:hover { color: var(--text); background: rgba(197,181,154,.07); }
