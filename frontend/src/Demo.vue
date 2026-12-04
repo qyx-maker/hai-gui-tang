@@ -14,7 +14,10 @@ const view = ref<"room" | "desk" | "quiz">(
 );
 const showSwitch = ref(!new URLSearchParams(location.search).has("chrome"));
 
-const roomState = { ...quizState, phase: "lobby" as const, card: roomCard, players: roomPlayers, host: "u1", room: roomPublic.code };
+const roomState = {
+  ...quizState, phase: "lobby" as const, card: roomCard, players: roomPlayers,
+  host: "u1", room: roomPublic.code, room_chat: roomChat,
+};
 
 const demoNow = Math.floor(Date.now() / 1000);
 const theoryState = {
@@ -70,7 +73,7 @@ const tabs = [
       :room="roomPublic"
       :state="roomState"
       :me="me"
-      :chat="roomChat"
+      :online="true"
     />
     <DeductionTable v-else-if="view === 'desk'" :state="deskState" />
     <QuizDesk v-else :state="theoryState as any" :priv="theoryPriv" :me="me" :qa="quizQa" :online="true" />

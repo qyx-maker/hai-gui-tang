@@ -15,11 +15,6 @@ import QuizDesk from './views/QuizDesk.vue'
 const qualityOpen = ref(false)
 onMounted(boot)
 
-const chat = computed(() =>
-  (S.state?.history ?? []).filter((m: any) => m.kind === 'talk' || m.kind === 'system')
-)
-
-
 const qa = computed(() =>
   (S.state?.history ?? [])
     .filter((m: any) => m.kind === 'answer')
@@ -28,6 +23,7 @@ const qa = computed(() =>
       seq: m.seq,
       name: m.name || '玩家',
       self: m.pid === S.me?.id,
+      chat_color: m.chat_color,
       q: m.q || '',
       a: m.a === '一半对' ? '一半对。' : (m.a || '无关') + '。',
       review: m.review ?? null,
@@ -66,7 +62,7 @@ function vote(puzzleId: string) {
       :room="S.room as any"
       :state="S.state"
       :me="{ id: S.me?.id ?? 'u0', name: S.me?.name ?? '' }"
-      :chat="chat"
+      :online="S.online"
       :guests-allowed="S.guestsAllowed"
       :voted-for="S.priv.voted_for"
       @vote="vote"

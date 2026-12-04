@@ -46,6 +46,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 
 from . import puzzle_quality
+from .banter import DEFAULT_PERSONA, PERSONAS
 from .exploration import DIMENSIONS
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -107,6 +108,8 @@ rooms = Table(
     Column("rounds", Integer, nullable=False, server_default="3"),
     Column("hints_per_round", Integer, nullable=False, server_default="3"),
     Column("ruleset", String(16), nullable=False, server_default=DEFAULT_RULESET),
+    Column("persona", String(16), nullable=False, server_default=DEFAULT_PERSONA),
+    Column("banter_enabled", Integer, nullable=False, server_default="1"),
     Column("created_at", Float, nullable=False),
 )
 
@@ -333,6 +336,8 @@ def _migrate(eng) -> None:
             ("rounds", "INTEGER NOT NULL DEFAULT 3"),
             ("hints_per_round", "INTEGER NOT NULL DEFAULT 3"),
             ("ruleset", "VARCHAR(16) NOT NULL DEFAULT 'explore'"),
+            ("persona", "VARCHAR(16) NOT NULL DEFAULT 'relaxed'"),
+            ("banter_enabled", "INTEGER NOT NULL DEFAULT 1"),
         ],
     )
     _add(
@@ -747,6 +752,8 @@ _ROOM_SELECT = select(
     rooms.c.rounds,
     rooms.c.hints_per_round,
     rooms.c.ruleset,
+    rooms.c.persona,
+    rooms.c.banter_enabled,
     rooms.c.created_at,
     users.c.username.label("host_name"),
 ).select_from(rooms.join(users, rooms.c.host_id == users.c.id))
@@ -817,14 +824,20 @@ def room_settings(row: dict) -> dict:
         except (TypeError, ValueError):
             return default
 
+    persona = row.get("persona")
     return {
         "rounds": max(ROUNDS_RANGE[0], min(ROUNDS_RANGE[1], _int("rounds", 3))),
         "hints_per_round": max(HINTS_RANGE[0], min(HINTS_RANGE[1], _int("hints_per_round", 3))),
         "ruleset": normalize_ruleset(row.get("ruleset")),
+        "persona": persona if isinstance(persona, str) and persona in PERSONAS else DEFAULT_PERSONA,
+        "banter_enabled": bool(row.get("banter_enabled", True)),
     }
 
 
-def set_room_settings(code: str, actor_id: int, rounds: int, hints_per_round: int, ruleset: str) -> dict:
+def set_room_settings(
+    code: str, actor_id: int, rounds: int, hints_per_round: int, ruleset: str,
+    *, persona: str | None = None, banter_enabled: bool | None = None,
+) -> dict:
     """房主在房间内改设置。只允许活跃房间。"""
     if not ROUNDS_RANGE[0] <= rounds <= ROUNDS_RANGE[1]:
         raise ValueError("轮数请在 1–9 之间")
@@ -832,17 +845,26 @@ def set_room_settings(code: str, actor_id: int, rounds: int, hints_per_round: in
         raise ValueError("提示次数请在 0–9 之间")
     if ruleset not in RULESETS:
         raise ValueError("没有这个模式")
-    ruleset = normalize_ruleset(ruleset)
+    values = {"rounds": rounds, "hints_per_round": hints_per_round, "ruleset": normalize_ruleset(ruleset)}
+    if persona is not None:
+        if not isinstance(persona, str) or persona not in PERSONAS:
+            raise ValueError("请选择可用的主持人气质")
+        values["persona"] = persona
+    if banter_enabled is not None:
+        if not isinstance(banter_enabled, bool):
+            raise ValueError("请选择开启或关闭主持人插话")
+        values["banter_enabled"] = int(banter_enabled)
     with engine().begin() as c:
         updated = c.execute(
             update(rooms)
             .where(rooms.c.code == code, rooms.c.status == "active")
-            .values(rounds=rounds, hints_per_round=hints_per_round, ruleset=ruleset)
+            .values(**values)
         )
         if not updated.rowcount:
             raise ValueError("房间未开放")
         c.execute(insert(audit_log).values(at=time.time(), actor_id=actor_id, action="room_settings", detail=code))
-    return {"rounds": rounds, "hints_per_round": hints_per_round, "ruleset": ruleset}
+        state = c.execute(select(rooms).where(rooms.c.code == code)).mappings().one()
+        return room_settings(dict(state))
 
 
 def set_guest_invite(code: str, actor_id: int, invite: str | None) -> None:

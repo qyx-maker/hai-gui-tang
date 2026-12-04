@@ -22,7 +22,7 @@ const players = (names: string[]): PlayerPublic[] =>
     watching: false,
     solved: false,
     gave_up: false,
-    chat_color: ["#c5b59a", "#7fa8d9", "#9ed4b3", "#d9a26c", "#b84848"][i] ?? "#c5b59a",
+    chat_color: i,
   }));
 
 /* ---------------------------- 房间内（等待开局） ---------------------------- */
@@ -57,11 +57,10 @@ export const roomCard: PuzzleCard = {
 
 export const roomPlayers = players(["推理爱好者", "乌托邦", "白噪音", "三明治", "雨夜漫谈"]);
 
-export const roomChat: HistoryItem[] = [
-  { seq: 1, kind: "system", text: "三明治 加入了房间", ui_time: "20:24" } as HistoryItem,
-  { seq: 2, kind: "talk", name: "三明治", text: "来了来了，这个汤题看起来有点意思！", ui_time: "20:25" } as HistoryItem,
-  { seq: 3, kind: "talk", name: "乌托邦", text: "经典模式三轮，大家都 OK 吗？", ui_time: "20:26" } as HistoryItem,
-  { seq: 4, kind: "talk", name: "雨夜漫谈", text: "OK，准备好了就开吧。", ui_time: "20:26" } as HistoryItem,
+export const roomChat = [
+  { seq: 2, pid: "u1", chat_color: 0, name: "三明治", text: "来了来了，这个汤题看起来有点意思！" },
+  { seq: 3, pid: "u2", chat_color: 1, name: "乌托邦", text: "先来一碗浅汤，大家都 OK 吗？" },
+  { seq: 4, pid: "u3", chat_color: 2, name: "雨夜漫谈", text: "OK，准备好了就开吧。" },
 ];
 
 export const roomReady: Record<string, boolean> = {

@@ -9,8 +9,11 @@ import ExplorationReview from "../components/ExplorationReview.vue";
 import DeductionTable from "./DeductionTable.vue";
 import CoverArt from "../components/CoverArt.vue";
 import TheoryPanel from "../components/TheoryPanel.vue";
+import HostBanter from "../components/HostBanter.vue";
+import { DEFAULT_PERSONA } from "../components/hostPersonas";
 import type { GameState, Me, PlayerPublic } from "../types/game";
 import { surfaceLines } from "../lib/format";
+import { chatColor } from "../lib/chatColor";
 
 const props = defineProps<{
   state: GameState;
@@ -18,7 +21,7 @@ const props = defineProps<{
   online?: boolean;
   priv: any;
   me: Me;
-  qa: Array<{ seq: number; name: string; self: boolean; q: string; a: string; review?: string | null; corrected?: boolean; original?: string }>;
+  qa: Array<{ seq: number; name: string; self: boolean; chat_color?: number; q: string; a: string; review?: string | null; corrected?: boolean; original?: string }>;
 }>();
 
 const emit = defineEmits<{
@@ -52,6 +55,16 @@ const surfaceQuote = ref<{ line: number; text: string } | null>(null);
 const tableOpen = ref(false);
 const surfaceExpanded = ref(false);
 const activity = ref<"qa" | "talk">("qa");
+const banterMuteKey = "hgt.banterMuted";
+const banterMuted = ref(localStorage.getItem(banterMuteKey) === "1");
+const banterClock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+function setBanterMuted(muted: boolean) {
+  banterMuted.value = muted;
+  localStorage.setItem(banterMuteKey, muted ? "1" : "0");
+}
+function banterTime(at?: number) {
+  return at ? banterClock.format(at * 1000) : "";
+}
 const input = ref<HTMLInputElement | null>(null);
 const groupExpired = ref(false);
 
@@ -84,7 +97,6 @@ const targetPicker = ref(false);
 
 const isHost = computed(() => (props.state as any)?.host === props.me.id);
 const roundIndex = computed(() => (props.state as any)?.round_index ?? 0);
-const rounds = computed(() => (props.state as any)?.settings?.rounds ?? 3);
 
 const confirmed = computed(() => props.state?.board?.confirmed?.length ?? 0);
 const totalFacts = computed(() => props.state?.board?.total ?? 0);
@@ -94,7 +106,9 @@ const budget = computed(() => props.state?.budget ?? null);
 const asksLeft = computed(() => props.priv?.asks_available ?? null);
 const lines = computed(() => surfaceLines(props.state?.card));
 const hints = computed(() => props.state.board?.openers.filter(Boolean) ?? []);
-const discussions = computed(() => props.state.history.filter(item => item.kind === "talk" || item.kind === "system"));
+const discussions = computed(() => props.state.history.filter(item =>
+  item.kind === "talk" || item.kind === "system" || (item.kind === "banter" && !banterMuted.value)));
+const latestBanter = computed(() => discussions.value.filter(item => item.kind === "banter").slice(-1)[0]);
 const hintLimit = computed(() => Math.min(props.state.settings?.hints_per_round ?? 3, props.state.board?.openers.length ?? 0));
 const hintExhausted = computed(() => hints.value.length >= hintLimit.value);
 
@@ -213,7 +227,7 @@ const reviewLabel = (r?: string | null) => {
         </nav>
         <div class="meta">
           <span class="tag mute">房间 {{ state.room }}</span>
-          <span class="tag mute">第 {{ state.guided?.step ?? roundIndex }}/{{ state.guided?.total ?? rounds }} 碗</span>
+          <span class="tag mute">第 {{ state.guided?.step ?? roundIndex }}<template v-if="state.guided">/{{ state.guided.total }}</template> 碗</span>
           <span class="tag mute">{{ asksUsed }} 问{{ budget ? ` / ${budget}` : "" }}</span>
           <button v-if="isHost && !state.guided" class="end-round" :disabled="!!state.vote" @click="emit('end')">
             <Icon name="door" :size="13" /> {{ revealed ? "收桌回房间" : "结束本轮" }}
@@ -358,6 +372,13 @@ const reviewLabel = (r?: string | null) => {
             <button class="btn shell" @click="emit('reflect', incoming.id)">🐢 现在缩壳</button>
           </div>
 
+          <HostBanter v-if="!revealed && activity === 'qa' && latestBanter"
+            :key="latestBanter.seq" :persona="latestBanter.persona ?? DEFAULT_PERSONA"
+            :text="latestBanter.text ?? ''" :at="banterTime(latestBanter.created_at)"
+            @mute="setBanterMuted(true)" />
+          <button v-if="!revealed && banterMuted && state.settings.banter_enabled && !practice && !state.guided"
+            class="banter-restore" type="button" @click="setBanterMuted(false)">恢复主持人插话</button>
+
           <footer v-if="canPlay" class="ask-bar">
             <div v-if="uncovered" class="prank-cover">
               <span>💩 输入框被糊住了</span>
@@ -433,7 +454,7 @@ const reviewLabel = (r?: string | null) => {
             <ul v-if="activity === 'qa'" class="qalist">
               <li v-for="item in qa" :key="item.seq" :class="{ quoted: replyTo?.seq === item.seq }">
                 <div class="avatar">{{ item.name.slice(0, 1) }}</div>
-                <div class="q-body">
+                <div class="q-body chat-bubble" :class="{ own: item.self }" :style="chatColor(item.chat_color)">
                   <div class="q-head">
                     <b>{{ item.name }}</b>
                     <span v-if="item.self" class="self">我</span>
@@ -458,7 +479,10 @@ const reviewLabel = (r?: string | null) => {
             </ul>
             <ul v-else class="qalist">
               <li v-for="message in discussions" :key="message.seq" class="discussion">
-                <div class="q-body">
+                <HostBanter v-if="message.kind === 'banter'" :persona="message.persona ?? DEFAULT_PERSONA"
+                  :text="message.text ?? ''" :at="banterTime(message.created_at)" @mute="setBanterMuted(true)" />
+                <div v-else class="q-body" :class="{ 'chat-bubble': message.kind === 'talk', own: message.pid === me.id }"
+                  :style="chatColor(message.chat_color)">
                   <div class="q-head"><b>{{ message.name || "系统" }}</b></div>
                   <p class="q">{{ message.text }}</p>
                   <button v-if="canInput && !practice && message.kind === 'talk'" class="re"
@@ -497,6 +521,8 @@ const reviewLabel = (r?: string | null) => {
 </template>
 
 <style scoped>
+.banter-restore { align-self: flex-start; min-height: 40px; color: var(--c-paper); font-size: 12px; }
+.q-body.chat-bubble { padding: 8px 10px; }
 .scene {
   position: relative;
   min-height: 100vh;

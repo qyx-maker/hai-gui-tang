@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 
 from . import host, puzzle_quality, puzzles, store
 from .awards import RoundAwards, award_events
+from .banter import BanterRound
 from .causal_chain import CausalChain
 from .exploration import exploration_summary, table_question_key
 from .library import GUIDED_ROUTE
@@ -22,6 +23,8 @@ log = logging.getLogger("haiguitang")
 RATE_LIMIT_ASK = 1.0
 RATE_LIMIT_GUESS = 2.0
 RATE_LIMIT_TALK = 1.5
+RATE_LIMIT_ROOM_TALK = 1.0
+ROOM_CHAT_LIMIT = 40
 MAX_TALK_JUDGE = 5       # 每人每局最多主动提交几次讨论判定（省 token）
 MAX_DISCUSSION_REFS = 3
 MAX_ASSIST_SCORE = 2
@@ -89,6 +92,7 @@ class Player:
     talk_count: int = 0      # 已被评估的讨论条数（防刷）
     ask_score: int = 0       # 提问分（不含讨论和效率）
     last_talk_at: float = 0.0
+    last_room_talk_at: float = 0.0
     online: bool = True
     joined: float = field(default_factory=time.time)
     offline_since: float | None = None
@@ -252,6 +256,8 @@ class Room:
         self.pending_questions: set[Question] = set()
         self.confirmed: set[str] = set()
         self.history: list[dict] = []
+        self.room_chat: list[dict] = []
+        self.chat_colors: dict[str, int] = {}
         self.clue_followers: dict[int, set[str]] = {}
         self.talk_log: list[dict] = []
         self.judged_talk: set[str] = set()
@@ -277,8 +283,9 @@ class Room:
         self.credited_discussions: set[int] = set()
         self.departed: dict[str, Player] = {}
         # 房间设置（房主可改，开局冻结到 frozen）
-        self.settings: dict = {"rounds": 3, "hints_per_round": 3, "ruleset": store.DEFAULT_RULESET}
+        self.settings: dict = store.room_settings({})
         self.frozen: dict = dict(self.settings)
+        self.banter_round: BanterRound | None = None
         self.round_index = 0
         self.ready: set[str] = set()
         self.free_hints_used = 0
@@ -287,20 +294,12 @@ class Room:
 
     def apply_settings(self, settings: dict) -> None:
         """进场时把库里的设置同步进来；进行中的一局不受影响（看 frozen）。"""
-        self.settings = {
-            "rounds": int(settings.get("rounds", 3)),
-            "hints_per_round": int(settings.get("hints_per_round", 3)),
-            "ruleset": store.normalize_ruleset(settings.get("ruleset")),
-        }
+        self.settings = store.room_settings(settings)
 
     def update_settings(self, settings: dict, pid: str) -> None:
         if not self.is_host(pid):
             raise ValueError("只有房主可以改房间设置")
-        self.settings = {
-            "rounds": int(settings.get("rounds", 3)),
-            "hints_per_round": int(settings.get("hints_per_round", 3)),
-            "ruleset": store.normalize_ruleset(settings.get("ruleset")),
-        }
+        self.apply_settings(settings)
         self.touched = time.time()
 
     def set_ready(self, pid: str, value: bool) -> None:
@@ -333,9 +332,7 @@ class Room:
 
         previous = self.departed.pop(pid, None)
         p = previous or Player(id=pid, user_id=user_id, name=(username or "无名").strip()[:12] or "无名")
-        if previous is None:
-            used = {seat.chat_color for seat in (*self.players.values(), *self.departed.values())}
-            p.chat_color = next(color for color in range(len(used) + 1) if color not in used)
+        p.chat_color = self.chat_colors.setdefault(pid, len(self.chat_colors))
         p.online = True
         p.offline_since = None
         if previous:
@@ -477,6 +474,7 @@ class Room:
         self.phase = "playing"
         # 开局冻结：改设置只影响下一碗
         self.frozen = dict(self.settings)
+        self._reset_banter()
         self.round_index += 1
         self.free_hints_used = 0
         self.ready.clear()
@@ -502,11 +500,10 @@ class Room:
         self.credited_discussions.clear()
         self.departed.clear()
         self.started_at = time.time()
-        for chat_color, p in enumerate(self.players.values()):
+        for p in self.players.values():
             p.play_started = self.started_at
             p.play_finished = 0.0
             p.hints_taken = p.disputes = 0
-            p.chat_color = chat_color
             p.score = 0
             p.asks = 0
             p.hits = 0
@@ -704,7 +701,13 @@ class Room:
         self.seq += 1
         item = {"seq": self.seq, "kind": kind, "text": text, **extra}
         self.history.append(item)
+        if self.banter_round and self.phase == "playing" and kind in ("talk", "answer") and not item.get("to"):
+            self.banter_round.turns += 1
         return item
+
+    def _reset_banter(self) -> None:
+        enabled = self.phase == "playing" and self.frozen["banter_enabled"] and not self.practice
+        self.banter_round = BanterRound() if enabled and not getattr(self, "guided_active", False) else None
 
     def active_player(self, pid: str) -> Player:
         player = self.players.get(pid)
@@ -1258,6 +1261,26 @@ class Room:
 
         return self.snapshot()
 
+    def talk_in_lobby(self, pid: str, content: object) -> None:
+        player = self.players.get(pid)
+        if self.phase != "lobby" or self.practice or not player or not player.online:
+            raise ValueError("房间聊天只在选汤时可用")
+        if not isinstance(content, str) or not 1 <= len(text := content.strip()) <= 200:
+            raise ValueError("请填写 1–200 字的房间消息")
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise ValueError("房间消息包含无效字符") from exc
+        now = time.monotonic()
+        if now - player.last_room_talk_at < RATE_LIMIT_ROOM_TALK:
+            raise ValueError("慢一点，刚发过一条房间消息")
+        player.last_room_talk_at = now
+        self.touched = time.time()
+        sequence = self.room_chat[-1]["seq"] + 1 if self.room_chat else 1
+        self.room_chat.append({"seq": sequence, "kind": "room_talk", "pid": pid, "name": player.name,
+                               "text": text, "chat_color": player.chat_color})
+        self.room_chat = self.room_chat[-ROOM_CHAT_LIMIT:]
+
     async def judge_talk(self, pid: str, text: str) -> dict:
         """把某条讨论提交给主持人判定，才花 token。
 
@@ -1584,6 +1607,7 @@ class Room:
         self._settle()
         self.archive_causal_chain()
         self.phase = "lobby"
+        self.banter_round = None
         self.guest_round = False
         self.vote = None
         self.next_cards.clear()
@@ -1733,6 +1757,7 @@ class Room:
             "table": {"members": [pid for pid in self.order if pid in self.table_members],
                       "cards": self.table_cards()} if self.table_members else None,
             "history": self.history[-40:],
+            "room_chat": self.room_chat.copy() if self.phase == "lobby" else [],
             "theories": sorted(theories, key=lambda theory: theory["submitted_at"]),
             "exploration": exploration,
             "causal_chain": chain,
@@ -1842,6 +1867,7 @@ class GuidedRoom(Room):
         else:
             self.end_round(pid)
         self.guided_active = False
+        self._reset_banter()
 
     def snapshot(self) -> dict:
         state = super().snapshot()

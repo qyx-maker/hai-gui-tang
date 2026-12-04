@@ -1,3 +1,5 @@
+import type { HostPersonaId } from "../components/hostPersonas";
+
 /**
  * 与 server/game.py Room.snapshot() / Player.public() / puzzles.public_card() 对齐的类型。
  * 字段名一律照抄后端，不做重命名，方便 Codex 直接接 WS 快照。
@@ -41,7 +43,7 @@ export interface PlayerPublic {
   gave_up: boolean;
   concluded?: boolean;
   theory_submitted?: boolean;
-  chat_color: string;
+  chat_color: number;
 }
 
 /** history 里的问答条目（kind === "answer"） */
@@ -94,6 +96,9 @@ export interface HistoryItem {
   review?: unknown;
   to?: string;
   pid?: string;
+  persona?: HostPersonaId;
+  created_at?: number;
+  chat_color?: number;
 }
 
 /** 房间设置：房主可改，开局冻结到本局 */
@@ -101,6 +106,18 @@ export interface RoomSettings {
   rounds: number;
   hints_per_round: number;
   ruleset: "ranked" | "explore";
+  persona?: HostPersonaId;
+  banter_enabled?: boolean;
+}
+
+export type RoomSettingsUpdate = Omit<RoomSettings, "rounds">;
+
+export interface RoomChatMessage {
+  seq: number;
+  pid: string;
+  name: string;
+  text: string;
+  chat_color: number;
 }
 
 export interface MechanismState {
@@ -234,6 +251,7 @@ export interface GameState {
   causal_chain?: CausalChain | null;
   causal_review?: CausalChain | null;
   history: HistoryItem[];
+  room_chat?: RoomChatMessage[];
   theories?: TheorySubmission[];
   exploration?: ExplorationSummary | null;
   notice: string;

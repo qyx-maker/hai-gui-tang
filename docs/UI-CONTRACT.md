@@ -50,6 +50,7 @@
 | 投票选汤 | `vote_soup` | `_cast_room_vote` | ✅ |
 | 提问 | `ask` | `Room.begin_question` | ✅ |
 | 发言 | `talk` | `Room.talk` | ✅ |
+| 选汤聊天 | `room_talk` | `Room.talk_in_lobby` | ✅（仅大厅，使用 `state.room_chat`） |
 | 尝试完整通关 | `guess` | `Room.guess` | ✅ |
 | 组队交答 | `group_answer` / `group_answer_reply` | `Room.propose_group_answer` | ✅ |
 | 判讨论 | `judge_talk` | `Room.judge_talk(text)` | ⚠ 没带 `text`，后端必报"要判哪一句？" |

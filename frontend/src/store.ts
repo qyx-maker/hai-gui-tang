@@ -5,7 +5,7 @@
 import { computed, reactive } from 'vue'
 import { GameSocket } from './lib/ws'
 import { request } from './entry'
-import type { CausalEdit } from './types/game'
+import type { CausalEdit, RoomSettingsUpdate } from './types/game'
 
 export type View = 'boot' | 'login' | 'lobby' | 'room'
 
@@ -320,7 +320,11 @@ export function setReady(value: boolean) {
   return send({ type: 'ready', value })
 }
 
-export function setSettings(settings: { rounds: number; hints_per_round: number; ruleset: string }) {
+export function sendRoomTalk(text: string) {
+  return send({ type: 'room_talk', text })
+}
+
+export function setSettings(settings: RoomSettingsUpdate) {
   return send({ type: 'settings', ...settings })
 }
 

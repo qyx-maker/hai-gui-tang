@@ -3,6 +3,8 @@ import { computed, ref } from "vue";
 import BrandMark from "../components/BrandMark.vue";
 import SoupVote from "../components/SoupVote.vue";
 import CausalReview from "../components/CausalReview.vue";
+import RoomChat from "../components/RoomChat.vue";
+import { chatColor } from "../lib/chatColor";
 import DeductionTable from "./DeductionTable.vue";
 import type { GameState, MechanismState } from "../types/game";
 import { send, setDeductionTable } from "../store";
@@ -74,6 +76,7 @@ function move(index: number, by: number) {
         <p v-else>等待房主选择场景。</p>
       </section>
 
+      <RoomChat :messages="state.room_chat ?? []" :me="me" :online="online" />
       <CausalReview :chain="state.causal_review" />
     </div>
 
@@ -147,7 +150,8 @@ function move(index: number, by: number) {
       <section class="panel card discussion">
         <h2>调查记录</h2>
         <ul class="feed">
-          <li v-for="item in history" :key="item.seq">
+          <li v-for="item in history" :key="item.seq" :class="{ 'chat-bubble': !!item.pid, own: item.pid === me }"
+            :style="chatColor(item.chat_color)">
             <b>{{ item.name || "系统" }}</b><p>{{ item.text }}</p>
             <button v-if="canAct && item.kind === 'mechanism_line'" class="btn"
               @click="reference = { seq: item.seq, text: item.text ?? '' }">引用</button>

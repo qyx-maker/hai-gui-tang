@@ -197,7 +197,8 @@ build_image() {
     repo_git archive "$sha" | (umask 022; tar -xf - -C "$context")
     "${docker_cmd[@]}" build "${args[@]}" "$context"
     [[ $("${docker_cmd[@]}" image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$next") == "$sha" ]]
-    "${docker_cmd[@]}" run --rm --network none --read-only "$next" \
+    # 导入检查不用启动数据库。显式内存 DSN 避免 SQLite 默认路径在只读镜像中建目录。
+    "${docker_cmd[@]}" run --rm --network none --read-only -e HAIGUITANG_DATABASE_URL=sqlite:///:memory: "$next" \
         python -c 'from server.app import app; print(app.title)'
 }
 

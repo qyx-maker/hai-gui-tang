@@ -308,6 +308,16 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         st_a = await last_state(wa)
         assert len(st_a["players"]) == 3, st_a["players"]
         assert st_a["host"] == id_owner and all(p["online"] for p in st_a["players"])
+        chat_colors = {p["id"]: p["chat_color"] for p in st_a["players"]}
+        await wa.send(json.dumps({"type": "room_talk", "text": "选汤时先聊聊"}))
+        async with asyncio.timeout(8):
+            while not (room_chat := (await recv_until(wo, "state"))["state"]["room_chat"]):
+                pass
+        assert room_chat[-1]["text"] == "选汤时先聊聊" and room_chat[-1]["chat_color"] == chat_colors[id_a]
+        await wb.send(json.dumps({"type": "resync"}))
+        async with asyncio.timeout(8):
+            while (await recv_until(wb, "state"))["state"]["room_chat"] != room_chat:
+                pass
 
         await wb.close()
         st = (await recv_until(wo, "state"))["state"]
@@ -343,6 +353,8 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         assert st["state"]["budget"] == 28 and st["state"]["board"]["total"] == 6
         assert st["state"]["settings"]["ruleset"] == "explore"
         assert st["state"]["ranking"] == []
+        assert st["state"]["room_chat"] == [] and "选汤时先聊聊" not in str(st["state"]["history"])
+        assert {p["id"]: p["chat_color"] for p in st["state"]["players"]} == chat_colors
         print(f"✓ 开局成功：{st['state']['card']['title']}")
 
         st_a = await last_state(wa)
@@ -549,6 +561,8 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         assert msg["state"]["table"] is None
         assert msg["state"]["theories"] == [] and msg["private"]["theories"] == []
         assert msg["state"]["exploration"]["closed"]
+        assert msg["state"]["room_chat"] == room_chat
+        print("✓ 选汤聊天跨局保留，进入对局时隔离，玩家颜色跨重连与开局保持一致")
         assert msg["private"]["reveal"] is None
         print("✓ 房主不能强制公开汤底，回大厅也不会泄露")
 

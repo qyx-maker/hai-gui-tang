@@ -6,16 +6,19 @@ import ExplorationReview from "../components/ExplorationReview.vue";
 import Icon from "../components/Icon.vue";
 import BrandMark from "../components/BrandMark.vue";
 import CoverArt from "../components/CoverArt.vue";
+import RoomChat from "../components/RoomChat.vue";
+import HostPersonaPicker from "../components/HostPersonaPicker.vue";
+import { DEFAULT_PERSONA, personaById } from "../components/hostPersonas";
 import { loadRoomPuzzles, S, toast } from "../store";
 import { request } from "../entry";
 import { surfaceLines, surfaceText } from "../lib/format";
-import type { GameState, HistoryItem, Me, RoomPublic } from "../types/game";
+import type { GameState, Me, RoomPublic, RoomSettingsUpdate } from "../types/game";
 
 const props = defineProps<{
   room: RoomPublic;
   state: GameState;
   me: Me;
-  chat: HistoryItem[];
+  online: boolean;
   guestsAllowed?: boolean;
   votedFor?: string | null;
 }>();
@@ -24,13 +27,12 @@ const emit = defineEmits<{
   (e: "vote", puzzleId: string): void;
   (e: "leave"): void;
   (e: "ready", value: boolean): void;
-  (e: "settings", value: { rounds: number; hints_per_round: number; ruleset: string }): void;
+  (e: "settings", value: RoomSettingsUpdate): void;
   (e: "private", value: boolean): void;
   (e: "pranks", value: boolean): void;
   (e: "guided"): void;
 }>();
 
-const tab = ref<"chat" | "log">("chat");
 const picked = ref<any>(null);
 const pickerOpen = ref(false);
 const hovering = ref<any>(null);
@@ -47,29 +49,33 @@ const filled = computed(() => seats.value.length);
 const readyIds = computed<string[]>(() => (props.state as any)?.ready ?? []);
 const myReady = computed(() => readyIds.value.includes(props.me.id));
 const notReady = computed(() => seats.value.filter(p => p.online && !p.guest && !readyIds.value.includes(p.id)));
-const roundIndex = computed(() => (props.state as any)?.round_index ?? 0);
 const pranksOn = computed(() => !!(props.state as any)?.pranks_enabled);
 
 /* 房间设置：以服务端为准，本地只是把 select 绑上去 */
-const local = ref({ rounds: 3, hints_per_round: 3, ruleset: "explore" });
+const local = ref<RoomSettingsUpdate>({
+  hints_per_round: 3, ruleset: "explore", persona: DEFAULT_PERSONA, banter_enabled: true,
+});
 watch(
-  () => (props.state as any)?.settings,
-  (v: any) => {
-    if (v) local.value = { rounds: v.rounds ?? 3, hints_per_round: v.hints_per_round ?? 3, ruleset: v.ruleset ?? "explore" };
+  () => props.state.settings,
+  (v) => {
+    if (v) {
+      local.value = { hints_per_round: v.hints_per_round, ruleset: v.ruleset,
+        persona: v.persona ?? DEFAULT_PERSONA, banter_enabled: v.banter_enabled ?? true };
+    }
   },
   { immediate: true, deep: true }
 );
 
-function applySettings(patch: Partial<{ rounds: number; hints_per_round: number; ruleset: string }>) {
+function applySettings(patch: Partial<RoomSettingsUpdate>) {
   if (!isHost.value) return;
   const next = { ...local.value, ...patch };
   local.value = next;
   emit("settings", next);
 }
 
-const onRounds = (e: Event) => applySettings({ rounds: Number((e.target as HTMLSelectElement).value) });
 const onHints = (e: Event) => applySettings({ hints_per_round: Number((e.target as HTMLSelectElement).value) });
-const onRuleset = (e: Event) => applySettings({ ruleset: (e.target as HTMLSelectElement).value });
+const onRuleset = (e: Event) => applySettings({ ruleset: (e.target as HTMLSelectElement).value === "ranked" ? "ranked" : "explore" });
+const onBanter = (e: Event) => applySettings({ banter_enabled: (e.target as HTMLInputElement).checked });
 
 const logs = computed(() =>
   (props.state?.history ?? [])
@@ -220,22 +226,17 @@ async function invite() {
             <SoupVote v-if="!state.guided" :state="state" :voted-for="voteTitle" />
           </section>
 
+          <RoomChat :messages="state.room_chat ?? []" :me="me.id" :online="online" />
           <ExplorationReview v-if="state.exploration" :summary="state.exploration" :chain="state.causal_review" />
           <CausalReview v-else :chain="state.causal_review" :tone="state.card?.tone" />
 
-          <section v-if="!state.guided" class="panel settings">
-            <div class="panel-head">
+          <details v-if="!state.guided" class="panel settings">
+            <summary class="panel-head">
               <Icon name="gear" :size="15" /> 房间设置
               <span class="spacer"></span>
-              <span class="tag mute">{{ isHost ? "改完生效，下一碗开始启用" : "只有房主能改" }}</span>
-            </div>
+              <span class="tag mute">{{ isHost ? "下一碗生效" : "房主可改" }}</span>
+            </summary>
             <div class="controls">
-              <label>
-                <span>轮数</span>
-                <select class="mini" :value="local.rounds" :disabled="!isHost" @change="onRounds">
-                  <option v-for="n in [1, 3, 5, 7, 9]" :key="n" :value="n">{{ n }} 轮</option>
-                </select>
-              </label>
               <label>
                 <span>提示次数（每轮）</span>
                 <select class="mini" :value="local.hints_per_round" :disabled="!isHost" @change="onHints">
@@ -250,41 +251,29 @@ async function invite() {
                 </select>
               </label>
               <div class="setting-note">
-                第 {{ roundIndex }}/{{ local.rounds }} 碗 ·
                 {{ notReady.length ? `${notReady.length} 人未准备` : "全员已准备" }}
                 <template v-if="local.ruleset === 'explore'">
                   · 共同积累线索、猜想和接力，前 2 次方向免费
                 </template>
               </div>
             </div>
-          </section>
+            <details class="host-settings">
+              <summary>主持人 · {{ personaById(local.persona ?? DEFAULT_PERSONA).name }} · {{ local.banter_enabled ? "插话开" : "插话关" }}</summary>
+              <label class="banter-toggle">
+                <input type="checkbox" :checked="local.banter_enabled" :disabled="!isHost" @change="onBanter" />
+                允许主持人偶尔插话
+              </label>
+              <HostPersonaPicker :model-value="local.persona ?? DEFAULT_PERSONA" :disabled="!isHost" compact
+                @update:model-value="persona => applySettings({ persona })" />
+            </details>
+          </details>
 
-          <section class="panel chat">
-            <div class="tabs">
-              <button :class="{ on: tab === 'chat' }" @click="tab = 'chat'"><Icon name="chat" :size="14" /> 房间聊天</button>
-              <button :class="{ on: tab === 'log' }" @click="tab = 'log'"><Icon name="archive" :size="14" /> 活动记录</button>
-            </div>
-
-            <ul v-if="tab === 'chat'" class="msgs">
-              <li v-for="(m, i) in chat" :key="i" :class="{ sys: m.kind === 'system' }">
-                <template v-if="m.kind === 'system'">
-                  <span class="sysline">系统：{{ m.text }}</span>
-                </template>
-                <template v-else>
-                  <b class="name">{{ m.name }}：</b><span>{{ m.text }}</span>
-                </template>
-              </li>
-              <li v-if="!chat.length" class="sysline">暂无讨论记录。</li>
+          <details v-if="logs.length" class="panel activity-log">
+            <summary class="panel-head">活动记录</summary>
+            <ul class="msgs">
+              <li v-for="(log, i) in logs" :key="i" class="sysline">{{ log.who }}：{{ log.text }}</li>
             </ul>
-
-            <ul v-else class="msgs">
-              <li v-for="(l, i) in logs" :key="i" :class="{ sys: l.sys }">
-                <span class="sysline">{{ l.who }}：{{ l.text }}</span>
-              </li>
-              <li v-if="!logs.length" class="sysline">暂无活动记录。</li>
-            </ul>
-
-          </section>
+          </details>
         </div>
 
         <section class="panel control">
@@ -396,6 +385,9 @@ async function invite() {
 </template>
 
 <style scoped>
+.host-settings { margin-top: 14px; padding: 0 12px; border-top: 1px solid var(--line); }
+.host-settings summary { cursor: pointer; padding: 12px 0; color: var(--c-paper); }
+.banter-toggle { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
 .scene {
   position: relative;
   min-height: 100vh;
@@ -572,10 +564,11 @@ async function invite() {
 .stars i.lit { background: var(--c-wine-lit); box-shadow: 0 0 6px rgba(166,42,47,.8); }
 
 /* ---------- 房间设置 ---------- */
-.settings { flex: none; }
+.settings, .activity-log { flex: none; }
+.settings summary, .activity-log summary { cursor: pointer; }
 .controls {
   display: grid;
-  grid-template-columns: 116px 148px minmax(190px, 280px);
+  grid-template-columns: repeat(2, minmax(0, 190px));
   gap: 10px 20px; padding: 12px 20px 14px;
   align-items: start;
 }
@@ -596,7 +589,6 @@ legend { font-size: 11px; color: var(--text-mute); display: flex; align-items: c
 }
 
 /* ---------- 聊天 ---------- */
-.chat { min-height: 140px; }
 .msgs {
   flex: 1; overflow: auto; padding: 12px 18px;
   display: flex; flex-direction: column; gap: 6px;

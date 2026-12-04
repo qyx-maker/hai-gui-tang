@@ -105,7 +105,8 @@ async def main():
 
         # 1) 改设置
         await c.act(type="settings", rounds=1, hints_per_round=1, ruleset="explore")
-        assert c.state["settings"] == {"rounds": 1, "hints_per_round": 1, "ruleset": "explore"}, c.errors[-1:] or c.state["settings"]
+        assert c.state["settings"] == {"rounds": 1, "hints_per_round": 1, "ruleset": "explore",
+                                      "persona": "relaxed", "banter_enabled": True}, c.errors[-1:] or c.state["settings"]
         ok.append("改设置生效（lobby 直接用新值）")
 
         # 2) 参数越界要被拒

@@ -34,6 +34,8 @@
 - `frontend/src/views/DeductionTable.vue` 展示线索；`frontend/src/components/CausalBoard.vue` 提供证据分类、连线、提交和回顾。
 - `frontend/src/components/TheoryPanel.vue` 提供想法编辑、二次确认、本局版本时间线及全桌公开记录，由 `QuizDesk.vue` 接入。
 - `frontend/src/components/ExplorationReview.vue` 在对局、推理桌和收桌后的房间大厅展示公开成果。布局按维度记录，玩家顺序沿用座次。
+- `HostPersonaPicker.vue` 接入普通房设置，`HostBanter.vue` 接入问答侧的最近一条插话和讨论历史。静音保存在浏览器。
+- `RoomChat.vue` 提供选汤讨论，普通房和机制房大厅共用。同一套颜色用于房间消息与局内发言，自己视角的绿底由客户端判定。
 - `frontend/src/components/SoupVote.vue` 显示投票状态；`frontend/src/views/QualityDesk.vue` 对接验收 API。
 - `server/causal_chain.py` 校验连线与版本；`server/puzzle_quality.py` 提供质量校验与内容指纹；题目版本和游玩统计由 `server/store.py` 持久化。
 
@@ -45,6 +47,8 @@
 - 玩家公开状态中 `concluded` 兼容 `gave_up`。配合 `solved`、`watching` 和对局阶段区分进行中与终态。公开 `theory_submitted` 只反映公开想法，本人的标记来自私有快照。两种想法可见性都与个人是否结束独立。
 - `state.exploration` 含团队维度计数、玩家贡献、公开线索、假设和接力记录。因果链本体继续读取 `causal_chain` 或大厅的 `causal_review`。快照用 `closed` 标识收桌，用 `outcome` 区分已经解开或仍开放。接力保留公开原文，修订沿 `revises` 引用公开父版本。收桌可以复制公开记录。模式值沿用 `explore`，经典排位为 `ranked`。
 - 题库质量记录绑定内容版本。AI 结果只作辅助，公开发布投稿需要真人试玩审核。统计从新对局开始累计。
+- `settings` 追加可选的 `persona`、`banter_enabled`，开局后读取本局快照。主持人插话使用公开 `history` 中独立的 `banter` 条目。完整配置、节奏和隐私边界见[主持人插话](HOST-PERSONA.md)。
+- 新版设置只提交模式、提示上限和主持选项。旧客户端发送的 `rounds` 继续兼容。`room_talk` 只在房间大厅可用，重连从 `state.room_chat` 恢复。
 
 ```bash
 npm --prefix frontend run build

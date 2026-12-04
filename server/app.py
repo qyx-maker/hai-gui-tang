@@ -28,7 +28,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.exc import IntegrityError
 
-from . import auth, config, host, puzzle_quality, puzzles, store
+from . import auth, banter, config, host, puzzle_quality, puzzles, store
 from .awards import RoundAwards, validate_awards
 from .game import GuidedRoom, MAX_PLAYERS, Player, PrankFlight, Question, Room, SoupVote, registry
 from .library import HALL_PUZZLES
@@ -50,12 +50,13 @@ QUALITY_JOBS: set[tuple[str, str]] = set()
 ASK_TASKS: set[asyncio.Task] = set()
 PRANK_TASKS: set[asyncio.Task] = set()
 AWARD_TASKS: set[asyncio.Task] = set()
+BANTER_TASKS: set[asyncio.Task] = set()
 GUEST_TASKS: set[asyncio.Task] = set()
 GUEST_LIFETIME = 4 * 3600
 GUEST_JOIN_TIMEOUT = 60
 GUEST_RECONNECT_TIMEOUT = 180
 GUEST_ACTIONS = {
-    "ask", "talk", "judge_talk", "guess", "group_answer", "group_answer_reply", "hint", "reveal", "give_up",
+    "ask", "talk", "room_talk", "judge_talk", "guess", "group_answer", "group_answer_reply", "hint", "reveal", "give_up",
     "vote_soup", "next_suggest", "next_vote", "review_answer", "clue_follow", "table_presence",
     "theory_submit", "conclude",
     "causal_chain", "watch", "unwatch", "leave", "resync", "ping", "table_slap", "prank_throw", "prank_wash", "prank_reflect",
@@ -147,7 +148,7 @@ async def lifespan(_: FastAPI):
             if guest.timer:
                 guest.timer.cancel()
         GUESTS.clear()
-        tasks = tuple(ASK_TASKS | PRANK_TASKS | AWARD_TASKS | VOTE_TASKS | GUEST_TASKS)
+        tasks = tuple(ASK_TASKS | PRANK_TASKS | AWARD_TASKS | BANTER_TASKS | VOTE_TASKS | GUEST_TASKS)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -1452,9 +1453,52 @@ async def broadcast(
                     room.leave(pid, hard=False)
 
 
-async def _answer_question(room: Room, question: Question, round_id: str, origin: WebSocket) -> None:
+async def _generate_banter(
+    room: Room, state: banter.BanterRound, actor: Player, persona: str, puzzle: dict, context: dict,
+) -> None:
+    usage, status = {}, "失败"
     try:
-        await room.answer_question(question)
+        if registry.get(room.id) is not room or room.banter_round is not state or room.phase != "playing" or room.pending_questions:
+            return
+        reply = await host.generate_banter(persona, context)
+        usage = reply.get("_usage") or {}
+        status = "静默"
+        if registry.get(room.id) is room and room.banter_round is state and room.phase == "playing" and not room.pending_questions:
+            text = banter.clean_reply(reply.get("say"), puzzle)
+            if text and not any(item["kind"] == "banter" and item["text"] == text for item in room.history):
+                room._push("banter", text, name=banter.PERSONAS[persona][0], persona=persona, created_at=time.time())
+                status = "已发布"
+                await broadcast(room)
+    except Exception:
+        log.warning("banter failed room=%s", room.id)
+    finally:
+        state.pending = False
+    try:
+        store.log_usage(actor.user_id, actor.name, room.id, "banter", "（自动插话）", status,
+                        usage.get("ptok", 0), usage.get("ctok", 0))
+    except Exception:
+        log.exception("banter usage failed room=%s", room.id)
+
+
+def _maybe_banter(room: Room) -> None:
+    state = room.banter_round
+    actor = room.players.get(room.host_id)
+    if (not state or not actor or not room.puzzle or room.phase != "playing" or room.pending_questions
+            or len(BANTER_TASKS) >= 2 or state.turns < banter.MIN_TURNS or not config.get_api_key()):
+        return
+    if not state.reserve(time.monotonic(), random.random):
+        return
+    persona = room.frozen["persona"]
+    puzzle = room.puzzle
+    task = asyncio.create_task(_generate_banter(room, state, actor, persona, puzzle, banter.public_context(puzzle, room.history)))
+    BANTER_TASKS.add(task)
+    task.add_done_callback(BANTER_TASKS.discard)
+
+
+async def _answer_question(room: Room, question: Question, round_id: str, origin: WebSocket) -> None:
+    published = None
+    try:
+        published = await room.answer_question(question)
     except Exception:  # noqa: BLE001
         log.exception("question processing failed (room=%s)", room.id)
         if room.round_id == round_id and room.phase == "playing" and not question.player.finished:
@@ -1467,6 +1511,8 @@ async def _answer_question(room: Room, question: Question, round_id: str, origin
         await broadcast(room, only=question.player.id, practice_origin=origin)
     elif registry.get(room.id) is room:
         await broadcast(room)
+        if published and room.round_id == round_id:
+            _maybe_banter(room)
 
 
 async def _answer_mechanism_turn(room: MechanismRoom, turn: HostTurn) -> None:
@@ -1814,13 +1860,21 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                         raise ValueError("练习局不能改房间设置")
                     if not room.is_host(pid):
                         raise ValueError("只有房主可以改房间设置")
-                    rounds = msg.get("rounds")
+                    rounds = msg.get("rounds", room.settings["rounds"])
                     hints = msg.get("hints_per_round")
                     if type(rounds) is not int or type(hints) is not int:
                         raise ValueError("设置值不合法")
+                    if "persona" in msg and not isinstance(msg["persona"], str):
+                        raise ValueError("请选择可用的主持人气质")
+                    if "banter_enabled" in msg and type(msg["banter_enabled"]) is not bool:
+                        raise ValueError("请选择开启或关闭主持人插话")
                     updated = store.set_room_settings(room.id, uid, rounds, hints,
-                                                      str(msg.get("ruleset") or store.DEFAULT_RULESET))
+                                                      str(msg.get("ruleset") or store.DEFAULT_RULESET),
+                                                      persona=msg.get("persona"), banter_enabled=msg.get("banter_enabled"))
                     room.update_settings(updated, pid)
+                    await broadcast(room)
+                elif kind == "room_talk":
+                    room.talk_in_lobby(pid, msg.get("text"))
                     await broadcast(room)
                 elif kind == "table_presence":
                     if not isinstance(msg.get("present"), bool):
@@ -1872,8 +1926,12 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     task.add_done_callback(ASK_TASKS.discard)
                     await broadcast(room)
                 elif kind == "talk":
+                    sequence = room.seq
+                    round_id = room.round_id
                     await room.talk(pid, str(msg.get("text") or ""), msg.get("reply_to"), msg.get("surface_quote"))
                     await broadcast(room)
+                    if room.round_id == round_id and room.seq != sequence:
+                        _maybe_banter(room)
                 elif kind == "clue_follow":
                     room.follow_clue(pid, msg.get("seq"), msg.get("follow"))
                     await broadcast(room)
