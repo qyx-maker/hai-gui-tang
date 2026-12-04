@@ -16,6 +16,46 @@ const showSwitch = ref(!new URLSearchParams(location.search).has("chrome"));
 
 const roomState = { ...quizState, phase: "lobby" as const, card: roomCard, players: roomPlayers, host: "u1", room: roomPublic.code };
 
+const demoNow = Math.floor(Date.now() / 1000);
+const theoryState = {
+  ...quizState,
+  theories: [
+    {
+      round_id: quizState.round_id,
+      author_id: "u2",
+      author_name: "雨落书房",
+      text: "浴缸里的水不是用来泡的，是为了让某样东西浮起来。",
+      version: 1,
+      submitted_at: demoNow - 420,
+      public: true,
+    },
+  ],
+};
+const theoryPriv = {
+  can_submit_theory: true,
+  can_conclude: true,
+  theories: [
+    {
+      round_id: quizState.round_id,
+      author_id: "u1",
+      author_name: "夜行的档案员",
+      text: "她不是自己坐进去的，是有人把她放进去的。",
+      version: 1,
+      submitted_at: demoNow - 620,
+      public: false,
+    },
+    {
+      round_id: quizState.round_id,
+      author_id: "u1",
+      author_name: "夜行的档案员",
+      text: "水面上浮起来的东西，才是她被留下的原因。",
+      version: 2,
+      submitted_at: demoNow - 240,
+      public: false,
+    },
+  ],
+};
+
 const tabs = [
   { key: "room", label: "房间内" },
   { key: "desk", label: "推理桌 · 卡片墙" },
@@ -33,7 +73,7 @@ const tabs = [
       :chat="roomChat"
     />
     <DeductionTable v-else-if="view === 'desk'" :state="deskState" />
-    <QuizDesk v-else :state="quizState" :priv="{}" :me="me" :qa="quizQa" />
+    <QuizDesk v-else :state="theoryState as any" :priv="theoryPriv" :me="me" :qa="quizQa" :online="true" />
 
     <div v-if="showSwitch" class="switcher">
       <button
