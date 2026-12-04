@@ -5,7 +5,7 @@
 import { computed, reactive } from 'vue'
 import { GameSocket } from './lib/ws'
 import { request } from './entry'
-import type { CausalEdit, RoomSettingsUpdate } from './types/game'
+import type { CausalEdit, PrankCue, PrankDefense, RoomSettingsUpdate, TableSlap } from './types/game'
 
 export type View = 'boot' | 'login' | 'lobby' | 'room'
 
@@ -28,11 +28,14 @@ export const S = reactive({
   leaving: false,
   notice: '' as string,
   toastMsg: '' as string,
+  prankCues: [] as PrankCue[],
+  prankDefense: null as PrankDefense | null,
 })
 
 let socket: GameSocket | null = null
 let restoreTable = false
 let toastTimer: number | null = null
+let prankCueKey = 0
 
 export function toast(text: string) {
   S.toastMsg = text
@@ -207,6 +210,10 @@ function onMessage(msg: any) {
 
     case 'state':
       S.online = true
+      if (S.state?.round_id !== msg.state.round_id || msg.state.phase !== 'playing') {
+        S.prankCues = []
+        S.prankDefense = null
+      }
       S.state = msg.state
       S.priv = msg.private || {}
       if (restoreTable) {
@@ -251,7 +258,13 @@ function onMessage(msg: any) {
       break
 
     case 'prank_action':
-      // 旧前端的丢大便动画，这一版不接，静默忽略
+      if (S.state?.phase === 'playing' && msg.round_id === S.state.round_id) {
+        S.prankCues = [...S.prankCues.slice(-15), { ...msg, key: ++prankCueKey }]
+      }
+      break
+
+    case 'prank_defense':
+      if (S.state?.phase === 'playing' && msg.round_id === S.state.round_id) S.prankDefense = msg
       break
 
     default:
@@ -266,6 +279,8 @@ export function leaveToLobby() {
   S.room = null
   S.state = null
   S.priv = {}
+  S.prankCues = []
+  S.prankDefense = null
   S.busy = false
   if (S.guest) {
     sessionStorage.removeItem('hgt.guest')
@@ -407,6 +422,10 @@ export function concludeTheory(text: string, isPublic: boolean, revises?: number
   })
 }
 
+export function requestAnswerFit(roundId: string, version: number | null) {
+  return send({ type: 'answer_fit', round_id: roundId, version })
+}
+
 export function watchRound() {
   return send({ type: 'watch' })
 }
@@ -429,8 +448,16 @@ export function washPrank() {
   return send({ type: 'prank_wash' })
 }
 
-export function slapTable() {
-  return send({ type: 'table_slap' })
+export function slapTable(cue: TableSlap) {
+  return send({ type: 'table_slap', cue })
+}
+
+export function flipTable() {
+  return send({ type: 'table_flip', round_id: S.state?.round_id })
+}
+
+export function recoverTable(pickUp: boolean) {
+  return send({ type: 'table_flip_recover', round_id: S.state?.round_id, pick_up: pickUp })
 }
 
 export function togglePranks(enabled: boolean) {

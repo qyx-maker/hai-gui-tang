@@ -99,6 +99,8 @@ export interface HistoryItem {
   persona?: HostPersonaId;
   created_at?: number;
   chat_color?: number;
+  action?: string;
+  phrase?: string;
 }
 
 /** 房间设置：房主可改，开局冻结到本局 */
@@ -118,6 +120,44 @@ export interface RoomChatMessage {
   name: string;
   text: string;
   chat_color: number;
+}
+
+export interface PrankFlight {
+  id: string;
+  thrower: string;
+  thrower_id: string;
+  target: string;
+  target_id: string;
+  power: number;
+  duration_ms: number;
+  remaining_ms: number;
+  opens_ms: number;
+  window_ms: number;
+  reflected_ms: number | null;
+}
+
+export interface PrankCue {
+  action: "hit" | "reflect" | "slap" | "wash";
+  target: string;
+  target_id?: string;
+  thrower?: string;
+  phrase?: string;
+  round_id: string;
+  key: number;
+}
+
+export type TableSlap = "agree" | "speak" | "reset" | "pause";
+
+export interface TableFlip {
+  remaining_ms: number;
+  card_count: number;
+  picked_up: boolean | null;
+}
+
+export interface PrankDefense {
+  round_id: string;
+  flight_id: string;
+  result: "early" | "late" | "reflected";
 }
 
 export interface MechanismState {
@@ -244,8 +284,8 @@ export interface GameState {
   settings: RoomSettings;
   round_index: number;
   ready: string[];
-  prank_flights: unknown[];
-  round_awards: unknown;
+  prank_flights: PrankFlight[];
+  round_awards: RoundAwards | null;
   board: Board | null;
   table: { members: string[]; cards: TableCards } | null;
   causal_chain?: CausalChain | null;
@@ -275,6 +315,24 @@ export interface RoomPublic {
 }
 
 /** 每个玩家私有的那部分（msg.private），截图里用得到的字段 */
+export interface RoundAwards {
+  round_id: string;
+  title: string;
+  status: "queued" | "pending" | "complete" | "unavailable";
+  awards: { category: string; name: string; winner: string; evidence: string; reason: string }[];
+}
+
+export interface AnswerFit {
+  round_id: string;
+  has_guess: boolean;
+  can_request: boolean;
+  result: {
+    version: number | null;
+    status: "pending" | "complete" | "unavailable";
+    percent?: number;
+  } | null;
+}
+
 export interface PrivateView {
   questions: ClueRow[];
   can_give_up: boolean;
@@ -282,6 +340,7 @@ export interface PrivateView {
   can_conclude?: boolean;
   theory_submitted?: boolean;
   theories?: TheorySubmission[];
+  answer_fit?: AnswerFit | null;
   asks_available: number;
 }
 

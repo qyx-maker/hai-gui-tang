@@ -126,9 +126,6 @@ def main() -> int:
     print(f"\n== WS 服务端事件 ==\n后端 {len(b_events)} 种，前端处理 {len(f_events)} 种")
     if missing_events:
         print("  [INFO] 前端未处理：", ", ".join(missing_events))
-    ignored = sorted(f_events & {"prank_action"})
-    if ignored:
-        print("  [INFO] 前端收到但只留了空处理：", ", ".join(ignored))
     if f_events - b_events:
         print("  [INFO] 前端处理了后端没发过的：", ", ".join(sorted(f_events - b_events)))
 

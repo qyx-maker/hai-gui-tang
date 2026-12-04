@@ -59,8 +59,10 @@
 | 引用 / 关注线索 | `clue_follow` | `Room.follow_clue` | ✅ |
 | 推理桌 | `table_presence` | `Room.set_table_presence` | ✅ |
 | 因果链编辑 | `causal_chain` | `Room.edit_causal_chain` | ✅ |
-| 丢大便 | `prank_throw` / `prank_reflect` / `prank_wash` | `Room.throw_prank` 等 | ✅（动画事件被忽略） |
-| 拍桌 | `table_slap` | `Room.slap_table` | ✅ |
+| 丢大便 | `prank_throw` / `prank_reflect` / `prank_wash` | `Room.throw_prank` 等 | ✅ |
+| 拍桌 | `table_slap` | `Room.slap_table` | ✅（可选 `cue`） |
+| 个人掀桌 | `table_flip` / `table_flip_recover` | `Room.flip_table` / `Room.recover_table` | ✅（`round_id`，恢复带 `pick_up`） |
+| 贴合度评估 | `answer_fit` | `Room.begin_answer_fit` | `round_id`，`version` 为自己的想法版本或 `null` 代表最近正式交答 |
 | 提交想法 | `theory_submit` | `Room.submit_theory` | ✅（`round_id`、`text`、`public`，可选 `revises`） |
 | 结束个人推理 | `conclude` | `Room.conclude` | ✅（`round_id`、`confirmed: true`，可选 `text`、`public`、`revises`） |
 | 经典个人结束 | `give_up` / `reveal` | `Room.give_up` | 经典兼容入口 |
@@ -82,8 +84,8 @@
 | `state` | ✅ | 全量快照 + `private` |
 | `error` | ✅ | 统一 toast；房间码错误有 `code` |
 | `left` / `kicked` | ✅ | 回大厅 / 登录 |
-| `prank_action` | ❌ | 投掷、反弹、拍桌、清洗特效 |
-| `prank_defense` | ❌ | 缩壳结果回执 |
+| `prank_action` | ✅ | 投掷、反弹、拍桌、清洗特效 |
+| `prank_defense` | ✅ | 缩壳结果回执 |
 | `pong` | — | 心跳回包，`ws.ts` 内部消费 |
 
 ## 5. REST 覆盖
@@ -98,16 +100,12 @@
 
 1. **`judge_talk` 永远失败**：`App.vue:96` 只发类型，不带 `text`。按钮应取当前讨论原文，
    并带上 `round_id`（后端按文本判重、记次）。
-2. **丢大便没有反馈**：`store.ts:253` 把 `prank_action` 静默丢掉；用户只看到状态变化，
-   看不到飞行动画、反弹和拍桌。要么接特效，要么在界面上说明"这版没有动画"。
-3. **设计稿有、后端没有**：`docs/shot-ui-v2-desk.png` 的"讨论倒计时 / 阶段流程 / 发言队列"
+2. **设计稿有、后端没有**：`docs/shot-ui-v2-desk.png` 的"讨论倒计时 / 阶段流程 / 发言队列"
    不在 `Phase`（只有 `lobby / playing / revealed`）里。不要照图实现。
-4. **`/` 仍是旧前端**：新前端只挂 `/preview/`。要不要切默认入口是产品决定，单独讨论。
-5. **v2 只覆盖核心玩法**：建房、题库、创作、档案、管理、反馈仍在 `web/`；`PLAY.md` 写的
+3. **`/` 仍是旧前端**：新前端只挂 `/preview/`。要不要切默认入口是产品决定，单独讨论。
+4. **v2 只覆盖核心玩法**：建房、题库、创作、档案、管理、反馈仍在 `web/`；`PLAY.md` 写的
    “大厅新手教程”在 v2 也没有入口，只是后端有 `tutorial`。
-6. **类型漂移**：`GameState` 顶层字段齐全，但 `prank_flights`、`round_awards` 等嵌套结构是 `unknown`；
-   后端改这些结构时 `vue-tsc` 抓不到。后端加字段时同步 `types/game.ts`，否则界面会悄悄少东西。
-7. **访客不移除**：不做 `remove_guest` 入口。访客自行离开或到期，房主不提供踢人 UI。
+5. **访客不移除**：不做 `remove_guest` 入口。访客自行离开或到期，房主不提供踢人 UI。
    后端保留该消息不影响前端。
 
 ## 7. 验收
@@ -121,7 +119,7 @@ python3 tools/ui_contract.py          # 协议漂移检查（见下）
 
 ## 8. 下一步（前端工作包，按依赖排序）
 
-1. **契约收口**：修 `judge_talk`、补 `prank_*` 处理或明确不做；类型与快照逐字段对齐。
+1. **契约收口**：类型与快照逐字段对齐。
 2. **把核心玩法补完整**：新人路线/教程入口、第一问引导、续局/推荐的可视化。
 3. **一局闭环**：揭底后的复盘卡（团队推理路径、贡献、漏掉的线索）。
 4. **团队交互**：谁还没问过、假设板、接力等 `jiaohu` 里已提案的机制。

@@ -239,6 +239,10 @@ async def answer(puzzle, context, text):
 async def guess(puzzle, text):
     return {"matched": list(puzzles.completion_keys(puzzle))}
 
+async def answer_fit(puzzle, text):
+    assert text == "只给自己的结案版本"
+    return {"percent": 71}
+
 async def analyze(surface, truth, title, *, preserve_text=False, **kwargs):
     assert preserve_text
     return {"ready": True, "draft": {"surface": "模型重新写的汤面", "truth": "模型重新写的汤底",
@@ -246,6 +250,7 @@ async def analyze(surface, truth, title, *, preserve_text=False, **kwargs):
 
 host.judge_answer = answer
 host.judge_guess = guess
+host.judge_answer_fit = answer_fit
 host.analyze_puzzle = analyze
 uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
 """
@@ -529,12 +534,22 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         assert "reveal" not in msg["state"]
         assert msg["private"]["theories"][-1]["text"] == "只给自己的结案版本"
         assert "只给自己的结案版本" not in str(msg["state"])
+        version = msg["private"]["theories"][-1]["version"]
+        await asker.send(json.dumps({"type": "answer_fit", "round_id": round_id, "version": version}))
+        async with asyncio.timeout(8):
+            while ((await recv_until(asker, "state"))["private"]["answer_fit"]["result"] or {}).get("status") != "complete":
+                pass
+        await asker.send(json.dumps({"type": "resync"}))
+        fit_view = (await recv_until(asker, "state"))["private"]["answer_fit"]
+        assert fit_view["result"] == {"version": version, "status": "complete", "percent": 71}
 
         await solver.send(json.dumps({"type": "guess", "text": "这是私下提交的完整答案"}))
         async with asyncio.timeout(8):
             while not (msg := await recv_until(solver, "state"))["private"]["reveal"]:
                 pass
         assert msg["state"]["phase"] == "playing" and "reveal" not in msg["state"]
+        assert msg["private"]["answer_fit"]["has_guess"] and msg["private"]["answer_fit"]["result"] is None
+        assert "answer_fit" not in msg["state"]
         assert "私下提交的完整答案" not in str(msg["state"])
         await spectator.send(json.dumps({"type": "watch"}))
         async with asyncio.timeout(8):
@@ -542,6 +557,7 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
                 assert msg["private"]["reveal"] is None
         assert "reveal" not in msg["state"] and msg["private"]["reveal"] is None
         assert msg["private"]["round_review"] is None and "round_review" not in msg["state"]
+        assert msg["private"]["answer_fit"] is None
         assert msg["state"]["exploration"]["closed"]
         assert msg["state"]["ranking"] == []
         assert "只给自己的结案版本" not in str(msg["state"]["exploration"])
@@ -553,6 +569,7 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         assert review["story"] and any(entry["name"] == ADMIN for entry in review["clues"]), review
         assert "私下提交的完整答案" not in str(review)
         print("✓ 结束者和通关者各自看到汤底，旁观者在结算后仍不收到汤底")
+        print("✓ 贴合度按本人选择的版本请求，私有快照恢复，其他玩家及旁观者不可见")
 
         await wo.send(json.dumps({"type": "end"}))
         async with asyncio.timeout(8):

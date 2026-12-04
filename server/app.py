@@ -30,7 +30,7 @@ from sqlalchemy.exc import IntegrityError
 
 from . import auth, banter, config, host, puzzle_quality, puzzles, store
 from .awards import RoundAwards, validate_awards
-from .game import GuidedRoom, MAX_PLAYERS, Player, PrankFlight, Question, Room, SoupVote, registry
+from .game import AnswerFit, GuidedRoom, MAX_PLAYERS, Player, PrankFlight, Question, Room, SoupVote, TableFlip, registry
 from .library import HALL_PUZZLES
 from .mechanism import HostTurn, MechanismRoom
 from .mechanism_cases import BUILTIN_CASES, MechanismCase
@@ -58,7 +58,8 @@ GUEST_RECONNECT_TIMEOUT = 180
 GUEST_ACTIONS = {
     "ask", "talk", "room_talk", "judge_talk", "guess", "group_answer", "group_answer_reply", "hint", "reveal", "give_up",
     "vote_soup", "next_suggest", "next_vote", "review_answer", "clue_follow", "table_presence",
-    "theory_submit", "conclude",
+    "theory_submit", "conclude", "answer_fit",
+    "table_flip", "table_flip_recover",
     "causal_chain", "watch", "unwatch", "leave", "resync", "ping", "table_slap", "prank_throw", "prank_wash", "prank_reflect",
     "mechanism_role", "mechanism_inspect", "mechanism_share", "mechanism_timeline", "mechanism_talk",
     "mechanism_follow", "mechanism_ask", "mechanism_submit",
@@ -1417,6 +1418,28 @@ async def _judge_round_awards(room: Room, result: RoundAwards) -> None:
         await broadcast(room)
 
 
+async def _judge_answer_fit(room: Room, player: Player, fit: AnswerFit, text: str) -> None:
+    if registry.get(room.id) is not room or player.answer_fit is not fit:
+        return
+    puzzle, round_id = room.puzzle, room.round_id
+    try:
+        result = await host.judge_answer_fit(puzzle, text)
+    except Exception:
+        log.warning("answer fit unavailable room=%s round=%s", room.id, round_id)
+        fit.status = "unavailable"
+    else:
+        fit.percent, fit.status = result["percent"], "complete"
+        usage = result.get("_usage", {})
+        try:
+            store.log_usage(player.user_id, player.name, room.id, "answer_fit", "（提交答案已隐藏）",
+                            "已完成", usage.get("ptok", 0), usage.get("ctok", 0))
+        except Exception:
+            log.warning("answer fit usage unavailable room=%s round=%s", room.id, round_id)
+    if (registry.get(room.id) is room and room.round_id == round_id and
+        room.players.get(player.id) is player and player.answer_fit is fit):
+        await broadcast(room, only=player.id)
+
+
 async def broadcast(
     room: Room, *, puzzles_changed: bool = False, only: str | None = None,
     practice_origin: WebSocket | None = None, prank_action: dict | None = None,
@@ -1658,6 +1681,14 @@ async def _await_prank(room: Room, flight: PrankFlight) -> None:
         log.exception("prank landing failed room=%s", room.id)
         room._push("prank", "这次投掷没能结算。")
     await broadcast(room, prank_action=action)
+
+
+async def _await_table_flip(room: Room, pid: str, flip: TableFlip) -> None:
+    while (remaining := flip.until - time.monotonic()) > 0:
+        await asyncio.sleep(remaining)
+    if registry.get(room.id) is room and room.phase == "playing" and (player := room.players.get(pid)):
+        if player.table_flip is flip:
+            await broadcast(room, only=pid)
 
 
 async def _await_input_unlock(room: Room, player: Player, deadline: float, round_id: str) -> None:
@@ -1942,6 +1973,14 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     text = str(msg.get("text") or "")
                     await room.guess(pid, text)
                     await broadcast(room)
+                elif kind == "answer_fit":
+                    if "version" not in msg:
+                        raise ValueError("请选择自己本局的一份推理")
+                    fit, text = room.begin_answer_fit(pid, msg.get("round_id"), msg["version"])
+                    task = asyncio.create_task(_judge_answer_fit(room, room.players[pid], fit, text))
+                    AWARD_TASKS.add(task)
+                    task.add_done_callback(AWARD_TASKS.discard)
+                    await broadcast(room, only=pid)
                 elif kind == "group_answer":
                     teammates = msg.get("teammates")
                     if not isinstance(teammates, list) or len(teammates) > MAX_PLAYERS or any(
@@ -1984,12 +2023,22 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     result = room.reflect_prank(pid, flight_id)
                     await ws.send_json({"type": "prank_defense", "round_id": room.round_id,
                                         "flight_id": flight_id, "result": result})
+                    await broadcast(room, only=None if result == "reflected" else pid)
                 elif kind == "table_slap":
-                    action = room.slap_table(pid)
+                    action = room.slap_table(pid, msg.get("cue", "agree"))
                     await broadcast(room, prank_action={
                         "type": "prank_action", "round_id": room.round_id, "action": "slap",
-                        "target": action["name"],
+                        "target": action["name"], "phrase": action["phrase"],
                     })
+                elif kind == "table_flip":
+                    flip = room.flip_table(pid, msg.get("round_id"))
+                    timer = asyncio.create_task(_await_table_flip(room, pid, flip))
+                    PRANK_TASKS.add(timer)
+                    timer.add_done_callback(PRANK_TASKS.discard)
+                    await broadcast(room)
+                elif kind == "table_flip_recover":
+                    room.recover_table(pid, msg.get("round_id"), msg.get("pick_up"))
+                    await broadcast(room, only=pid)
                 elif kind == "prank_wash":
                     action = room.wash_prank(pid)
                     await broadcast(room, prank_action={

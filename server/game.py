@@ -40,6 +40,13 @@ MAX_PRANK_THROWS = 3
 PRANK_WASH_COST = 3
 PRANK_INPUT_LOCK = 60.0
 TABLE_SLAP_COOLDOWN = 8.0
+TABLE_FLIP_COOLDOWN = 8.0
+TABLE_SLAP_PHRASES = {
+    "agree": "这逻辑我服了！",
+    "speak": "大家静静，我要发言了",
+    "reset": "歪了歪了，重新理一理",
+    "pause": "先等等，我想捋一下",
+}
 
 
 @dataclass
@@ -78,6 +85,34 @@ class TheorySubmission:
 
 
 @dataclass
+class TableFlip:
+    until: float
+    through_version: int
+    card_count: int
+    picked_up: bool | None = None
+
+    def private(self) -> dict:
+        return {
+            "remaining_ms": max(0, round((self.until - time.monotonic()) * 1000)),
+            "card_count": self.card_count,
+            "picked_up": self.picked_up,
+        }
+
+
+@dataclass
+class AnswerFit:
+    version: int | None
+    status: str = "pending"
+    percent: int | None = None
+
+    def private(self) -> dict:
+        data = {"version": self.version, "status": self.status}
+        if self.percent is not None:
+            data["percent"] = self.percent
+        return data
+
+
+@dataclass
 class Player:
     id: str            # "u<user_id>"
     user_id: int
@@ -103,6 +138,9 @@ class Player:
     solved: bool = False
     gave_up: bool = False
     theories: list[TheorySubmission] = field(default_factory=list)
+    latest_guess: str = ""
+    answer_fit: AnswerFit | None = None
+    answer_fit_attempts: int = 0
     has_progress: bool = False
     replay: bool = False
     personal_facts: set[str] = field(default_factory=set)
@@ -123,6 +161,7 @@ class Player:
     prank_unlock_at: float = 0.0
     shell_used: bool = False
     last_table_slap: float | None = None
+    table_flip: TableFlip | None = None
     wasted: int = 0          # 没有钉住新事实、也没拿到问法分的提问次数
     chat_color: int = 0
 
@@ -192,16 +231,18 @@ class PrankFlight:
     opens_at: float
     closes_at: float
     reflected: bool = False
+    reflected_at: float | None = None
 
     def public(self) -> dict:
         launch = self.deadline - self.duration
         return {
             "id": self.id, "thrower": self.thrower.name, "target": self.target.name,
-            "target_id": self.target.id, "power": self.power,
+            "thrower_id": self.thrower.id, "target_id": self.target.id, "power": self.power,
             "duration_ms": round(self.duration * 1000),
             "remaining_ms": max(0, round((self.deadline - time.monotonic()) * 1000)),
             "opens_ms": round((self.opens_at - launch) * 1000),
             "window_ms": round((self.closes_at - self.opens_at) * 1000),
+            "reflected_ms": round((self.reflected_at - launch) * 1000) if self.reflected_at is not None else None,
         }
 
 
@@ -518,6 +559,9 @@ class Room:
             p.solved = False
             p.gave_up = p.has_progress = False
             p.theories.clear()
+            p.latest_guess = ""
+            p.answer_fit = None
+            p.answer_fit_attempts = 0
             p.replay = self._already_knows(p)
             p.personal_facts.clear()
             p.ranked_facts.clear()
@@ -531,6 +575,7 @@ class Room:
             p.prank_unlock_at = 0.0
             p.shell_used = False
             p.last_table_slap = None
+            p.table_flip = None
             p.wasted = 0
         self.budget = 0
         self.cap = 0
@@ -613,7 +658,7 @@ class Room:
         player = self._prank_player(pid)
         if target_id == pid:
             raise ValueError("请选择其他玩家")
-        target = self.active_player(target_id)
+        target = self.active_player(target_id, allow_cooling=True)
         if target_id in self.prank_flights:
             raise ValueError("对方已有一颗来袭，等它落地或换个目标")
         if type(power) is not int or not 0 <= power <= 100:
@@ -645,6 +690,8 @@ class Room:
             raise ValueError("本局已经用过缩壳")
         player.shell_used = True
         flight.reflected = flight.opens_at <= now < flight.closes_at
+        if flight.reflected:
+            flight.reflected_at = now
         return "reflected" if flight.reflected else "early" if now < flight.opens_at else "late"
 
     def land_prank(self, flight: PrankFlight) -> dict | None:
@@ -667,16 +714,19 @@ class Room:
         return self._push("prank", text, pid=source.id, name=source.name, target_name=target.name, target_id=target.id,
                           action="reflect" if flight.reflected else "hit")
 
-    def slap_table(self, pid: str) -> dict:
+    def slap_table(self, pid: str, cue: object = "agree") -> dict:
         player = self.active_player(pid)
         if self.practice:
             raise ValueError("拍桌只在好友房间可用")
+        if not isinstance(cue, str) or cue not in TABLE_SLAP_PHRASES:
+            raise ValueError("请选择一句拍桌短语")
         now = time.monotonic()
         if player.last_table_slap is not None and now - player.last_table_slap < TABLE_SLAP_COOLDOWN:
             raise ValueError("桌子还在晃，稍等再拍")
         player.last_table_slap = now
-        return self._push("prank", f"{player.name} 拍了一下桌：「这逻辑我服了！」",
-                          name=player.name, action="slap")
+        phrase = TABLE_SLAP_PHRASES[cue]
+        return self._push("prank", f"{player.name} 拍了一下桌：「{phrase}」",
+                          name=player.name, action="slap", phrase=phrase)
 
     def wash_prank(self, pid: str) -> dict:
         player = self._prank_player(pid)
@@ -689,6 +739,28 @@ class Room:
         player.prank_splats = 0
         player.prank_unlock_at = 0.0
         return self._push("prank", f"{player.name} 冲干净了聊天框。", name=player.name, action="wash")
+
+    def flip_table(self, pid: str, round_id: str | None) -> TableFlip:
+        if self.practice or not self.puzzle or not self.round_id or round_id != self.round_id:
+            raise ValueError("当前对局不能掀桌")
+        player = self.active_player(pid)
+        if player.table_flip:
+            raise ValueError("每局只能掀一次自己的桌")
+        count = sum(not theory.public for theory in player.theories)
+        player.table_flip = TableFlip(
+            time.monotonic() + TABLE_FLIP_COOLDOWN, len(player.theories), count,
+            picked_up=None if count else True,
+        )
+        self._push("system", f"{player.name}急了，把自己的桌掀了", action="flip", pid=pid, created_at=time.time())
+        return player.table_flip
+
+    def recover_table(self, pid: str, round_id: str | None, pick_up: object) -> None:
+        if not self.round_id or round_id != self.round_id or type(pick_up) is not bool:
+            raise ValueError("请选择是否捡回本局的思考卡片")
+        player = self.active_player(pid)
+        if not player.table_flip or player.table_flip.picked_up is not None:
+            raise ValueError("当前没有待捡回的卡片")
+        player.table_flip.picked_up = pick_up
 
     def _cancel_questions(self, player: Player) -> None:
         for progress in player.questions:
@@ -709,7 +781,7 @@ class Room:
         enabled = self.phase == "playing" and self.frozen["banter_enabled"] and not self.practice
         self.banter_round = BanterRound() if enabled and not getattr(self, "guided_active", False) else None
 
-    def active_player(self, pid: str) -> Player:
+    def active_player(self, pid: str, *, allow_cooling: bool = False) -> Player:
         player = self.players.get(pid)
         if self.phase != "playing" or player is None or not player.online:
             raise ValueError("现在不在对局中")
@@ -717,6 +789,8 @@ class Room:
             raise ValueError("你已通关，可以旁观剩余对局" if player.solved else "你已结束个人推理，只能旁观本局")
         if player.watching:
             raise ValueError("你正在旁观，点「回来玩」后才能参与")
+        if not allow_cooling and player.table_flip and time.monotonic() < player.table_flip.until:
+            raise ValueError("桌子刚掀倒，先冷静一下")
         return player
 
     def _credit_keys(self, player: Player, keys: set[str]) -> None:
@@ -1197,6 +1271,7 @@ class Room:
             if now - author.last_guess_at < RATE_LIMIT_GUESS:
                 raise ValueError("慢一点，刚提交过")
             author.last_guess_at = now
+            author.latest_guess = text
             try:
                 verdict = await host.judge_guess(puzzle, text)
             except Exception:  # noqa: BLE001
@@ -1511,6 +1586,10 @@ class Room:
     def _reveal(self, reason: str) -> None:
         self._settle(ranked=True)
         if not self.practice:
+            if self.team_exploration:
+                events = award_events(self.history)
+                self.round_awards = RoundAwards(self.round_id, self.puzzle["title"], events,
+                                                status="queued" if events else "complete")
             first_hits = {}
             exclusions = []
             for item in self.history:
@@ -1536,7 +1615,39 @@ class Room:
 
     def _can_submit_theory(self, player: Player) -> bool:
         return bool(self.round_id and self.puzzle and self.phase == "playing" and
-                    player.online and not player.finished and not player.watching)
+                    player.online and not player.finished and not player.watching and
+                    (not player.table_flip or time.monotonic() >= player.table_flip.until))
+
+    def _visible_theories(self, player: Player) -> list[TheorySubmission]:
+        flip = player.table_flip
+        return [theory for theory in player.theories if not flip or flip.picked_up is True
+                or theory.public or theory.version > flip.through_version]
+
+    def _can_review_answer_fit(self, player: Player) -> bool:
+        return bool(self.round_id and self.puzzle and player.finished and self.phase in ("playing", "revealed"))
+
+    def _can_request_answer_fit(self, player: Player) -> bool:
+        return (player.answer_fit_attempts < 2 and
+                (player.answer_fit is None or player.answer_fit.status == "unavailable"))
+
+    def begin_answer_fit(self, pid: str, round_id: str, version: object) -> tuple[AnswerFit, str]:
+        player = self.players.get(pid)
+        if not player or round_id != self.round_id or not self._can_review_answer_fit(player):
+            raise ValueError("查看本局汤底后才能分析贴合度")
+        if not self._can_request_answer_fit(player):
+            raise ValueError("本局的贴合度分析已提交")
+        if version is None:
+            text = player.latest_guess
+        elif type(version) is int:
+            text = next((theory.text for theory in self._visible_theories(player) if theory.version == version), "")
+        else:
+            text = ""
+        if not text:
+            raise ValueError("请选择自己本局的一份推理")
+        fit = AnswerFit(version)
+        player.answer_fit = fit
+        player.answer_fit_attempts += 1
+        return fit, text
 
     def _prepare_theory(
         self, pid: str, round_id: str | None, text: object, public: object, revises: object, *, optional: bool = False,
@@ -1644,6 +1755,10 @@ class Room:
             p.solved = False
             p.gave_up = p.has_progress = p.replay = False
             p.theories.clear()
+            p.latest_guess = ""
+            p.answer_fit = None
+            p.answer_fit_attempts = 0
+            p.table_flip = None
         self._push("system", "回到大厅，重新选一碗汤")
         return self.snapshot()
 
@@ -1665,6 +1780,7 @@ class Room:
     def private_state(self, pid: str) -> dict:
         player = self.players[pid]
         can_submit_theory = self._can_submit_theory(player)
+        flip = player.table_flip
         proposal = self._pending_group()
         group = None
         if proposal and pid in proposal.members:
@@ -1680,6 +1796,12 @@ class Room:
         reveal = None
         if self.puzzle and player.finished:
             reveal = {"truth": self.puzzle["truth"], "core": self.puzzle["core"]}
+        theories = self._visible_theories(player)
+        fit = player.answer_fit
+        answer_fit = None
+        if self._can_review_answer_fit(player) and (theories or player.latest_guess):
+            answer_fit = {"round_id": self.round_id, "has_guess": bool(player.latest_guess),
+                          "can_request": self._can_request_answer_fit(player), "result": fit.private() if fit else None}
         return {"guess_feedback": player.guess_feedback, "group_answer": group,
                 "assist_score": player.assist_score,
                 "reveal": reveal, "replay": player.replay, "round_result": self.round_results.get(pid),
@@ -1699,7 +1821,9 @@ class Room:
                 "can_submit_theory": can_submit_theory,
                 "can_conclude": can_submit_theory,
                 "theory_submitted": bool(player.theories),
-                "theories": [theory.snapshot() for theory in player.theories],
+                "table_flip": flip.private() if flip else None,
+                "theories": [theory.snapshot() for theory in theories],
+                "answer_fit": answer_fit,
                 "can_rate": self.phase == "revealed" and not self.practice and self.puzzle is not None
                 and not player.guest and not player.replay and bool(
                     player.asks or player.last_guess_at or player.hints_taken or player.disputes

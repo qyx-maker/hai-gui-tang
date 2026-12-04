@@ -10,8 +10,10 @@ import DeductionTable from "./DeductionTable.vue";
 import CoverArt from "../components/CoverArt.vue";
 import TheoryPanel from "../components/TheoryPanel.vue";
 import HostBanter from "../components/HostBanter.vue";
+import PrankTable from "../components/PrankTable.vue";
+import RoundSettlement from "../components/RoundSettlement.vue";
 import { DEFAULT_PERSONA } from "../components/hostPersonas";
-import type { GameState, Me, PlayerPublic } from "../types/game";
+import type { GameState, Me, PlayerPublic, PrankCue, PrankDefense, TableFlip, TableSlap } from "../types/game";
 import { surfaceLines } from "../lib/format";
 import { chatColor } from "../lib/chatColor";
 
@@ -21,6 +23,8 @@ const props = defineProps<{
   online?: boolean;
   priv: any;
   me: Me;
+  prankCues?: PrankCue[];
+  prankDefense?: PrankDefense | null;
   qa: Array<{ seq: number; name: string; self: boolean; chat_color?: number; q: string; a: string; review?: string | null; corrected?: boolean; original?: string }>;
 }>();
 
@@ -38,7 +42,9 @@ const emit = defineEmits<{
   (e: "throw", targetId: string, cost: number, power: number): void;
   (e: "reflect", flightId: string): void;
   (e: "wash"): void;
-  (e: "slap"): void;
+  (e: "slap", cue: TableSlap): void;
+  (e: "flip"): void;
+  (e: "recover", pickUp: boolean): void;
   (e: "watch"): void;
   (e: "unwatch"): void;
   (e: "table", present: boolean): void;
@@ -93,7 +99,6 @@ function startSolve() {
   nextTick(() => input.value?.focus({ preventScroll: true }));
 }
 const teammates = ref<Set<string>>(new Set());
-const targetPicker = ref(false);
 
 const isHost = computed(() => (props.state as any)?.host === props.me.id);
 const roundIndex = computed(() => (props.state as any)?.round_index ?? 0);
@@ -101,13 +106,27 @@ const roundIndex = computed(() => (props.state as any)?.round_index ?? 0);
 const confirmed = computed(() => props.state?.board?.confirmed?.length ?? 0);
 const totalFacts = computed(() => props.state?.board?.total ?? 0);
 const revealed = computed(() => props.state?.phase === "revealed");
+const tableFlip = computed<TableFlip | null>(() => props.priv?.table_flip ?? null);
+const flipRemaining = ref(0);
+watch(tableFlip, (flip, _, onCleanup) => {
+  const milliseconds = flip?.remaining_ms ?? 0;
+  const deadline = performance.now() + milliseconds;
+  flipRemaining.value = milliseconds;
+  if (!milliseconds) return;
+  const timer = window.setInterval(() => {
+    flipRemaining.value = Math.max(0, deadline - performance.now());
+    if (!flipRemaining.value) window.clearInterval(timer);
+  }, 80);
+  onCleanup(() => window.clearInterval(timer));
+}, { immediate: true });
 const asksUsed = computed(() => props.state?.asks_used ?? 0);
 const budget = computed(() => props.state?.budget ?? null);
 const asksLeft = computed(() => props.priv?.asks_available ?? null);
 const lines = computed(() => surfaceLines(props.state?.card));
 const hints = computed(() => props.state.board?.openers.filter(Boolean) ?? []);
 const discussions = computed(() => props.state.history.filter(item =>
-  item.kind === "talk" || item.kind === "system" || (item.kind === "banter" && !banterMuted.value)));
+  item.kind === "talk" || item.kind === "system" || (item.kind === "prank" && item.action === "slap")
+  || (item.kind === "banter" && !banterMuted.value)));
 const latestBanter = computed(() => discussions.value.filter(item => item.kind === "banter").slice(-1)[0]);
 const hintLimit = computed(() => Math.min(props.state.settings?.hints_per_round ?? 3, props.state.board?.openers.length ?? 0));
 const hintExhausted = computed(() => hints.value.length >= hintLimit.value);
@@ -115,9 +134,6 @@ const hintExhausted = computed(() => hints.value.length >= hintLimit.value);
 const myseat = computed(() => (props.state?.players ?? []).find((p: any) => p.id === props.me.id) ?? { name: props.me.name, id: props.me.id, watching: false, solved: false, gave_up: false });
 const pranks = computed(() => props.priv?.pranks ?? null);
 const pranksOn = computed(() => !!(props.state as any)?.pranks_enabled);
-const incoming = computed(() =>
-  ((props.state as any)?.prank_flights ?? []).find((f: any) => f.target_id === props.me.id) ?? null
-);
 const splats = computed(() => pranks.value?.splats ?? 0);
 const uncovered = computed(() => !!pranks.value && (pranks.value.unlock_ms ?? 0) > 0);
 const peers = computed(() =>
@@ -126,7 +142,17 @@ const peers = computed(() =>
   )
 );
 
-const canPlay = computed(() => !revealed.value && !myseat.value.watching && !myseat.value.solved && !myseat.value.gave_up);
+const canPlay = computed(() => !revealed.value && !myseat.value.watching && !myseat.value.solved && !myseat.value.gave_up
+  && flipRemaining.value === 0);
+const recentFlip = computed(() => props.state.history.filter(item => item.action === "flip" && item.pid !== props.me.id).at(-1));
+const flipNotice = ref("");
+watch(recentFlip, (item, _, onCleanup) => {
+  const remaining = (item?.created_at ?? 0) * 1000 + 6000 - Date.now();
+  flipNotice.value = remaining > 0 ? item?.text ?? "" : "";
+  if (!flipNotice.value) return;
+  const timer = window.setTimeout(() => (flipNotice.value = ""), remaining);
+  onCleanup(() => window.clearTimeout(timer));
+}, { immediate: true });
 const theoryCount = computed(() => props.priv?.theories?.length ?? 0);
 const canInput = computed(() => canPlay.value && !uncovered.value && props.online !== false);
 const groupProposal = computed(() => canPlay.value && !groupExpired.value ? props.priv?.group_answer : null);
@@ -187,12 +213,6 @@ function hint() {
   hinting.value = true;
   emit("hint");
   window.setTimeout(() => (hinting.value = false), 1600);
-}
-
-function throwAt(targetId: string) {
-  const cost = pranks.value?.throw_cost ?? 1;
-  emit("throw", targetId, cost, 50);
-  targetPicker.value = false;
 }
 
 const verdictClass = (a: string) =>
@@ -300,28 +320,36 @@ const reviewLabel = (r?: string | null) => {
         </aside>
 
         <main class="mid">
-          <article class="sheet" :class="{ compact: tableOpen && !surfaceExpanded }">
-            <span class="clip"></span>
-            <div class="sheet-inner">
-              <span class="kicker">汤面</span>
-              <h1>{{ state.card?.title }}</h1>
-              <button v-if="tableOpen" class="surface-toggle" :aria-expanded="surfaceExpanded"
-                @click="surfaceExpanded = !surfaceExpanded">{{ surfaceExpanded ? "收起汤面" : "展开汤面" }}</button>
-              <div v-show="!tableOpen || surfaceExpanded" class="body-text">
-                <p
-                  v-for="(line, i) in lines" :key="i"
-                  class="q-line" :class="{ quoted: surfaceQuote?.line === i }"
-                ><button v-if="canInput && !practice" type="button" :aria-pressed="surfaceQuote?.line === i"
-                    @click="quoteLine(i, line)">{{ line }}</button><template v-else>{{ line }}</template></p>
+          <PrankTable :visible="!practice && !revealed" :enabled="pranksOn" :players="state.players"
+            :flights="state.prank_flights ?? []" :cues="prankCues ?? []" :defense="prankDefense" :me="me.id"
+            :can-play="canPlay" :can-defend="canPlay && !!pranks && !pranks.shell_used" :online="online !== false"
+            :throw-cost="pranks?.throw_cost" :asks-left="asksLeft" :flip="tableFlip" :flip-remaining="flipRemaining" :flip-notice="flipNotice"
+            @throw="(id, cost, power) => emit('throw', id, cost, power)"
+            @reflect="id => emit('reflect', id)" @slap="cue => emit('slap', cue)"
+            @flip="emit('flip')" @recover="picked => emit('recover', picked)">
+            <article class="sheet" :class="{ compact: tableOpen && !surfaceExpanded }">
+              <span class="clip"></span>
+              <div class="sheet-inner">
+                <span class="kicker">汤面</span>
+                <h1>{{ state.card?.title }}</h1>
+                <button v-if="tableOpen" class="surface-toggle" :aria-expanded="surfaceExpanded"
+                  @click="surfaceExpanded = !surfaceExpanded">{{ surfaceExpanded ? "收起汤面" : "展开汤面" }}</button>
+                <div v-show="!tableOpen || surfaceExpanded" class="body-text">
+                  <p
+                    v-for="(line, i) in lines" :key="i"
+                    class="q-line" :class="{ quoted: surfaceQuote?.line === i }"
+                  ><button v-if="canInput && !practice" type="button" :aria-pressed="surfaceQuote?.line === i"
+                      @click="quoteLine(i, line)">{{ line }}</button><template v-else>{{ line }}</template></p>
+                </div>
               </div>
-            </div>
-            <figure class="polaroid"><CoverArt :tone="state.card?.tone" :seed="9" /></figure>
-            <div class="stains"></div>
-          </article>
+              <figure class="polaroid"><CoverArt :tone="state.card?.tone" :seed="9" /></figure>
+              <div class="stains"></div>
+            </article>
 
-          <DeductionTable v-if="tableOpen" :state="state" :followed="priv?.followed_clues"
-            :can-quote="canInput" :can-follow="canPlay && online !== false" @quote="quoteAnswer"
-            @follow="(seq, following) => emit('follow', seq, following)" />
+            <DeductionTable v-if="tableOpen" :state="state" :followed="priv?.followed_clues"
+              :can-quote="canInput" :can-follow="canPlay && online !== false" @quote="quoteAnswer"
+              @follow="(seq, following) => emit('follow', seq, following)" />
+          </PrankTable>
 
           <SoupVote v-if="revealed && !practice && !state.guided" :state="state" :online="online" :voted-for="priv.voted_for" next />
           <SoupRating v-if="revealed && priv.can_rate" :round="state.round_id" />
@@ -335,6 +363,8 @@ const reviewLabel = (r?: string | null) => {
             <p>{{ priv.reveal.truth }}</p>
             <p v-if="priv.reveal.core && priv.reveal.core !== priv.reveal.truth" class="dim">{{ priv.reveal.core }}</p>
           </section>
+          <RoundSettlement :fit="priv?.answer_fit" :theories="priv?.theories"
+            :awards="revealed ? state.round_awards : null" :online="online" />
 
           <section v-if="groupProposal" class="panel reveal">
             <h2>{{ groupProposal.author }} 发起共同交答</h2>
@@ -354,23 +384,14 @@ const reviewLabel = (r?: string | null) => {
             v-if="state.theories"
             :mine="priv.theories ?? []"
             :shared="state.theories"
-            :can-submit="priv.can_submit_theory === true"
-            :can-conclude="priv.can_conclude === true"
+            :can-submit="canPlay && priv.can_submit_theory === true"
+            :can-conclude="canPlay && priv.can_conclude === true"
             :can-solve="canInput"
             :online="online !== false"
             @submit="(text, isPublic, revises) => emit('submit-theory', text, isPublic, revises)"
             @conclude="(text, isPublic, revises) => emit('conclude-theory', text, isPublic, revises)"
             @solve="startSolve"
           />
-
-          <div v-if="incoming" class="prank-incoming">
-            <span class="p-mark">💩</span>
-            <div class="p-body">
-              <b>{{ incoming.thrower }} 朝你扔了一坨</b>
-              <small>{{ (incoming.remaining_ms / 1000).toFixed(1) }} 秒后到达，缩壳窗口很短</small>
-            </div>
-            <button class="btn shell" @click="emit('reflect', incoming.id)">🐢 现在缩壳</button>
-          </div>
 
           <HostBanter v-if="!revealed && activity === 'qa' && latestBanter"
             :key="latestBanter.seq" :persona="latestBanter.persona ?? DEFAULT_PERSONA"
@@ -379,7 +400,7 @@ const reviewLabel = (r?: string | null) => {
           <button v-if="!revealed && banterMuted && state.settings.banter_enabled && !practice && !state.guided"
             class="banter-restore" type="button" @click="setBanterMuted(false)">恢复主持人插话</button>
 
-          <footer v-if="canPlay" class="ask-bar">
+          <footer v-if="canPlay" class="ask-bar" :class="{ stained: uncovered }">
             <div v-if="uncovered" class="prank-cover">
               <span>💩 输入框被糊住了</span>
               <button class="btn" @click="emit('wash')">清水清洗（{{ pranks.wash_cost }} 问）</button>
@@ -432,10 +453,6 @@ const reviewLabel = (r?: string | null) => {
             </div>
 
             <div class="side-actions">
-              <button v-if="pranksOn && pranks && pranks.throw_cost" class="mini-act" @click="targetPicker = true">
-                💩 丢大便（{{ pranks.throw_cost }} 问）
-              </button>
-              <button v-if="pranksOn" class="mini-act" @click="emit('slap')">✋ 拍桌</button>
               <button v-if="!myseat.watching && !myseat.solved && !myseat.gave_up" class="mini-act" @click="emit('watch')">先旁观</button>
             </div>
           </footer>
@@ -484,7 +501,7 @@ const reviewLabel = (r?: string | null) => {
                 <div v-else class="q-body" :class="{ 'chat-bubble': message.kind === 'talk', own: message.pid === me.id }"
                   :style="chatColor(message.chat_color)">
                   <div class="q-head"><b>{{ message.name || "系统" }}</b></div>
-                  <p class="q">{{ message.text }}</p>
+                  <p class="q">{{ message.phrase ?? message.text }}</p>
                   <button v-if="canInput && !practice && message.kind === 'talk'" class="re"
                     @click="quoteAnswer({ ...message, q: message.text })">接着这条思路提问</button>
                   <button v-if="canInput && !state.exploration && message.kind === 'talk' && message.pid === me.id && message.text"
@@ -503,19 +520,6 @@ const reviewLabel = (r?: string | null) => {
         </aside>
       </div>
 
-      <div v-if="targetPicker" class="modal" @click.self="targetPicker = false">
-        <div class="modal-card">
-          <header><h3>丢给谁</h3><button class="close" @click="targetPicker = false"><Icon name="x" :size="16" /></button></header>
-          <ul class="targets">
-            <li v-for="p in peers" :key="p.id" @click="throwAt(p.id)">
-              <div class="avatar">{{ p.name.slice(0, 1) }}</div>
-              <b>{{ p.name }}</b>
-              <span class="cost">{{ pranks?.throw_cost }} 问</span>
-            </li>
-            <li v-if="!peers.length" class="pick-empty">现在没有可以丢的人</li>
-          </ul>
-        </div>
-      </div>
     </div>
   </div>
 </template>
@@ -856,26 +860,7 @@ const reviewLabel = (r?: string | null) => {
 .review-note { display: block; margin-top: 3px; font-size: 10px; color: var(--text-mute); }
 .qalist li.quoted { outline: 1px solid rgba(166, 42, 47, .5); border-radius: 8px; }
 
-/* ---------- 丢大便 ---------- */
-.prank-incoming {
-  flex: none; display: flex; align-items: center; gap: 12px;
-  padding: 10px 14px; margin-bottom: 8px; border-radius: 9px;
-  background: rgba(122, 70, 22, .22); border: 1px solid rgba(217, 164, 65, .45);
-  animation: prankPulse 1s infinite;
-}
-@keyframes prankPulse { 50% { border-color: rgba(217, 164, 65, .9); } }
-.prank-incoming .p-mark { font-size: 24px; }
-.prank-incoming .p-body { flex: 1; }
-.prank-incoming b { font-size: 13px; color: #f0dcc0; display: block; }
-.prank-incoming small { font-size: 11px; color: var(--text-mute); }
-.btn.shell {
-  padding: 8px 18px; font-size: 13px;
-  background: linear-gradient(180deg, #8a6a2f, #5d4520);
-  border-color: rgba(242, 223, 174, .55); color: #f7ecd4;
-  animation: shellShake .5s infinite;
-}
-@keyframes shellShake { 50% { transform: translateY(-1px); } }
-
+.stained .field { background: radial-gradient(ellipse at 34% 12%, #77412391, transparent 54%), var(--bg-sunken); }
 .prank-cover {
   flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px;
   padding: 10px 14px; margin-bottom: 8px; border-radius: 9px;
@@ -890,14 +875,4 @@ const reviewLabel = (r?: string | null) => {
 .watchbox p { padding: 8px 16px 10px; font-size: 11.5px; color: var(--text-mute); line-height: 1.7; }
 .watchbox .btn { margin: 0 16px 12px; padding: 9px; font-size: 12px; }
 
-/* ---------- 目标选择 ---------- */
-.targets { padding: 8px; }
-.targets li {
-  display: flex; align-items: center; gap: 10px;
-  padding: 9px 11px; border-radius: 8px; cursor: pointer;
-}
-.targets li:hover { background: rgba(197, 181, 154, .07); }
-.targets .avatar { width: 30px; height: 30px; font-size: 12px; }
-.targets b { font-size: 12.5px; font-weight: 500; color: #e4dbcb; }
-.targets .cost { margin-left: auto; font-size: 11px; color: var(--text-mute); }
 </style>

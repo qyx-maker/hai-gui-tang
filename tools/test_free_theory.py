@@ -93,6 +93,60 @@ class FreeTheoryTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.a.concluded)
         self.assertGreater(self.a.score, 4)
 
+    async def test_answer_fit_is_opt_in_private_and_uses_chosen_source(self):
+        with patch.object(host, "judge_answer_fit", AsyncMock()) as judge, \
+                patch.object(host, "judge_guess", AsyncMock(return_value={"matched": []})), \
+                patch.object(store, "log_usage"):
+            self.room.submit_theory(self.a.id, "test-round", "私人假设")
+            await self.room.guess(self.a.id, "正式答案")
+            self.room.submit_theory(self.b.id, "test-round", "乙的假设")
+            self.assertIsNone(self.room.private_state(self.a.id)["answer_fit"])
+            with self.assertRaisesRegex(ValueError, "查看本局汤底"):
+                self.room.begin_answer_fit(self.a.id, "test-round", 1)
+            self.room.conclude(self.a.id, "test-round")
+            judge.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "查看本局汤底"):
+            self.room.begin_answer_fit(self.b.id, "test-round", 1)
+        with self.assertRaisesRegex(ValueError, "请选择"):
+            self.room.begin_answer_fit(self.a.id, "test-round", True)
+        first, text = self.room.begin_answer_fit(self.a.id, "test-round", 1)
+        self.assertEqual(text, "私人假设")
+        with self.assertRaisesRegex(ValueError, "已提交"):
+            self.room.begin_answer_fit(self.a.id, "test-round", None)
+        first.status = "unavailable"
+        fit, text = self.room.begin_answer_fit(self.a.id, "test-round", None)
+        self.assertEqual(text, "正式答案")
+        fit.status, fit.percent = "complete", 0
+        self.room.leave(self.a.id)
+        self.room.join(self.a.user_id, self.a.name)
+        private = self.room.private_state(self.a.id)["answer_fit"]
+        self.assertEqual(private["result"], {"version": None, "status": "complete", "percent": 0})
+        self.assertFalse(private["can_request"])
+        self.assertNotIn("answer_fit", str(self.room.snapshot()))
+        self.assertIsNone(self.room.private_state(self.b.id)["answer_fit"])
+        self.room.end_round(self.b.id)
+        self.assertIsNone(self.room.private_state(self.a.id)["answer_fit"])
+
+    async def test_table_flip_pauses_only_actor_and_keeps_original_theories(self):
+        self.room.submit_theory(self.a.id, "test-round", "私人卡")
+        self.room.submit_theory(self.a.id, "test-round", "公开卡", True)
+        flip = self.room.flip_table(self.a.id, "test-round")
+        self.assertEqual([row["text"] for row in self.room.private_state(self.a.id)["theories"]], ["公开卡"])
+        self.assertIsNone(self.room.private_state(self.b.id)["table_flip"])
+        self.assertIn("甲急了，把自己的桌掀了", str(self.room.snapshot()["history"]))
+        with self.assertRaises(ValueError):
+            await self.room.talk(self.a.id, "先冷静")
+        await self.room.talk(self.b.id, "继续讨论")
+        with self.assertRaises(ValueError):
+            self.room.recover_table(self.a.id, "test-round", True)
+        with patch("server.game.time.monotonic", return_value=flip.until + 1):
+            self.room.recover_table(self.a.id, "test-round", False)
+            self.room.submit_theory(self.a.id, "test-round", "新卡")
+            with self.assertRaises(ValueError):
+                self.room.flip_table(self.a.id, "test-round")
+        self.assertEqual([row["text"] for row in self.room.private_state(self.a.id)["theories"]], ["公开卡", "新卡"])
+        self.assertEqual([theory.text for theory in self.a.theories], ["私人卡", "公开卡", "新卡"])
+
     def test_contribution_settles_when_host_ends_before_other_players(self):
         self.a.asks, self.a.score, self.a.question_quality = 1, 3, 3
         self.room.conclude(self.a.id, "test-round")

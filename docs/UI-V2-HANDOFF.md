@@ -36,6 +36,7 @@
 - `frontend/src/components/ExplorationReview.vue` 在对局、推理桌和收桌后的房间大厅展示公开成果。布局按维度记录，玩家顺序沿用座次。
 - `HostPersonaPicker.vue` 接入普通房设置，`HostBanter.vue` 接入问答侧的最近一条插话和讨论历史。静音保存在浏览器。
 - `RoomChat.vue` 提供选汤讨论，普通房和机制房大厅共用。同一套颜色用于房间消息与局内发言，自己视角的绿底由客户端判定。
+- `PrankTable.vue` 把汤面与推理桌放在同一层，桌边接拍桌、蓄力和缩壳，桌面承载翻倒、反弹和命中。
 - `frontend/src/components/SoupVote.vue` 显示投票状态；`frontend/src/views/QualityDesk.vue` 对接验收 API。
 - `server/causal_chain.py` 校验连线与版本；`server/puzzle_quality.py` 提供质量校验与内容指纹；题目版本和游玩统计由 `server/store.py` 持久化。
 
@@ -43,11 +44,13 @@
 
 - 初始选汤使用 `vote_soup`。揭底后使用 `next_suggest` 和 `next_vote`。全员投完或倒计时结束，按票数自动开局。同票沿用最早有效票。
 - 因果链从已确认的公开线索收录证据。服务端校验轮次、版本和连线结构。提交保存协作方案，通关判定继续走原交答。掉线可以恢复本局桌面；重启应用会结束内存中的实时对局。
-- `theory_submit` 带 `round_id`、`text`、`public`。私密提交只给本人刷新快照。公共 `state.theories` 只有公开版本，`private.theories` 是收件人自己的全部版本。结案使用 `conclude`，另带 `confirmed: true`，文本可空。经典入口沿用 `give_up` 和 `reveal`。
+- `theory_submit` 带 `round_id`、`text`、`public`。私密提交只给本人刷新快照。公共 `state.theories` 只有公开版本，`private.theories` 是收件人自己当前可见的版本，掀桌收起的卡片暂不返回。结案使用 `conclude`，另带 `confirmed: true`，文本可空。经典入口沿用 `give_up` 和 `reveal`。
 - 玩家公开状态中 `concluded` 兼容 `gave_up`。配合 `solved`、`watching` 和对局阶段区分进行中与终态。公开 `theory_submitted` 只反映公开想法，本人的标记来自私有快照。两种想法可见性都与个人是否结束独立。
 - `state.exploration` 含团队维度计数、玩家贡献、公开线索、假设和接力记录。因果链本体继续读取 `causal_chain` 或大厅的 `causal_review`。快照用 `closed` 标识收桌，用 `outcome` 区分已经解开或仍开放。接力保留公开原文，修订沿 `revises` 引用公开父版本。收桌可以复制公开记录。模式值沿用 `explore`，经典排位为 `ranked`。
 - 题库质量记录绑定内容版本。AI 结果只作辅助，公开发布投稿需要真人试玩审核。统计从新对局开始累计。
 - `settings` 追加可选的 `persona`、`banter_enabled`，开局后读取本局快照。主持人插话使用公开 `history` 中独立的 `banter` 条目。完整配置、节奏和隐私边界见[主持人插话](HOST-PERSONA.md)。
+- `prank_flights` 的 `reflected_ms` 表示起飞后何时折返，`prank_defense` 只回本人。掀桌冷却、待恢复和选择仅跟随本人的 `private.table_flip`，全桌历史只出现一条提示。
+- `private.answer_fit` 只在本人可看汤底且有自己的可评估文本时出现。一次成功评估，失败允许再试一次。百分比与通关、排位、颁奖独立。默认团队探索的 `round_awards` 在全桌揭晓后根据有效公开记录生成。
 - 新版设置只提交模式、提示上限和主持选项。旧客户端发送的 `rounds` 继续兼容。`room_talk` 只在房间大厅可用，重连从 `state.room_chat` 恢复。
 
 ```bash

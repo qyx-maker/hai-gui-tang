@@ -563,13 +563,21 @@ async def check_pranks() -> None:
     assert room.private_state(a.id)["pranks"]["splats"] == 0
     with patch("server.game.time.monotonic", return_value=(flight.opens_at + flight.closes_at) / 2):
         assert room.reflect_prank(a.id, flight.id) == "reflected"
+        assert flight.public()["thrower_id"] == c.id
+        assert flight.public()["opens_ms"] <= flight.public()["reflected_ms"]
     with patch("server.game.time.monotonic", return_value=flight.deadline):
         hit = room.land_prank(flight)
     assert hit["action"] == "reflect" and hit["target_id"] == c.id
     assert room.private_state(c.id)["pranks"]["splats"] == 1
     assert store.player_profile(a.user_id)["prank_hits"] == 0
     assert store.player_profile(c.user_id)["prank_hits"] == 1
-    room.slap_table(a.id)
+    try:
+        room.slap_table(a.id, "unknown")
+    except ValueError as exc:
+        assert "拍桌短语" in str(exc)
+    else:
+        raise AssertionError("拍桌应只接受快捷短语")
+    assert room.slap_table(a.id, "speak")["phrase"] == "大家静静，我要发言了"
     with patch("server.game.time.monotonic", return_value=time.monotonic() + 1):
         try:
             room.slap_table(a.id)

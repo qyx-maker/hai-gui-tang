@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import {
   S, boot, phase, leaveRoom, talk, ask, guess, useHint, endRound, followClue,
   setReady, setSettings, setGuestsAllowed, reviewAnswer, groupAnswer, submitTheory, concludeTheory, watchRound, unwatch,
-  throwPrank, reflectPrank, washPrank, slapTable, togglePranks, send, replyGroupAnswer, setDeductionTable,
+  throwPrank, reflectPrank, washPrank, slapTable, flipTable, recoverTable, togglePranks, send, replyGroupAnswer, setDeductionTable,
 } from './store'
 import LoginView from './LoginView.vue'
 import Lobby from './views/Lobby.vue'
@@ -82,6 +82,8 @@ function vote(puzzleId: string) {
       :key="S.state.round_id"
       :online="S.online"
       :practice="S.room?.practice"
+      :prank-cues="S.prankCues"
+      :prank-defense="S.prankDefense"
       @table="setDeductionTable"
       @follow="followClue"
       @group-reply="replyGroupAnswer"
@@ -100,6 +102,8 @@ function vote(puzzleId: string) {
       @reflect="reflectPrank"
       @wash="washPrank"
       @slap="slapTable"
+      @flip="flipTable"
+      @recover="recoverTable"
       @watch="watchRound"
       @unwatch="unwatch"
     />

@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import BrandMark from "../components/BrandMark.vue";
 import SoupVote from "../components/SoupVote.vue";
 import CausalReview from "../components/CausalReview.vue";
+import RoundSettlement from "../components/RoundSettlement.vue";
 import RoomChat from "../components/RoomChat.vue";
 import { chatColor } from "../lib/chatColor";
 import DeductionTable from "./DeductionTable.vue";
@@ -145,6 +146,7 @@ function move(index: number, by: number) {
           <p>{{ scene.reveal }}</p>
           <button v-if="host" class="btn" :disabled="!online" @click="action('reset')">回到房间</button>
         </section>
+        <RoundSettlement v-if="state.phase === 'revealed'" :awards="state.round_awards" />
       </div>
 
       <section class="panel card discussion">
