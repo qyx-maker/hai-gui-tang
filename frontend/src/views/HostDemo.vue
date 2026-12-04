@@ -4,14 +4,14 @@ import BrandMark from "../components/BrandMark.vue";
 import Icon from "../components/Icon.vue";
 import HostBanter from "../components/HostBanter.vue";
 import HostPersonaPicker from "../components/HostPersonaPicker.vue";
-import { DEFAULT_PERSONA, personaById, type HostPersonaId } from "../components/hostPersonas";
+import { DEFAULT_PERSONA, type HostPersonaId } from "../components/hostPersonas";
+import { MOCK_NOTE, mockBanter } from "../mock/hostBanter";
 
 const persona = ref<HostPersonaId>(DEFAULT_PERSONA);
 const muted = ref(false);
 const index = ref(0);
 const at = ref("13:52");
-const current = computed(() => personaById(persona.value));
-const line = computed(() => current.value.banter[index.value % current.value.banter.length]);
+const line = computed(() => mockBanter(persona.value, index.value));
 
 watch(persona, () => {
   index.value = 0;
@@ -84,7 +84,7 @@ function trigger() {
           <footer class="hd-actions">
             <button type="button" class="hd-trigger" @click="trigger">模拟一次插话</button>
             <p>
-              演示按钮代替服务端。真实触发：公开聊天到阈值后随机 15–25%，每 2–3 分钟最多一次，
+              {{ MOCK_NOTE }} 真实触发：公开聊天到阈值后随机 15–25%，每 2–3 分钟最多一次，
               有待答问题时跳过，不计分。
             </p>
           </footer>
