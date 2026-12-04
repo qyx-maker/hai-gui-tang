@@ -33,7 +33,7 @@ cp .env.example .env      # 填 HAIGUITANG_API_KEY，管理员密码可留空
 
 ### Rocky Linux 上运行 Docker Compose
 
-按 [Rocky Linux 部署手册](DEPLOY_ROCKY.md) 安装 Docker 和 Compose 插件。按已核对的提交 SHA 构建，并使用手册中的备份、切换与回滚流程。Nginx 统一代理网页、API 和 WebSocket，公网入口为 HTTP `9818`。应用和 MySQL 在容器网络内运行。
+按 [Rocky Linux 部署手册](DEPLOY_ROCKY.md) 安装 Docker 和 Compose 插件。用户确认上线后，在服务器源码目录执行 `git pull --ff-only`，再运行 `bash deploy/manage.sh update`。脚本核验应用镜像及网页资源，保留 MySQL 数据和旧镜像。新版与经典版都通过现有站点端口访问。
 
 ### 必须要知道的一条
 

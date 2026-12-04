@@ -1,4 +1,4 @@
-# 一条命令起全套：docker compose up -d --build
+# 首次部署：bash deploy/manage.sh deploy；日常更新：bash deploy/manage.sh update
 #
 # 部署者只需要 .env 里两样东西：
 #   HAIGUITANG_API_KEY=...          ← 大模型 key，必须

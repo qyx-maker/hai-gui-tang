@@ -15,3 +15,6 @@ data/
 
 # 系统
 .DS_Store
+
+# 主机发布状态与备份
+.hgt-deploy/

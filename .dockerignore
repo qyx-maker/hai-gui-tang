@@ -18,3 +18,5 @@ frontend/node_modules/
 frontend/dist/
 frontend/.vite/
 frontend/vite.config.ts.timestamp-*
+
+.hgt-deploy/
