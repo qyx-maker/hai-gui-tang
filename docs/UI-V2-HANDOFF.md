@@ -4,7 +4,13 @@
 
 ## 新版实机截图
 
-新版推理桌的桌边操作、证物夹和因果板。截图来自本地隔离测试房。
+《雨停过三次》用同一场景展示汤面封面和湿纸局部。掀桌只改变本人的视角。截图来自本地隔离测试房。
+
+![手机上灯下的线索卡，湿纸局部与汤面封面同源](shot-preview-scene-clue.jpg)
+
+![桌板翻出视野后的本人画面，仅留桌角与倒计时](shot-preview-overturned.jpg)
+
+以下截图记录了前一版推理桌的桌边操作、证物夹和因果板。
 
 ![桌面推理桌，座位之间可进行蓄力投掷，桌上收纳已确认的证物](shot-preview-workbench-desktop.jpg)
 
@@ -47,6 +53,9 @@
 - `server/causal_chain.py` 校验连线与版本；`server/puzzle_quality.py` 提供质量校验与内容指纹；题目版本和游玩统计由 `server/store.py` 持久化。
 
 ## 状态和验证
+
+- `PuzzleCover.vue` 按题目 ID 读取 56 个公开场景。封面与局内使用同源插画，线索局部只从对应场景裁取。用户上传通过 `PUT /api/puzzles/{pid}/cover`，撤下用 `DELETE`。房间专属封面按原题目访问权限读取。覆盖图存为 640×420 WebP。
+- `PersonalChain.vue` 只在当前浏览器为当前房间与座位保存一局的笔记。公开协作仍走既有 `causal_chain`。冷静期间只给掀桌者保留四个桌角，个人冷静状态继续从快照恢复。
 
 - 新版大厅使用 `PUT /api/me/avatar` 上传，客户端会先缩小超过 1 MB 的原图，服务端统一生成 128×128 WebP，并去掉原图元数据。REST `/api/me`、WebSocket `hello` 和成员快照提供 `avatar_url`。访客由 `PlayerAvatar.vue` 显示小乌龟。
 

@@ -294,6 +294,11 @@ def is_tutorial(p: dict) -> bool:
     return p.get("source", "builtin") == "builtin" and series_of(p) == "新手教程"
 
 
+def public_cover(p: dict) -> str | None:
+    key = p.get("cover_key")
+    return f"/api/puzzle-covers/{p['id']}/{key}" if key else None
+
+
 def public_card(p: dict, *, for_admin: bool = False) -> dict:
     """给前端/玩家的可见信息，绝不含汤底。
 
@@ -311,6 +316,7 @@ def public_card(p: dict, *, for_admin: bool = False) -> dict:
         "difficulty": p["difficulty"],
         "per_player": p["per_player"],
         "surface": p["surface"],
+        "cover_url": public_cover(p),
         "series": series,
         "tone": tone,
         "tradition": "变格" if series == "变格推理" else ("本格" if p.get("source", "builtin") == "builtin" else None),

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import PlayerAvatar from '../components/PlayerAvatar.vue'
+import PuzzleCover from '../components/PuzzleCover.vue'
+import { pictureUpload } from '../lib/pictureUpload'
 import Icon from '../components/Icon.vue'
 import { request } from '../entry'
 import type { PuzzleCard } from '../types/game'
@@ -63,26 +65,6 @@ async function submitPassword() {
 
 const avatarInput = ref<HTMLInputElement>();
 const savingAvatar = ref(false);
-async function avatarUpload(file: File): Promise<Blob> {
-  if (file.size <= 1024 * 1024) return file;
-  const bitmap = await createImageBitmap(file).catch(() => {
-    throw new Error('请选择可读取的 JPG、PNG 或 WebP 图片');
-  });
-  try {
-    const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = 384;
-    const context = canvas.getContext('2d');
-    if (!context) throw new Error('暂时无法缩小图片');
-    const side = Math.min(bitmap.width, bitmap.height);
-    context.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, 384, 384);
-    const image = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/webp', .85));
-    if (!image || image.size > 1024 * 1024) throw new Error('图片缩小失败，请换一张');
-    return image;
-  } finally {
-    bitmap.close();
-  }
-}
-
 async function changeAvatar(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
@@ -95,7 +77,7 @@ async function changeAvatar(event: Event) {
   savingAvatar.value = true;
   try {
     const response = await fetch('/api/me/avatar', {
-      method: 'PUT', headers: { Authorization: 'Bearer ' + S.token }, body: await avatarUpload(file),
+      method: 'PUT', headers: { Authorization: 'Bearer ' + S.token }, body: await pictureUpload(file, 384, 384),
     });
     const result = await response.json().catch(() => null);
     if (!response.ok || !result) throw new Error(typeof result?.detail === 'string' ? result.detail : '头像上传失败');
@@ -215,6 +197,7 @@ function logout() {
             <div class="panel-head"><Icon name="star" :size="14" /> 好汤推荐</div>
             <ul v-if="recommendations.length">
               <li v-for="item in recommendations.slice(0, 5)" :key="item.id">
+                <PuzzleCover class="recommended-cover" :card="item" />
                 <strong>{{ item.title }}</strong><br />
                 <small>{{ item.difficulty }}汤 · AI {{ item.quality_score }}/10<template v-if="item.rating != null"> · 玩家 {{ item.rating.toFixed(1) }}/5</template></small>
               </li>
@@ -253,6 +236,7 @@ function logout() {
 </template>
 
 <style scoped>
+.recommended-cover { height: 76px !important; margin-bottom: 7px; border-radius: 4px; }
 .scene {
   position: relative; min-height: 100vh;
   background: #07090a url('../assets/room-backdrop.png') center / cover no-repeat;

@@ -651,6 +651,51 @@ def _assert_can_edit(p: dict | None, user: dict) -> None:
         _room_access(p["room_code"], user)
 
 
+@app.put("/api/puzzles/{pid}/cover")
+@app.delete("/api/puzzles/{pid}/cover")
+async def api_puzzle_cover(pid: str, req: Request):
+    user = cur_user(req)
+    puzzle = store.get_puzzle(pid)
+    _assert_can_edit(puzzle, user)
+    if puzzle["source"] != "custom":
+        raise HTTPException(400, "只能为自定义汤上传封面")
+    image = await _read_picture(req, size=(640, 420)) if req.method == "PUT" else None
+    key = store.save_puzzle_cover(pid, image)
+    await _room_puzzles_changed(puzzle.get("room_code"))
+    return {"cover_url": f"/api/puzzle-covers/{pid}/{key}" if key else None}
+
+
+@app.get("/api/puzzle-covers/{pid}/{key}")
+def api_puzzle_cover_image(pid: str, key: str, req: Request):
+    if len(pid) > 40 or len(key) != 48 or any(char not in "0123456789abcdef" for char in key):
+        raise HTTPException(404)
+    puzzle = store.get_puzzle(pid)
+    if not puzzle or puzzle["cover_key"] != key or puzzle["status"] == "hidden":
+        raise HTTPException(404)
+    if not store.is_published(puzzle):
+        token = bearer(req)
+        guest = guest_session(token)
+        user = guest.user() if guest else auth.current(token)
+        room = None
+        if user and (code := puzzle.get("room_code")):
+            if guest:
+                if guest.code != code or USER_ROOM.get(guest.uid) != code:
+                    raise HTTPException(404)
+                room = store.get_room(code)
+                if not room or room["status"] != "active" or not room["guest_invite"]:
+                    raise HTTPException(404)
+            else:
+                room = _room_access(code, user)
+        if not user or not store.can_use_puzzle(puzzle, user, room):
+            raise HTTPException(404)
+    image = store.puzzle_cover_image(pid, key)
+    if image is None:
+        raise HTTPException(404)
+    return Response(image, media_type="image/webp", headers={
+        "Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff",
+    })
+
+
 @app.put("/api/puzzles/{pid}")
 async def api_update_puzzle(pid: str, body: CustomPuzzle, req: Request):
     """改自己加的汤。汤面/汤底/所有参数都能改，owner 和可见性不变。"""
@@ -886,19 +931,22 @@ async def api_me(req: Request):
     return {**user, "avatar_url": store.avatar_url(user["id"])}
 
 
-@app.put("/api/me/avatar")
-async def api_upload_avatar(req: Request):
-    user = cur_user(req)
+async def _read_picture(req: Request, *, size: tuple[int, int]) -> bytes:
     raw = bytearray()
     async for chunk in req.stream():
         if len(raw) + len(chunk) > avatars.MAX_UPLOAD:
             raise HTTPException(413, "上传图片不能超过 1 MB")
         raw.extend(chunk)
     try:
-        image = await asyncio.to_thread(avatars.normalize, bytes(raw))
+        return await asyncio.to_thread(avatars.normalize, bytes(raw), size=size)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
-    uid = user["id"]
+
+
+@app.put("/api/me/avatar")
+async def api_upload_avatar(req: Request):
+    uid = cur_user(req)["id"]
+    image = await _read_picture(req, size=avatars.SIZE)
     url = store.save_avatar(uid, image)
     code = USER_ROOM.get(uid)
     room = registry.get(code) if code else None
@@ -1666,7 +1714,8 @@ def _suggest_next(room: Room) -> None:
         cards = [case for case in room.list_cases() if case["id"] != room.case.id]
         keys = {card["id"]: room.case_history_key(card["id"]) for card in cards}
     else:
-        cards = [{"id": p["id"], "title": p["title"], "summary": f"{p['difficulty']}汤 · {p['flavor']} · {p['type']}"}
+        cards = [{"id": p["id"], "title": p["title"], "summary": f"{p['difficulty']}汤 · {p['flavor']} · {p['type']}",
+                  "cover_url": puzzles.public_cover(p)}
                  for p in store.list_puzzles() if _votable(p, room.id) and p["id"] != room.puzzle["id"]]
         keys = {card["id"]: card["id"] for card in cards}
     online = [p for p in room.players.values() if p.online]

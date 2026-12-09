@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
+import PuzzleCover from "./PuzzleCover.vue";
 import { send } from "../store";
 import type { GameState } from "../types/game";
 
@@ -36,6 +37,7 @@ onUnmounted(() => window.clearInterval(clock));
           <button type="button" class="btn" :aria-pressed="votedFor === card.id"
             :disabled="online === false || (card.min_players ?? 0) > onlinePlayers || (!!state.vote && seconds === 0)"
             @click="send({ type: 'next_vote', round_id: state.round_id, puzzle_id: card.id })">
+            <PuzzleCover class="vote-cover" :card="card" />
             <strong>{{ card.title }}</strong><span>{{ card.summary }}</span>
             <small>{{ card.seen ? `${card.seen} 人已看过` : "全桌未看过" }} · {{ state.vote?.counts[card.id] ?? 0 }} 票
               <template v-if="votedFor === card.id"> · 已投</template></small>
@@ -53,7 +55,9 @@ onUnmounted(() => window.clearInterval(clock));
 .vote-sheet h3 { font-size: 17px; }
 .vote-sheet p, small { color: var(--text-dim); font-size: 12px; }
 .vote-sheet ul { display: grid; gap: 6px; }
-.vote-sheet li button { width: 100%; display: grid; gap: 3px; text-align: left; }
+.vote-sheet li button { width: 100%; display: grid; grid-template-columns: 68px minmax(0, 1fr); gap: 3px 10px; text-align: left; }
+.vote-cover { grid-column: 1; grid-row: 1 / span 3; min-height: 58px; border-radius: 4px; }
+.vote-sheet li strong, .vote-sheet li button > span:not(.vote-cover), .vote-sheet li small { grid-column: 2; }
 .vote-sheet [aria-pressed="true"] { border-color: var(--c-paper); }
 .vote-sheet li span { font-size: 12px; }
 </style>

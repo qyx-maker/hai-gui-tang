@@ -17,6 +17,7 @@ export interface PuzzleCard {
   difficulty: number | string;
   per_player: number;
   surface: string | string[];
+  cover_url?: string | null;
   series: string;
   tone: "黑汤" | "红汤" | "清汤";
   tradition: string | null;
@@ -162,6 +163,7 @@ export interface PrankDefense {
 }
 
 export interface MechanismState {
+  case_id?: string;
   cases: Array<{ id: string; title: string; summary: string; min_players: number }>;
   title: string;
   surface: string | string[];
@@ -298,7 +300,7 @@ export interface GameState {
   exploration?: ExplorationSummary | null;
   notice: string;
   vote: { id: string; expires_at: number; eligible: number; voted: number; counts: Record<string, number> } | null;
-  next_cards: Array<{ id: string; title: string; summary: string; seen: number; min_players?: number }>;
+  next_cards: Array<{ id: string; title: string; summary: string; seen: number; min_players?: number; cover_url?: string | null }>;
   reviews: HistoryItem[];
 }
 

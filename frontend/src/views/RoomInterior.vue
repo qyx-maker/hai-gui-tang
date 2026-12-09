@@ -7,7 +7,8 @@ import PreviousRoundReview from "../components/PreviousRoundReview.vue";
 import PlayerAvatar from "../components/PlayerAvatar.vue";
 import Icon from "../components/Icon.vue";
 import BrandMark from "../components/BrandMark.vue";
-import CoverArt from "../components/CoverArt.vue";
+import PuzzleCover from "../components/PuzzleCover.vue";
+import { pictureUpload } from "../lib/pictureUpload";
 import RoomChat from "../components/RoomChat.vue";
 import HostPersonaPicker from "../components/HostPersonaPicker.vue";
 import { DEFAULT_PERSONA, personaById } from "../components/hostPersonas";
@@ -46,6 +47,33 @@ const ownSeat = computed(() => seats.value.find(player => player.id === props.me
 const card = computed(() => picked.value ?? props.state?.card ?? null);
 const voteCards = computed(() => S.puzzles.filter(item => item.votable)
   .sort((a, b) => (b.quality_score ?? 0) - (a.quality_score ?? 0)));
+const mine = computed(() => S.puzzles.filter(item => item.source === "custom" && item.mine));
+const coverId = ref("");
+const editingCover = computed(() => mine.value.find(item => item.id === coverId.value) ?? mine.value[0]);
+const coverBusy = ref(false);
+async function updateCover(event?: Event) {
+  const puzzle = editingCover.value;
+  const input = event?.target as HTMLInputElement | undefined;
+  const file = input?.files?.[0];
+  if (input) input.value = "";
+  if (!puzzle || coverBusy.value || (event && !file)) return;
+  coverBusy.value = true;
+  try {
+    const response = await fetch(`/api/puzzles/${encodeURIComponent(puzzle.id)}/cover`, {
+      method: file ? "PUT" : "DELETE", headers: { Authorization: "Bearer " + S.token },
+      body: file ? await pictureUpload(file, 640, 420) : undefined,
+    });
+    const result = await response.json().catch(() => null);
+    if (!response.ok || !result) throw new Error(result?.detail || "封面保存失败");
+    puzzle.cover_url = result.cover_url;
+    if (picked.value?.id === puzzle.id) picked.value = { ...picked.value, cover_url: result.cover_url };
+    toast(file ? "封面已更新" : "封面已移除");
+  } catch (error) {
+    toast(error instanceof Error ? error.message : "封面保存失败");
+  } finally {
+    coverBusy.value = false;
+  }
+}
 const voteTitle = computed(() => voteCards.value.find(item => item.id === props.votedFor)?.title);
 const capacity = 10;
 const filled = computed(() => seats.value.length);
@@ -194,7 +222,7 @@ async function invite() {
             <div class="soup-body" v-else-if="card">
               <figure class="photo">
                 <span class="pin"></span>
-                <CoverArt :tone="card.tone" :seed="3" />
+                <PuzzleCover :card="card" />
               </figure>
 
               <div class="info">
@@ -226,6 +254,21 @@ async function invite() {
             <SoupVote v-if="!state.guided" :state="state" :voted-for="voteTitle" />
           </section>
 
+          <details v-if="!ownSeat?.guest && !state.guided" class="panel cover-settings"
+            @toggle="event => (event.target as HTMLDetailsElement).open && loadRoomPuzzles(room.code)">
+            <summary>我的自定义汤封面</summary>
+            <div v-if="editingCover" class="cover-fields">
+              <label>选择自定义汤
+                <select :value="editingCover.id" @change="coverId = ($event.target as HTMLSelectElement).value">
+                  <option v-for="item in mine" :key="item.id" :value="item.id">{{ item.title }}</option>
+                </select>
+              </label>
+              <label>上传汤面场景图 <input type="file" accept="image/jpeg,image/png,image/webp"
+                :disabled="coverBusy" @change="updateCover"></label>
+              <button v-if="editingCover.cover_url" class="btn" :disabled="coverBusy" @click="updateCover()">移除封面</button>
+            </div>
+            <p v-else class="dim">房间里有你创建的自定义汤后，可以在这里加封面。</p>
+          </details>
           <RoomChat :messages="state.room_chat ?? []" :me="me.id" :online="online" />
           <PreviousRoundReview v-if="state.previous_round" :previous="state.previous_round"
             :mine="previousMine" :online="online" />
@@ -351,6 +394,7 @@ async function invite() {
               @keydown.enter.prevent="choose(item)"
               @keydown.space.prevent="choose(item)"
             >
+              <PuzzleCover class="pick-thumb" :card="item" />
               <div class="pick-main">
                 <b>{{ item.title }}</b>
                 <span v-if="item.quality_score" class="tag ok">好汤推荐</span>
@@ -365,6 +409,7 @@ async function invite() {
 
           <aside class="pick-detail" :class="{ empty: !hovering }">
             <template v-if="hovering">
+              <PuzzleCover class="picker-cover" :card="hovering" />
               <h4>《{{ hovering.title }}》</h4>
               <div class="d-tags">
                 <span v-for="t in [hovering.series, hovering.tradition, hovering.tone].filter(Boolean)" :key="t" class="tag">{{ t }}</span>
@@ -387,6 +432,13 @@ async function invite() {
 </template>
 
 <style scoped>
+.cover-settings { padding: 12px 16px; }
+.cover-settings summary { cursor: pointer; }
+.cover-fields { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; padding-top: 10px; }
+.cover-fields label { display: grid; gap: 4px; font-size: 12px; min-width: 0; }
+.cover-fields input, .cover-fields select { max-width: 100%; }
+.picker-cover { height: clamp(100px, 18vh, 174px) !important; border-radius: 4px; margin-bottom: 10px; }
+
 .host-settings { margin-top: 14px; padding: 0 12px; border-top: 1px solid var(--line); }
 .host-settings summary { cursor: pointer; padding: 12px 0; color: var(--c-paper); }
 .banter-toggle { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
@@ -684,10 +736,11 @@ legend { font-size: 11px; color: var(--text-mute); display: flex; align-items: c
 .modal-card .close { margin-left: auto; color: var(--text-mute); }
 .pick-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 336px minmax(0, 1fr); }
 .picklist { overflow: auto; padding: 8px; border-right: 1px solid var(--line); }
-.picklist li { padding: 11px 12px; border-radius: 9px; cursor: pointer; border: 1px solid transparent; outline: none; }
+.pick-thumb { float: left; width: 46px !important; height: 39px !important; margin-inline-end: 8px; border-radius: 3px; }
+.picklist li { display: flow-root; padding: 11px 12px; border-radius: 9px; cursor: pointer; border: 1px solid transparent; outline: none; }
 .picklist li:hover, .picklist li.hover { background: rgba(197,181,154,.07); border-color: var(--line); }
 .picklist li.on { border-color: rgba(166,42,47,.55); background: rgba(122,22,26,.2); }
-.pick-main { display: flex; align-items: center; gap: 8px; }
+.pick-main { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 .pick-main b { font-size: 13px; font-weight: 500; color: #e4dbcb; }
 .pick-tags { display: flex; gap: 5px; }
 .picklist p { font-size: 11px; color: var(--text-mute); margin-top: 4px; }

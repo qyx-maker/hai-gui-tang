@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import Icon from "../components/Icon.vue";
+import PuzzleCover from "../components/PuzzleCover.vue";
+import PersonalChain from "../components/PersonalChain.vue";
+import { depictsPublicClue } from "../lib/puzzleCovers";
 import CausalBoard from "../components/CausalBoard.vue";
 import ExplorationReview from "../components/ExplorationReview.vue";
 import { editCausalChain } from "../store";
@@ -41,6 +44,7 @@ const tab = ref<"clues" | "chain" | "exploration">(
   props.state.exploration?.closed ? "exploration"
     : props.state.phase === "revealed" && props.state.causal_chain?.revision ? "chain" : "clues",
 );
+const showSharedChain = ref(false);
 const chain = computed(() => props.state.causal_chain);
 const canEditChain = computed(() => props.state.phase === "playing" && props.canFollow === true);
 watch(() => props.state.phase, phase => {
@@ -85,19 +89,27 @@ const selected = computed(() => columns.flatMap(({ key }) => cards.value[key])
     </header>
     <div v-if="chain || state.exploration" class="board-tabs" role="group" aria-label="推理桌视图">
       <button type="button" class="btn" :aria-pressed="tab === 'clues'" @click="tab = 'clues'">公开线索</button>
-      <button v-if="chain" type="button" class="btn" :aria-pressed="tab === 'chain'" @click="tab = 'chain'">因果链（{{ chain.cards.length }}）</button>
+      <button v-if="chain" type="button" class="btn" :aria-pressed="tab === 'chain'" @click="tab = 'chain'">推理链（可选）</button>
       <button v-if="state.exploration" type="button" class="btn" :aria-pressed="tab === 'exploration'"
         @click="tab = 'exploration'">{{ state.exploration.closed ? "探索回顾" : "本桌探索" }}</button>
     </div>
-    <CausalBoard v-if="tab === 'chain' && chain" :chain="chain" :tone="state.card?.tone"
-      :editable="canEditChain" :review="state.phase === 'revealed'" @edit="edit" @clues="tab = 'clues'" />
+    <div v-if="tab === 'chain' && chain" class="chain-space">
+      <PersonalChain v-if="state.phase === 'playing'" :round="state.round_id" :room="state.room" :player="me" />
+      <details :open="showSharedChain || state.phase === 'revealed'"
+        @toggle="showSharedChain = ($event.target as HTMLDetailsElement).open">
+        <summary>全桌共享因果链 · {{ chain.cards.length }} 张证物</summary>
+        <CausalBoard :chain="chain" :card="state.card" :editable="canEditChain" :review="state.phase === 'revealed'"
+          @edit="edit" @clues="tab = 'clues'" />
+      </details>
+    </div>
     <ExplorationReview v-else-if="tab === 'exploration' && state.exploration"
       :summary="state.exploration" :chain="chain" />
     <div v-else class="evidence-file">
+      <div class="desk-lamp" aria-hidden="true"><i></i></div>
       <div class="file-tabs" role="group" aria-label="线索分类">
         <button v-for="column in columns" :key="column.key" :class="column.key" type="button"
           :aria-pressed="shelf === column.key" @click="openShelf(column.key)">
-          <Icon :name="column.icon" :size="13" /> {{ column.title }} <span>{{ cards[column.key].length }}</span>
+          <i class="folder-pin" aria-hidden="true"></i><Icon :name="column.icon" :size="13" /> {{ column.title }} <span>{{ cards[column.key].length }}</span>
         </button>
       </div>
       <div class="folder" :class="shelf">
@@ -121,6 +133,10 @@ const selected = computed(() => columns.flatMap(({ key }) => cards.value[key])
         <button type="button" aria-label="收起线索" @click="selectedSeq = undefined"><Icon name="x" :size="15" /></button>
       </header>
       <h3>{{ selected.q }}</h3>
+      <figure v-if="state.card && !state.card.cover_url && depictsPublicClue(state.card.id, selected.q)" class="scene-detail">
+        <PuzzleCover :card="state.card" :detail="selected.q" />
+        <figcaption>汤面场景局部</figcaption>
+      </figure>
       <p>裁决：{{ selected.a }}<template v-if="selected.label"> · {{ selected.label }}</template></p>
       <p v-if="selected.split">{{ selected.split }}</p>
       <footer>
@@ -141,6 +157,22 @@ const selected = computed(() => columns.flatMap(({ key }) => cards.value[key])
 </template>
 
 <style scoped>
+.chain-space { display: grid; gap: 12px; }
+.chain-space summary { min-height: 44px; padding-block: 11px; cursor: pointer; }
+.evidence-file { position: relative; padding-top: 48px; isolation: isolate; }
+.desk-lamp { position: absolute; top: 0; left: 50%; transform: translateX(-50%); width: 82px; height: 40px; pointer-events: none; z-index: -1; }
+.desk-lamp::before { content: ""; position: absolute; top: -23px; left: 39px; height: 27px; width: 4px; background: #201b17; }
+.desk-lamp i { position: absolute; inset: 3px 10px 11px; border-radius: 66% 66% 21% 21%;
+  background: linear-gradient(90deg, #3d3424, #918363 42%, #675b43 65%, #332c22);
+  box-shadow: inset 0 -3px #d8c28b, 0 4px 11px #e1b96a70; }
+.desk-lamp::after { content: ""; position: absolute; top: 25px; left: -92px; width: 266px; height: 140px;
+  background: radial-gradient(ellipse at 50% 0, #e3c08281, #dfb97821 47%, transparent 73%); }
+.folder-pin { position: absolute; top: 4px; left: 7px; width: 7px; height: 7px; border-radius: 50%;
+  background: radial-gradient(at 28% 18%, #f0a485, #8e4940 56%, #542623); box-shadow: 1px 2px 1px #2b1e19bb; }
+.scene-detail { width: min(100%, 195px); margin: 0 0 9px; padding: 4px; background: #f5ead5; box-shadow: 1px 3px 4px #58432845; }
+.scene-detail .puzzle-cover { height: 90px; }
+.scene-detail figcaption { color: #614d37; font-size: 11px; padding: 2px 3px; }
+
 .board { min-width: 0; color: #f0e2c9; }
 .board.panel { padding: clamp(12px, 2vw, 20px); }
 .board-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
@@ -150,7 +182,7 @@ const selected = computed(() => columns.flatMap(({ key }) => cards.value[key])
 .board-tabs button { min-height: 44px; }
 .board-tabs button[aria-pressed="true"] { color: #28251d; background: #dfd1b5; border-color: #f1e0bc; }
 .file-tabs { display: flex; gap: 5px; position: relative; z-index: 1; }
-.file-tabs button { min-width: 0; min-height: 44px; padding: 6px clamp(6px, 2vw, 14px); display: flex; align-items: center;
+.file-tabs button { position: relative; min-width: 0; min-height: 44px; padding: 10px clamp(6px, 2vw, 14px) 4px; display: flex; align-items: center;
   gap: 5px; color: #eee1c8; border: 1px solid #9b886569; border-radius: 6px 6px 0 0; background: #222923; font-size: 12px; }
 .file-tabs button[aria-pressed="true"] { color: #282116; background: #c7b28d; border-color: #c7b28d; font-weight: 650; }
 .file-tabs button span { color: inherit; opacity: .8; font-variant-numeric: tabular-nums; }

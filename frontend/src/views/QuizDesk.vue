@@ -8,7 +8,7 @@ import SoupRating from "../components/SoupRating.vue";
 import CausalReview from "../components/CausalReview.vue";
 import ExplorationReview from "../components/ExplorationReview.vue";
 import DeductionTable from "./DeductionTable.vue";
-import CoverArt from "../components/CoverArt.vue";
+import PuzzleCover from "../components/PuzzleCover.vue";
 import TheoryPanel from "../components/TheoryPanel.vue";
 import HostBanter from "../components/HostBanter.vue";
 import PrankTable from "../components/PrankTable.vue";
@@ -336,6 +336,7 @@ const reviewLabel = (r?: string | null) => {
             <article class="sheet" :class="{ compact: tableOpen && !surfaceExpanded }">
               <span class="clip"></span>
               <div class="sheet-inner">
+                <figure class="polaroid"><PuzzleCover :card="state.card" /></figure>
                 <span class="kicker">汤面</span>
                 <h1>{{ state.card?.title }}</h1>
                 <button v-if="tableOpen" class="surface-toggle" :aria-expanded="surfaceExpanded"
@@ -348,7 +349,6 @@ const reviewLabel = (r?: string | null) => {
                       @click="quoteLine(i, line)">{{ line }}</button><template v-else>{{ line }}</template></p>
                 </div>
               </div>
-              <figure class="polaroid"><CoverArt :tone="state.card?.tone" :seed="9" /></figure>
               <div class="stains"></div>
             </article>
 
@@ -671,7 +671,7 @@ const reviewLabel = (r?: string | null) => {
   content: ""; position: absolute; left: 8px; right: 8px; top: 9px; height: 2px;
   background: rgba(255,255,255,.25); border-radius: 1px;
 }
-.sheet-inner { position: relative; z-index: 1; max-width: calc(100% - 205px); }
+.sheet-inner { position: relative; z-index: 1; display: flow-root; }
 .kicker {
   display: inline-block; padding: 1px 8px; margin-bottom: 8px;
   font-size: 10.5px; letter-spacing: .3em; color: #f3e6d6;
@@ -683,9 +683,9 @@ const reviewLabel = (r?: string | null) => {
 .goal { margin-top: 22px; padding-top: 14px; border-top: 1px dashed rgba(90,70,40,.35); font-size: 12.5px; line-height: 1.9; color: #5a4630; }
 .goal b { color: #8c2f28; }
 .polaroid {
-  position: absolute; right: 25px; top: 40px; margin: 0;
-  width: clamp(95px, 13vw, 160px); aspect-ratio: 4/4.6;
-  padding: 7px 7px 26px;
+  position: relative; float: right; margin: 4px 0 12px 18px;
+  width: clamp(76px, 20%, 156px); aspect-ratio: 4/4;
+  padding: 5px 5px 17px;
   background: linear-gradient(165deg, #e6dcc4, #cdbfa0);
   box-shadow: 0 14px 30px rgba(0,0,0,.5);
   transform: rotate(2.2deg);
@@ -763,7 +763,8 @@ const reviewLabel = (r?: string | null) => {
 .mid, .col-left, .col-right { overflow-y: auto; min-width: 0; }
 .sheet.compact { padding: 14px 22px; }
 .sheet.compact h1 { font-size: 24px; margin-bottom: 0; }
-.sheet.compact .polaroid, .sheet.compact .clip { display: none; }
+.sheet.compact .clip { display: none; }
+.sheet.compact .polaroid { width: clamp(63px, 13%, 93px); padding-bottom: 11px; margin-bottom: 0; }
 .surface-toggle { color: #51291d; text-decoration: underline; padding: 6px 0; }
 .mid > * { flex-shrink: 0; }
 .compose-modes, .group-actions { display: flex; flex-wrap: wrap; gap: 5px; }
@@ -775,8 +776,6 @@ const reviewLabel = (r?: string | null) => {
 .reveal p { white-space: pre-line; overflow-wrap: anywhere; margin-bottom: 7px; }
 .discussion .q { overflow-wrap: anywhere; white-space: pre-line; }
 @media (max-width: 1100px) {
-  .sheet-inner { max-width: none; }
-  .polaroid { display: none; }
   .grid { grid-template-columns: minmax(160px, 1fr) minmax(0, 3fr) minmax(215px, 1.4fr); gap: 12px; }
 }
 @media (max-width: 820px) {

@@ -50,7 +50,6 @@ const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
 let frame = 0;
 let impactTimer = 0;
 let shake: Animation | undefined;
-let overturn: Animation | undefined;
 let seenCue = props.cues.at(-1)?.key ?? 0;
 
 function tick(now: number) {
@@ -75,12 +74,12 @@ watch(() => props.cues, cues => {
     if (cue.action === "slap") {
       shake?.cancel();
       if (!motion.matches) shake = desk.value?.animate([
-        { transform: "translate(0, 0)" },
-        { transform: "translate(3px, 2px) rotate(.4deg)" },
-        { transform: "translate(-3px, -1px) rotate(-.35deg)" },
-        { transform: "translate(1px, 1px) rotate(.14deg)" },
-        { transform: "translate(0, 0)" },
-      ], { duration: 330, easing: "ease-out" });
+        { transform: "translate(0, 0) rotate(0)" },
+        { transform: "translate(0, 5px) rotate(.28deg)", offset: .10 },
+        { transform: "translate(-3px, -1px) rotate(-.22deg)", offset: .28 },
+        { transform: "translate(1px, 1px) rotate(.10deg)", offset: .51 },
+        { transform: "translate(0, 0) rotate(0)" },
+      ], { duration: 290, easing: "ease-out" });
     }
     impact.value = cue;
     window.clearTimeout(impactTimer);
@@ -91,18 +90,12 @@ watch(() => props.flip, (flip, previous) => {
   if (!flip?.remaining_ms || previous) return;
   showSlaps.value = false;
   shake?.cancel();
-  if (!motion.matches) overturn = desk.value?.animate([
-    { transform: "perspective(700px) rotateX(0deg)" },
-    { transform: "perspective(700px) translateY(-12px) rotateX(-18deg) rotate(-4deg)" },
-    { transform: "perspective(700px) translateY(7px) rotateX(8deg) rotate(2deg)" },
-    { transform: "perspective(700px) rotateX(0deg)" },
-  ], { duration: 620, easing: "cubic-bezier(.36,.12,.32,1)" });
+
 }, { flush: "post" });
 onUnmounted(() => {
   cancelAnimationFrame(frame);
   clearTimeout(impactTimer);
   shake?.cancel();
-  overturn?.cancel();
 });
 
 const seats = computed(() => {
@@ -220,8 +213,9 @@ const cueText = computed(() => {
 </script>
 
 <template>
-  <div ref="desk" class="desk-body" :class="{ workbench: open, playing: visible }">
-    <section v-if="visible" class="tabletop" :class="{ fallen: flipRemaining > 0 }" aria-label="讨论桌互动">
+  <div ref="desk" class="desk-body" :class="{ workbench: open, playing: visible, overturned: flipRemaining > 0 }">
+    <div class="desk-board" :inert="flipRemaining > 0">
+    <section v-if="visible" class="tabletop" aria-label="讨论桌互动">
       <div class="desk-rail">
         <h2>{{ open ? "推理桌" : "桌边互动" }}</h2>
         <div class="rail-actions">
@@ -258,11 +252,7 @@ const cueText = computed(() => {
         <div v-if="impact && impact.action !== 'slap'" :key="impact.key" class="desk-impact" :class="impact.action"
           :style="pointStyle(impactSeat)" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
       </div>
-      <div v-if="flipRemaining > 0" class="flip-interlude">
-        <span class="scattered-cards" aria-hidden="true"><i></i><i></i><i></i></span>
-        <p><strong>先冷静一下</strong> <span aria-live="off">{{ Math.ceil(flipRemaining / 1000) }} 秒</span></p>
-      </div>
-      <div v-else-if="flip && flip.picked_up === null" class="flip-recovery">
+      <div v-if="flip && !flipRemaining && flip.picked_up === null" class="flip-recovery">
         <p>桌面已经扶好，要捡回你的 {{ flip.card_count }} 张私人想法卡吗？</p>
         <div>
           <button class="btn" type="button" :disabled="!canPlay || !online" @click="emit('recover', true)">捡回</button>
@@ -293,12 +283,41 @@ const cueText = computed(() => {
         <p v-if="cueText" class="desk-event" role="status">{{ cueText }}</p>
       </div>
     </section>
-    <div class="desk-work"><slot /></div>
+      <div class="desk-work"><slot /></div>
+    </div>
+    <section v-if="flipRemaining > 0" class="aftermath" aria-label="冷静倒计时">
+      <div class="desk-corners" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+      <div class="scattered-cards" aria-hidden="true"><i></i><i></i><i></i></div>
+      <p><strong>先冷静一下</strong> <span aria-live="off">{{ Math.ceil(flipRemaining / 1000) }} 秒</span></p>
+    </section>
   </div>
 </template>
 
 <style scoped>
- .desk-body { display: grid; gap: 12px; min-width: 0; }
+.desk-body { display: grid; min-width: 0; position: relative; }
+.desk-board { display: grid; min-width: 0; gap: 12px; }
+.overturned { min-height: 290px; isolation: isolate; perspective: 660px; overflow: clip; }
+.overturned .desk-board { position: absolute; inset: 0 0 auto; z-index: 2; pointer-events: none; transform-origin: 50% 95%;
+  animation: board-overturn .72s cubic-bezier(.36,.06,.7,.95) both; }
+@keyframes board-overturn {
+  0% { opacity: 1; transform: translate3d(0,0,0) rotateX(0) rotateZ(0); }
+  16% { transform: translate3d(0,3px,0) rotateX(6deg) rotateZ(1deg); }
+  48% { opacity: 1; transform: translate3d(8%,-11%,55px) rotateX(41deg) rotateZ(9deg); }
+  82% { opacity: .8; transform: translate3d(25%,-50%,80px) rotateX(73deg) rotateZ(19deg); }
+  100% { opacity: 0; visibility: hidden; transform: translate3d(55%,-78%,105px) rotateX(89deg) rotateZ(23deg); }
+}
+.aftermath { min-height: 290px; display: grid; place-items: center; position: relative;
+  background: radial-gradient(ellipse at 50% 55%, #30221b00, #100e0bd9), repeating-linear-gradient(98deg, #3b302340 0 2px, transparent 3px 48px), #211c16; }
+.aftermath p { position: relative; margin: 0; color: #e9dbbd; text-shadow: 0 2px 6px #000; }
+.aftermath p span { margin-left: 7px; color: #d0a977; }
+.desk-corners { position: absolute; inset: 17px; pointer-events: none; }
+.desk-corners i { position: absolute; width: clamp(28px, 8vw, 60px); height: clamp(25px, 6vw, 45px);
+  border: solid #5f4130; border-width: 10px 0 0 11px; border-radius: 9px 1px 1px 1px;
+  filter: drop-shadow(3px 4px 1px #100c08); }
+.desk-corners i:nth-child(1) { left: 0; top: 0; }
+.desk-corners i:nth-child(2) { right: 0; top: 0; transform: rotate(90deg); }
+.desk-corners i:nth-child(3) { right: 0; bottom: 0; transform: rotate(180deg); }
+.desk-corners i:nth-child(4) { left: 0; bottom: 0; transform: rotate(-90deg); }
 .desk-work { display: grid; gap: 12px; min-width: 0; }
 .workbench.playing {
   gap: 0;
@@ -308,6 +327,7 @@ const cueText = computed(() => {
   background: radial-gradient(ellipse at 33% 8%, #3e4a3b, transparent 70%), #202821;
   box-shadow: 0 10px 24px #0d0b0799;
 }
+.workbench.playing .desk-board { gap: 0; }
 .workbench.playing .desk-work { padding: clamp(10px, 2.4vw, 22px); }
 .tabletop { min-width: 0; color: #e5d7bd; border: 1px solid #624831; border-radius: 10px;
   background: radial-gradient(ellipse at 22% 0%, #70513a, transparent 68%),
@@ -363,24 +383,26 @@ const cueText = computed(() => {
 .desk-feedback p { margin: 0; font-size: 12px; color: #ddc4a3; }
 .desk-feedback .defense-result { color: #ffde9f; }
 .flip-notice { margin: 0 8px 8px; padding: 6px 10px; font-size: 13px; color: #edc9a4; }
-.flip-interlude, .flip-recovery { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+.flip-recovery { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   gap: 8px; margin: 0 8px 8px; padding: 8px 12px; border: 1px solid #8e6952; border-radius: 8px; background: #18100e; }
-.flip-interlude { justify-content: flex-start; }
-.flip-interlude p, .flip-recovery p { margin: 0; font-size: 13px; }
-.flip-interlude p span { margin-left: 6px; color: #e4b27a; }
-.scattered-cards { position: relative; width: 50px; height: 30px; }
-.scattered-cards i { position: absolute; top: 5px; left: 14px; width: 16px; height: 21px;
-  border-radius: 2px; background: repeating-linear-gradient(0deg, #bfa47d 0 3px, #cbb48c 4px 6px); transform: rotate(-24deg); }
-.scattered-cards i:nth-child(2) { left: 26px; top: 6px; transform: rotate(27deg); }
-.scattered-cards i:nth-child(3) { left: 4px; top: 9px; transform: rotate(-58deg); }
-.tabletop.fallen .flight-surface { opacity: .48; }
+.flip-recovery p { margin: 0; font-size: 13px; }
+.scattered-cards { position: absolute; inset: 0; pointer-events: none; }
+.scattered-cards i { position: absolute; top: 44%; left: 46%; width: 22px; height: 30px; opacity: 0;
+  border-radius: 2px; background: repeating-linear-gradient(0deg, #b7a183 0 3px, #dbcbab 4px 7px);
+  animation: card-tumble .68s .1s ease-out both; }
+.scattered-cards i:nth-child(1) { --x: -130px; --y: 160px; --r: -132deg; }
+.scattered-cards i:nth-child(2) { --x: 155px; --y: 100px; --r: 220deg; }
+.scattered-cards i:nth-child(3) { --x: -100px; --y: -145px; --r: 130deg; }
+@keyframes card-tumble { 0% { opacity: .95; transform: translate(0, 0) rotate(0); }
+  100% { opacity: 0; transform: translate(var(--x), var(--y)) rotate(var(--r)); } }
 .cast { touch-action: none; user-select: none; background: linear-gradient(90deg, #9f693a88 var(--charge), transparent var(--charge)); }
 .shell-window i { display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: 50%; background: #c39551; }
 .shell-window.green { color: #d2f4dc; border-color: #87d69a; background: #315e40; }
 .shell-window.green i { background: #c1ffce; box-shadow: 0 0 8px #b9f5bf; }
 @media (pointer: coarse) { .desk-rail button, .desk-controls button, .slap-choices button { min-height: 44px; } }
 @media (prefers-reduced-motion: reduce) {
-  .desk-projectile, .flight-shadow { display: none; }
+  .desk-projectile, .flight-shadow, .scattered-cards { display: none; }
+  .overturned .desk-board { animation: none; visibility: hidden; }
   .desk-impact { animation: none; opacity: .75; }
 }
 </style>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import PuzzleCover from "../components/PuzzleCover.vue";
 import PlayerAvatar from "../components/PlayerAvatar.vue";
 import BrandMark from "../components/BrandMark.vue";
 import SoupVote from "../components/SoupVote.vue";
@@ -79,6 +80,7 @@ function move(index: number, by: number) {
         <label v-if="host">场景
           <select v-model="caseId"><option v-for="item in scene.cases" :key="item.id" :value="item.id">{{ item.title }}</option></select>
         </label>
+        <PuzzleCover v-if="chosen" class="case-cover" :card="chosen" />
         <p v-if="chosen && host">{{ chosen.summary }} · {{ onlineCount }}/{{ chosen.min_players }} 人在线</p>
         <button v-if="host" class="btn primary" :disabled="!online || !chosen || onlineCount < chosen.min_players"
           @click="action('start', { case_id: caseId })">开始调查</button>
@@ -95,6 +97,7 @@ function move(index: number, by: number) {
       <div class="stack">
         <section class="panel card">
           <h1>{{ scene.title }}</h1>
+          <PuzzleCover v-if="scene.case_id" class="case-cover" :card="{ id: scene.case_id, title: scene.title }" />
           <p>{{ Array.isArray(scene.surface) ? scene.surface.join("\n") : scene.surface }}</p>
 
         </section>
@@ -190,6 +193,7 @@ function move(index: number, by: number) {
 </template>
 
 <style scoped>
+.case-cover { height: 140px !important; border-radius: 5px; margin-block: 5px; }
 .mechanism-seats { display: flex; flex: 0 0 100%; flex-wrap: wrap; gap: 8px 12px; }
 .mechanism-seats > span { display: inline-flex; align-items: center; gap: 5px; }
 .mechanism-seats .avatar { width: 24px; height: 24px; }

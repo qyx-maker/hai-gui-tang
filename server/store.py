@@ -42,6 +42,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects.mysql import insert as mysql_insert
+from sqlalchemy.dialects.mysql import MEDIUMBLOB
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
@@ -226,8 +227,32 @@ puzzles = Table(
     Column("series", String(32)),
     Column("warnings", JSON),   # 内容提示：死亡 / 超自然
     Column("source", String(16), nullable=False, default="builtin"),  # builtin | custom
+    Column("cover_key", String(48)),
     Column("created_at", Float, nullable=False),
 )
+
+puzzle_covers = Table(
+    "puzzle_covers", metadata,
+    Column("puzzle_id", ForeignKey("puzzles.id", ondelete="CASCADE"), primary_key=True),
+    Column("image", LargeBinary().with_variant(MEDIUMBLOB(), "mysql"), nullable=False),
+)
+
+
+def save_puzzle_cover(puzzle_id: str, image: bytes | None) -> str | None:
+    key = secrets.token_hex(24) if image else None
+    with engine().begin() as c:
+        c.execute(update(puzzles).where(puzzles.c.id == puzzle_id).values(cover_key=key))
+        c.execute(delete(puzzle_covers).where(puzzle_covers.c.puzzle_id == puzzle_id))
+        if image:
+            c.execute(insert(puzzle_covers).values(puzzle_id=puzzle_id, image=image))
+    return key
+
+
+def puzzle_cover_image(puzzle_id: str, key: str) -> bytes | None:
+    with engine().connect() as c:
+        return c.scalar(select(puzzle_covers.c.image).join(puzzles, puzzles.c.id == puzzle_covers.c.puzzle_id)
+                        .where(puzzles.c.id == puzzle_id, puzzles.c.cover_key == key, puzzles.c.status != "hidden"))
+
 
 puzzle_versions = Table(
     "puzzle_versions", metadata,
@@ -365,6 +390,7 @@ def _migrate(eng) -> None:
             ("twist", "TEXT"),
             ("hidden_info", "TEXT"),
             ("warnings", "JSON"),
+            ("cover_key", "VARCHAR(48)"),
         ],
     )
     _add(

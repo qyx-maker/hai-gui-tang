@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { causalStages, type CausalChain, type CausalEdit, type CausalStage } from "../types/game";
-import CoverArt from "./CoverArt.vue";
+import PuzzleCover from "./PuzzleCover.vue";
 
-const props = defineProps<{ chain: CausalChain; editable?: boolean; review?: boolean; tone?: string }>();
+const props = defineProps<{ chain: CausalChain; editable?: boolean; review?: boolean; tone?: string; card?: { id: string; title?: string; cover_url?: string | null } | null }>();
 const emit = defineEmits<{ edit: [operation: CausalEdit]; clues: [] }>();
 
 const showSubmission = ref(!!props.review);
@@ -133,8 +133,8 @@ watch(version, drawLinks, { flush: "post" });
 <template>
   <section class="causal" :aria-label="review ? '因果链回顾' : '协作因果链'">
     <header class="case-header">
-      <div class="case-photo"><CoverArt :tone="tone" /></div>
-      <div>
+      <div v-if="card" class="case-photo"><PuzzleCover :card="card" /></div>
+      <div class="case-summary">
         <h3>{{ chain.title }} · {{ review ? "因果链回顾" : "因果链" }}</h3>
         <p v-if="review && !chain.submission">本局未提交，以下是收桌时的协作稿。</p>
         <p v-else-if="useSubmission">由 {{ chain.submission?.by.name }} 提交 · 结构校验通过</p>
@@ -243,7 +243,7 @@ watch(version, drawLinks, { flush: "post" });
 <style scoped>
 .causal { container-type: inline-size; min-width: 0; color: var(--text); }
 .case-header { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
-.case-header > div:nth-child(2) { flex: 1 1 150px; }
+.case-summary { flex: 1 1 150px; }
 .case-photo { width: 62px; height: 48px; border: 3px solid #d1be9a; border-bottom-width: 7px; transform: rotate(-3deg); }
 .case-header h3 { font-size: 17px; }
 .case-header p, .chain-note, .lane-empty, .relations small, .inspector p { font-size: 12px; color: var(--text-dim); }

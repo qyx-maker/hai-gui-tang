@@ -56,9 +56,9 @@ def wait_up(timeout: float = 25.0) -> None:
     raise RuntimeError("服务起不来")
 
 
-def upload_avatar(raw: bytes, token: str | None = None):
+def upload_picture(raw: bytes, token: str | None = None, *, path: str = "/api/me/avatar"):
     headers = {"Authorization": f"Bearer {token}"} if token else {}
-    request = urllib.request.Request(BASE + "/api/me/avatar", data=raw, headers=headers, method="PUT")
+    request = urllib.request.Request(BASE + path, data=raw, headers=headers, method="PUT")
     try:
         with urllib.request.urlopen(request, timeout=8) as response:
             return response.status, json.load(response)
@@ -95,7 +95,7 @@ async def check_guest_invites(admin_token: str, player_token: str, other_room: s
 
     token = ticket("试玩朋友")
     assert req("/api/me", token=token)[0] == 401
-    assert upload_avatar(b"guest", token)[0] == 401
+    assert upload_picture(b"guest", token)[0] == 401
     assert req("/api/admin/overview", token=token)[0] == 401
     assert req(settings, "PUT", {"enabled": False}, token)[0] == 401
     assert req(f"/api/rooms/{code}/puzzles", token=token)[0] == 401
@@ -330,14 +330,14 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         st_a = await last_state(wa)
         assert len(st_a["players"]) == 3, st_a["players"]
         assert st_a["host"] == id_owner and all(p["online"] for p in st_a["players"])
-        assert upload_avatar(b"<svg/>", tb)[0] == 400
-        assert upload_avatar(b"x" * (1024 * 1024 + 1), tb)[0] == 413
-        assert upload_avatar(b"anonymous")[0] == 401
+        assert upload_picture(b"<svg/>", tb)[0] == 400
+        assert upload_picture(b"x" * (1024 * 1024 + 1), tb)[0] == 413
+        assert upload_picture(b"anonymous")[0] == 401
         photo = BytesIO()
         exif = Image.Exif()
         exif[270] = "private original metadata"
         Image.new("RGB", (300, 200), "orange").save(photo, "JPEG", exif=exif)
-        status, avatar = upload_avatar(photo.getvalue(), tb)
+        status, avatar = upload_picture(photo.getvalue(), tb)
         url = avatar["avatar_url"]
         assert status == 200 and req("/api/me", token=tb)[1]["avatar_url"] == url
         with urllib.request.urlopen(BASE + url, timeout=8) as response:
@@ -676,6 +676,22 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         card = next(p for p in r["puzzles"] if p["id"] == pid)
         assert not card["mine"] and "truth" not in card
         assert req(f"/api/puzzles/{pid}", token=tb)[0] == 403
+        cover_path = f"/api/puzzles/{pid}/cover"
+        assert upload_picture(photo.getvalue(), tb, path=cover_path)[0] == 403
+        assert upload_picture(b"<svg/>", ta, path=cover_path)[0] == 400
+        status, cover = upload_picture(photo.getvalue(), ta, path=cover_path)
+        cover_url = cover["cover_url"]
+        assert status == 200 and cover_url
+        peer_cards = req(f"/api/rooms/{room}/puzzles", token=tb)[1]["puzzles"]
+        assert next(p for p in peer_cards if p["id"] == pid)["cover_url"] == cover_url
+        assert req(cover_url)[0] == 404
+        cover_request = urllib.request.Request(BASE + cover_url, headers={"Authorization": f"Bearer {tb}"})
+        with urllib.request.urlopen(cover_request, timeout=8) as response:
+            with Image.open(BytesIO(response.read())) as image:
+                assert image.format == "WEBP" and image.size == (640, 420) and not image.getexif()
+        assert req(cover_path, "DELETE", token=ta) == (200, {"cover_url": None})
+        assert req(cover_url, token=tb)[0] == 404
+        print("✓ 自定义汤的作者可上传和撤下封面，同桌只读取重编码的小图")
         print("✓ 普通玩家房内投稿，同房可选，详情仍按作者鉴权")
 
         code, r = req("/api/rooms", "POST", {"name": "pa 的房", "password": ""}, ta)

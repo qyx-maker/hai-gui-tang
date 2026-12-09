@@ -432,6 +432,7 @@ class MechanismRoom(Room):
         case = self.case
         labels = {step.id: step.label for step in case.ending.timeline}
         state["mechanism"] = {
+            "case_id": case.id,
             "cases": self.list_cases() if self.phase == "lobby" else [],
             "title": case.title,
             "surface": case.surface,
