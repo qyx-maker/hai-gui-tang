@@ -156,7 +156,13 @@ watch(version, drawLinks, { flush: "post" });
       <button v-if="editable" type="button" class="btn" @click="emit('clues')">从已确认线索收录证据</button>
     </div>
 
-    <section class="layout" ref="workspace" aria-label="证据阶段">
+    <div v-if="unsorted.length" class="unsorted">
+      <h4>待归类</h4>
+      <button v-for="card in unsorted" :key="card.seq" type="button" class="btn"
+        :aria-pressed="selectedId === card.seq" @click="choose(card.seq)">#{{ card.seq }} {{ card.text }}</button>
+    </div>
+
+    <section class="layout" :class="{ awaiting: unsorted.length === version.cards.length }" ref="workspace" aria-label="证据阶段">
       <canvas ref="canvas" class="threads" aria-hidden="true"></canvas>
       <div v-for="lane in lanes" :key="lane.key" class="lane">
         <h4>{{ lane.name }}</h4>
@@ -164,18 +170,14 @@ watch(version, drawLinks, { flush: "post" });
         <button v-for="card in lane.cards" :key="card.seq" class="evidence" type="button"
           :data-evidence="card.seq" :data-stage="lane.key" :class="{ destination: targets.has(card.seq), invalid: !card.valid }"
           :aria-pressed="selectedId === card.seq || sourceId === card.seq" @click="choose(card.seq)">
-          <span class="tile-photo" aria-hidden="true"><span>#{{ card.seq }}</span></span>
+          <span class="evidence-number" aria-hidden="true">#{{ card.seq }}</span>
           <span class="tile-text">{{ card.text }}</span>
           <small>{{ card.valid ? card.verdict : "线索已改判" }} · {{ card.finder.name }}</small>
         </button>
       </div>
     </section>
 
-    <div v-if="unsorted.length" class="unsorted">
-      <h4>待归类</h4>
-      <button v-for="card in unsorted" :key="card.seq" type="button" class="btn"
-        :aria-pressed="selectedId === card.seq" @click="choose(card.seq)">#{{ card.seq }} {{ card.text }}</button>
-    </div>
+
 
     <form v-if="sourceId != null" ref="relationForm" class="inspector" @submit.prevent="connect">
       <h4>从证据 #{{ sourceId }} 连线</h4>
@@ -247,17 +249,16 @@ watch(version, drawLinks, { flush: "post" });
 .case-header p, .chain-note, .lane-empty, .relations small, .inspector p { font-size: 12px; color: var(--text-dim); }
 .chain-empty { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; margin-top: 12px; }
 .layout { position: relative; display: grid; gap: 24px; padding: 13px 0; }
+.layout.awaiting { gap: 8px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .threads { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
-.lane { min-width: 0; display: grid; align-content: start; gap: 8px; padding: 0 8px 8px; background: #141815; border-radius: 4px; }
+.lane { min-width: 0; display: grid; align-content: start; gap: 8px; padding: 0 8px 8px; background: #19231bc9; border-top: 2px solid #8e785a; border-radius: 2px; }
 .lane h4 { font-size: 14px; color: #e4c9a3; padding-top: 6px; }
-.evidence { z-index: 2; position: relative; display: grid; min-width: 0; text-align: left; gap: 4px; padding: 5px; border: 1px solid #cdb692; background: #e6d6b7; color: #302217; border-radius: 3px; }
+.evidence { z-index: 2; position: relative; display: grid; min-width: 0; text-align: left; gap: 6px; padding: 8px; border: 1px solid #cdb692; background: #e6d6b7; color: #302217; border-radius: 3px; }
 .evidence[aria-pressed="true"], .evidence.destination { outline: 2px solid #e3a75f; outline-offset: 2px; }
 .evidence.invalid { background: #c0b6a3; }
-.tile-photo { display: flex; align-items: end; height: 50px; background: #233038 url("../assets/room-backdrop.png") 14% 32% / 175% auto; }
-[data-stage="action"] .tile-photo { background-position: 63% 43%; }
-[data-stage="mechanism"] .tile-photo { background-position: 96% 61%; }
-[data-stage="outcome"] .tile-photo { background-position: 47% 86%; }
-.tile-photo span { color: #f5e6cd; background: #201916; padding: 1px 5px; font: 11px var(--font-mono); }
+.evidence-number { color: #654d37; padding: 3px 16px 2px 0; font: 11px var(--font-mono); border-bottom: 1px solid #a58f6c66; }
+.evidence::before { content: ""; position: absolute; top: 7px; right: 7px; width: 7px; height: 7px; border-radius: 50%;
+  background: radial-gradient(circle at 30% 25%, #df8a76, #844238 65%); box-shadow: 1px 2px 2px #3f231a8c; }
 .tile-text, .evidence small { overflow-wrap: anywhere; }
 .tile-text { font-size: 13px; line-height: 1.45; }
 .evidence small { color: #624831; font-size: 11px; }
@@ -274,6 +275,6 @@ watch(version, drawLinks, { flush: "post" });
 .remove { color: #f0b4a7; }
 .contributions li span { font-size: 12px; color: var(--text-dim); }
 @container (min-width: 540px) {
-  .layout { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; }
+  .layout, .layout.awaiting { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; }
 }
 </style>

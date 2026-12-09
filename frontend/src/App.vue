@@ -104,6 +104,7 @@ function vote(puzzleId: string) {
       @throw="(id: string, cost: number, power: number) => throwPrank(id, cost, power)"
       @reflect="reflectPrank"
       @wash="washPrank"
+      @pranks="togglePranks"
       @slap="slapTable"
       @flip="flipTable"
       @recover="recoverTable"

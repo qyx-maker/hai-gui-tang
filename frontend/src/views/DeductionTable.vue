@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import Icon from "../components/Icon.vue";
 import CausalBoard from "../components/CausalBoard.vue";
 import ExplorationReview from "../components/ExplorationReview.vue";
@@ -8,6 +8,7 @@ import type { CausalEdit, ClueRow, GameState, TableCards } from "../types/game";
 
 const props = defineProps<{
   state: GameState;
+  embedded?: boolean;
   followed?: number[];
   me?: string;
   canQuote?: boolean;
@@ -51,15 +52,35 @@ function edit(operation: CausalEdit) {
   if (canEditChain.value && chain.value) editCausalChain(operation, chain.value.revision);
 }
 
+const shelf = ref<(typeof columns)[number]["key"]>("confirmed");
+const shelfChosen = ref(false);
 const selectedSeq = ref<number>();
+const detail = ref<HTMLElement>();
+const shelfInfo = computed(() => columns.find(column => column.key === shelf.value)!);
+watch(cards, (current, previous) => {
+  if (shelfChosen.value || current[shelf.value].length || previous[shelf.value].length) return;
+  const first = columns.find(({ key }) => current[key].length);
+  if (first) shelf.value = first.key;
+});
+function openShelf(key: (typeof columns)[number]["key"]) {
+  shelfChosen.value = true;
+  shelf.value = key;
+  selectedSeq.value = undefined;
+}
+async function openClue(seq: number) {
+  selectedSeq.value = selectedSeq.value === seq ? undefined : seq;
+  if (selectedSeq.value === undefined) return;
+  await nextTick();
+  detail.value?.scrollIntoView({ block: "nearest" });
+}
 const selected = computed(() => columns.flatMap(({ key }) => cards.value[key])
   .find(card => card.seq === selectedSeq.value));
 </script>
 
 <template>
-  <section class="panel board" aria-label="推理桌">
+  <section class="board" :class="{ panel: !embedded }" aria-label="推理桌">
     <header class="board-heading">
-      <h2><Icon name="table" :size="17" /> 推理桌</h2>
+      <h2 v-if="!embedded"><Icon name="table" :size="17" /> 推理桌</h2>
       <p v-if="names.length">在桌：{{ names.join("、") }}</p>
     </header>
     <div v-if="chain || state.exploration" class="board-tabs" role="group" aria-label="推理桌视图">
@@ -72,23 +93,30 @@ const selected = computed(() => columns.flatMap(({ key }) => cards.value[key])
       :editable="canEditChain" :review="state.phase === 'revealed'" @edit="edit" @clues="tab = 'clues'" />
     <ExplorationReview v-else-if="tab === 'exploration' && state.exploration"
       :summary="state.exploration" :chain="chain" />
-    <div v-else class="columns">
-      <section v-for="column in columns" :key="column.key" :class="column.key">
-        <h3><Icon :name="column.icon" :size="13" /> {{ column.title }} <span>{{ cards[column.key].length }}</span></h3>
-        <p v-if="!cards[column.key].length" class="empty">暂无线索</p>
-        <ul v-else>
-          <li v-for="card in cards[column.key]" :key="card.seq">
+    <div v-else class="evidence-file">
+      <div class="file-tabs" role="group" aria-label="线索分类">
+        <button v-for="column in columns" :key="column.key" :class="column.key" type="button"
+          :aria-pressed="shelf === column.key" @click="openShelf(column.key)">
+          <Icon :name="column.icon" :size="13" /> {{ column.title }} <span>{{ cards[column.key].length }}</span>
+        </button>
+      </div>
+      <div class="folder" :class="shelf">
+        <p v-if="!cards[shelf].length" class="empty">
+          {{ shelf === "confirmed" ? "主持人确认关键线索后，记录会留在这里。" : `暂无${shelfInfo.title}线索。` }}
+        </p>
+        <ul v-else class="clue-papers">
+          <li v-for="card in cards[shelf]" :key="card.seq">
             <button type="button" class="paper" :aria-pressed="selectedSeq === card.seq"
-              @click="selectedSeq = selectedSeq === card.seq ? undefined : card.seq">
-              <small>#{{ card.seq }} · {{ card.a }}</small>
+              @click="openClue(card.seq)">
+              <small>#{{ card.seq }} <b>{{ card.a }}</b></small>
               <span>{{ card.q }}</span>
             </button>
           </li>
         </ul>
-      </section>
+      </div>
     </div>
 
-    <article v-if="tab === 'clues' && selected" class="paper detail">
+    <article v-if="tab === 'clues' && selected" ref="detail" class="paper detail" aria-label="线索原文">
       <header><small>#{{ selected.seq }} · {{ selected.name }}</small>
         <button type="button" aria-label="收起线索" @click="selectedSeq = undefined"><Icon name="x" :size="15" /></button>
       </header>
@@ -113,33 +141,41 @@ const selected = computed(() => columns.flatMap(({ key }) => cards.value[key])
 </template>
 
 <style scoped>
-.board { padding: 16px; color: var(--text); }
-.board-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 14px; }
-.board-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
-.board-tabs button[aria-pressed="true"] { border-color: var(--c-paper); }
-.board-heading h2, .columns h3 { display: flex; align-items: center; gap: 6px; }
-.board-heading h2 { font-size: 17px; }
-.board-heading p, .empty { font-size: 12px; color: var(--text-dim); }
-.columns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
-.columns section { min-width: 0; padding: 10px; background: #0c1012; border-top: 2px solid var(--ink); border-radius: 5px; }
-.confirmed { --ink: #9bc7a5; }
-.excluded { --ink: #e6a198; }
-.pending { --ink: #e2b97e; }
-.columns h3 { font-size: 12px; color: var(--ink); margin-bottom: 10px; }
-.columns h3 span { margin-left: auto; }
-.columns ul { display: grid; gap: 7px; max-height: 256px; overflow: auto; padding: 2px; }
-.paper { color: #2b211a; background: #e7d9bd; border-radius: 4px; overflow-wrap: anywhere; }
-button.paper { width: 100%; text-align: left; display: grid; gap: 4px; padding: 8px; }
-.paper[aria-pressed="true"] { outline: 2px solid var(--ink); }
-.paper small { color: #634e3d; font-size: 11px; }
+.board { min-width: 0; color: #f0e2c9; }
+.board.panel { padding: clamp(12px, 2vw, 20px); }
+.board-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.board-heading h2 { display: flex; align-items: center; gap: 6px; font-size: 17px; }
+.board-heading p { font-size: 12px; color: #d4c7ae; }
+.board-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.board-tabs button { min-height: 44px; }
+.board-tabs button[aria-pressed="true"] { color: #28251d; background: #dfd1b5; border-color: #f1e0bc; }
+.file-tabs { display: flex; gap: 5px; position: relative; z-index: 1; }
+.file-tabs button { min-width: 0; min-height: 44px; padding: 6px clamp(6px, 2vw, 14px); display: flex; align-items: center;
+  gap: 5px; color: #eee1c8; border: 1px solid #9b886569; border-radius: 6px 6px 0 0; background: #222923; font-size: 12px; }
+.file-tabs button[aria-pressed="true"] { color: #282116; background: #c7b28d; border-color: #c7b28d; font-weight: 650; }
+.file-tabs button span { color: inherit; opacity: .8; font-variant-numeric: tabular-nums; }
+.confirmed { --stamp: #365642; }
+.excluded { --stamp: #80362d; }
+.pending { --stamp: #715020; }
+.folder { padding: 12px; border: 1px solid #b69c75; border-radius: 0 6px 6px 6px; background: #c7b28d;
+  box-shadow: inset 0 1px #eddbb8, 0 4px 0 #151a14aa; }
+.empty { margin: 0; padding-block: 8px; font-size: 13px; color: #3e3022; }
+.clue-papers { margin: 0; padding: 2px; list-style: none; display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr)); gap: 8px; max-height: 290px; overflow: auto; }
+.paper { color: #2b241c; background: linear-gradient(160deg, #f2e7cf, #e7d7b8); border: 1px solid #ac9876;
+  border-radius: 2px; overflow-wrap: anywhere; box-shadow: 1px 3px 4px #38251638; }
+button.paper { width: 100%; min-height: 64px; text-align: left; display: grid; align-content: start; gap: 5px; padding: 8px 10px; }
+.paper[aria-pressed="true"] { outline: 2px solid var(--stamp); outline-offset: -3px; }
+.paper small { display: flex; justify-content: space-between; color: #604d3c; font-size: 11px; font-variant-numeric: tabular-nums; }
+.paper small b { padding-inline: 4px; color: var(--stamp); border: 1px solid currentColor; transform: rotate(-4deg); }
 .paper span, .paper p { font-size: 13px; line-height: 1.55; }
-.detail { margin-top: 13px; padding: 12px; }
+.detail { margin-top: 12px; padding: 13px; }
 .detail header { display: flex; justify-content: space-between; align-items: center; }
-.detail h3 { margin: 6px 0; font-size: 16px; }
-.detail footer { display: flex; flex-wrap: wrap; gap: 8px; }
-.detail footer button { border: 1px solid #927a64; border-radius: 4px; padding: 5px 8px; margin-top: 8px; font-size: 12px; }
+.detail header button { min-width: 44px; min-height: 44px; display: grid; place-items: center; }
+.detail h3 { margin: 2px 0 8px; font-size: 16px; }
+.detail footer { display: flex; flex-wrap: wrap; gap: 7px; }
+.detail footer button { min-height: 44px; border: 1px solid #927a64; border-radius: 4px; padding: 5px 8px; margin-top: 8px; font-size: 12px; }
 @media (max-width: 520px) {
-  .columns { grid-template-columns: 1fr; }
-  .columns ul { max-height: 175px; }
+  .clue-papers { grid-template-columns: 1fr; max-height: 245px; }
 }
 </style>

@@ -4,7 +4,13 @@
 
 ## 新版实机截图
 
-截图使用隔离测试房和演示题《闭馆后的灯》。
+新版推理桌的桌边操作、证物夹和因果板。截图来自本地隔离测试房。
+
+![桌面推理桌，座位之间可进行蓄力投掷，桌上收纳已确认的证物](shot-preview-workbench-desktop.jpg)
+
+![手机推理桌，待归类证物放在四个阶段上方](shot-preview-workbench-mobile.jpg)
+
+以下早期因果链截图使用隔离测试房和演示题《闭馆后的灯》。
 
 ![桌面推理桌，证据按起因、行动、机制和结果横向排列](shot-preview-causal-desktop.png)
 
@@ -36,7 +42,7 @@
 - `frontend/src/components/ExplorationReview.vue` 在对局、推理桌和收桌后的房间大厅展示公开成果。布局按维度记录，玩家顺序沿用座次。
 - `HostPersonaPicker.vue` 接入普通房设置，`HostBanter.vue` 接入问答侧的最近一条插话和讨论历史。静音保存在浏览器。
 - `RoomChat.vue` 提供选汤讨论，普通房和机制房大厅共用。同一套颜色用于房间消息与局内发言，自己视角的绿底由客户端判定。
-- `PrankTable.vue` 把汤面与推理桌放在同一层，桌边接拍桌、蓄力和缩壳，桌面承载翻倒、反弹和命中。
+- `PrankTable.vue` 把汤面与推理桌放在同一层，桌边接拍桌、蓄力和缩壳，桌面承载翻倒、反弹和命中。打开推理桌后，座位、证物夹和因果链共用一张桌。投掷与落影沿不同高度运动，入局后房主可在桌边开关。
 - `frontend/src/components/SoupVote.vue` 显示投票状态；`frontend/src/views/QualityDesk.vue` 对接验收 API。
 - `server/causal_chain.py` 校验连线与版本；`server/puzzle_quality.py` 提供质量校验与内容指纹；题目版本和游玩统计由 `server/store.py` 持久化。
 

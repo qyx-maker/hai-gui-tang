@@ -6,6 +6,8 @@ import type { PlayerPublic, PrankCue, PrankDefense, PrankFlight, TableFlip, Tabl
 const props = defineProps<{
   visible: boolean;
   enabled: boolean;
+  open: boolean;
+  manage: boolean;
   players: PlayerPublic[];
   flights: PrankFlight[];
   cues: PrankCue[];
@@ -21,6 +23,7 @@ const props = defineProps<{
   flipNotice: string;
 }>();
 const emit = defineEmits<{
+  toggle: [value: boolean];
   throw: [target: string, cost: number, power: number];
   reflect: [flight: string];
   slap: [cue: TableSlap];
@@ -29,6 +32,7 @@ const emit = defineEmits<{
 }>();
 const desk = ref<HTMLElement>();
 const showSlaps = ref(false);
+const aiming = ref(false);
 const slapChoices = {
   speak: "大家静静，我要发言了",
   reset: "歪了歪了，重新理一理",
@@ -102,13 +106,17 @@ onUnmounted(() => {
 });
 
 const seats = computed(() => {
-  const count = props.players.length;
-  const top = Math.ceil(count / 2);
-  return props.players.map((player, i) => {
-    const upper = i < top;
-    const index = upper ? i : count - 1 - i;
-    return { player, x: 11 + 78 * (index + .5) / (upper ? top : count - top), y: upper ? 23 : 78 };
-  });
+  const own = props.players.find(player => player.id === props.me);
+  const others = props.players.filter(player => player.id !== props.me);
+  if (own && others.length === 1) {
+    return [{ player: others[0]!, x: 69, y: 26 }, { player: own, x: 31, y: 74 }];
+  }
+  const far = others.slice(0, Math.ceil(others.length / 2));
+  const near = others.slice(far.length);
+  if (own) near.splice(Math.floor(near.length / 2), 0, own);
+  const row = (players: PlayerPublic[], y: number) => players.map((player, i) =>
+    ({ player, x: 8 + 84 * (i + .5) / players.length, y }));
+  return [...row(far, 25), ...row(near, 75)];
 });
 const byId = computed(() => new Map(seats.value.map(seat => [seat.player.id, seat])));
 const clamp = (value: number) => Math.max(0, Math.min(1, value));
@@ -122,6 +130,20 @@ function eligible(player: PlayerPublic) {
 }
 const canCharge = computed(() => canThrow.value && !!target.value && eligible(target.value));
 watch(canCharge, allowed => { if (!allowed) chargeStart.value = undefined; });
+watch(() => props.enabled, enabled => {
+  if (!enabled) {
+    aiming.value = false;
+    targetId.value = "";
+  }
+});
+function aim() {
+  aiming.value = !aiming.value;
+  if (!aiming.value) targetId.value = "";
+  if (aiming.value && !target.value) {
+    const available = props.players.filter(eligible);
+    if (available.length === 1) targetId.value = available[0]!.id;
+  }
+}
 
 function startCharge() {
   if (!canCharge.value || chargeStart.value !== undefined) return;
@@ -164,20 +186,27 @@ const defenseText = computed(() => {
   return { early: "缩壳早了，绿灯还没亮", late: "缩壳晚了，绿灯已熄灭", reflected: "缩壳成功，已经反弹" }[props.defense.result];
 });
 
-function position(flight: PrankFlight) {
+function trajectory(flight: PrankFlight) {
   const from = byId.value.get(flight.thrower_id) ?? { x: 22, y: 70 };
   const to = byId.value.get(flight.target_id) ?? { x: 78, y: 35 };
-  const time = elapsed(flight);
-  const reflected = flight.reflected_ms;
-  const arc = (t: number) => ({
-    x: from.x + (to.x - from.x) * t,
-    y: from.y + (to.y - from.y) * t - Math.sin(Math.PI * t) * 23,
+  const place = (a: typeof from, b: typeof to, t: number) => ({
+    x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t,
   });
-  if (reflected == null) return arc(clamp(time / flight.duration_ms));
-  const start = arc(clamp(reflected / flight.duration_ms));
-  const back = clamp((time - reflected) / Math.max(1, flight.duration_ms - reflected));
-  return { x: start.x + (from.x - start.x) * back, y: start.y + (from.y - start.y) * back - Math.sin(Math.PI * back) * 15 };
+  const time = elapsed(flight);
+  const turn = flight.reflected_ms;
+  const outward = clamp((turn ?? time) / flight.duration_ms);
+  const contact = place(from, to, outward);
+  const height = 19 * 4 * outward * (1 - outward);
+  if (turn == null) return { ground: contact, height, spin: 200 * outward };
+  const back = clamp((time - turn) / Math.max(1, flight.duration_ms - turn));
+  return { ground: place(contact, from, back), height: height * (1 - back) + 12 * 4 * back * (1 - back),
+    spin: 200 * outward - 225 * back };
 }
+const projectiles = computed(() => props.flights.map(flight => {
+  const { ground, height, spin } = trajectory(flight);
+  return { flight, shadow: { ...pointStyle(ground), opacity: 1 - height / 30 },
+    body: { ...pointStyle({ x: ground.x, y: ground.y - height }), "--spin": spin + "deg", "--scale": 1 + height / 70 } };
+}));
 const impactSeat = computed(() => byId.value.get(impact.value?.target_id ?? "") ?? { x: 50, y: 53 });
 const pointStyle = (value: { x: number; y: number }) => ({ left: `${value.x}%`, top: `${value.y}%` });
 const cueText = computed(() => {
@@ -191,11 +220,17 @@ const cueText = computed(() => {
 </script>
 
 <template>
-  <div ref="desk" class="desk-body">
+  <div ref="desk" class="desk-body" :class="{ workbench: open, playing: visible }">
     <section v-if="visible" class="tabletop" :class="{ fallen: flipRemaining > 0 }" aria-label="讨论桌互动">
       <div class="desk-rail">
-        <h2>讨论桌</h2>
+        <h2>{{ open ? "推理桌" : "桌边互动" }}</h2>
         <div class="rail-actions">
+          <button v-if="enabled" class="btn desk-aim" type="button" :aria-pressed="aiming"
+            :disabled="!canThrow || !online" @click="aim">{{ aiming ? "收起投掷" : "丢大便" }}</button>
+          <button v-if="manage && !enabled" class="btn desk-aim" type="button" :disabled="!online"
+            @click="emit('toggle', true)">开启丢大便</button>
+          <button v-if="manage && enabled" class="btn quiet-control" type="button" :disabled="!online"
+            @click="emit('toggle', false)">关闭投掷</button>
           <button class="btn desk-slap" type="button" :disabled="!canPlay || !online"
             :aria-expanded="showSlaps" @click="showSlaps = !showSlaps">拍桌</button>
           <button v-if="!flip" class="btn desk-flip" type="button" :disabled="!canPlay || !online"
@@ -206,19 +241,22 @@ const cueText = computed(() => {
         <button v-for="(text, cue) in slapChoices" :key="cue" type="button" class="btn" :disabled="!online"
           @click="emit('slap', cue); showSlaps = false">{{ text }}</button>
       </div>
-      <div v-if="enabled" class="flight-surface" aria-label="讨论桌座位">
+      <div v-if="open || enabled" class="flight-surface" :class="{ aiming }" aria-label="讨论桌座位">
         <button v-for="seat in seats" :key="seat.player.id" type="button" class="desk-seat"
-          :class="{ mine: seat.player.id === me, targeted: flights.some(f => f.target_id === seat.player.id) }"
+          :class="{ mine: seat.player.id === me, selectable: aiming && eligible(seat.player), targeted: flights.some(f => f.target_id === seat.player.id) }"
           :style="pointStyle(seat)" :aria-pressed="targetId === seat.player.id"
           :aria-label="seat.player.id === me ? '我的座位' : `选中 ${seat.player.name}`"
-          :disabled="!canThrow || !online || !eligible(seat.player)" @click="targetId = seat.player.id">
+          :disabled="!aiming || !canThrow || !online || !eligible(seat.player)" @click="targetId = seat.player.id">
           <PlayerAvatar :name="seat.player.name" :url="seat.player.avatar_url" :guest="seat.player.guest" /><span>{{ seat.player.id === me ? "我" : seat.player.name }}</span>
         </button>
-        <div v-for="flight in flights" :key="flight.id" class="desk-projectile"
-          :class="{ returning: flight.reflected_ms != null }" :style="pointStyle(position(flight))" aria-hidden="true">💩</div>
-        <div v-if="impact" :key="impact.key" class="desk-impact" :class="impact.action" :style="pointStyle(impactSeat)" aria-hidden="true">
-          {{ impact.action === "wash" ? "💧" : "" }}
-        </div>
+        <template v-for="{ flight, shadow, body } in projectiles" :key="flight.id">
+          <div class="flight-shadow" :style="shadow" aria-hidden="true"></div>
+          <div class="desk-projectile" :class="{ returning: flight.reflected_ms != null }" :style="body" aria-hidden="true">
+            <span class="thrown-clump"><i></i><i></i><i></i></span>
+          </div>
+        </template>
+        <div v-if="impact && impact.action !== 'slap'" :key="impact.key" class="desk-impact" :class="impact.action"
+          :style="pointStyle(impactSeat)" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
       </div>
       <div v-if="flipRemaining > 0" class="flip-interlude">
         <span class="scattered-cards" aria-hidden="true"><i></i><i></i><i></i></span>
@@ -232,9 +270,9 @@ const cueText = computed(() => {
         </div>
       </div>
       <p v-if="flipNotice" class="desk-event flip-notice" role="status">{{ flipNotice }}</p>
-      <div v-if="enabled || cueText" class="desk-feedback">
+      <div v-if="open || enabled || cueText" class="desk-feedback">
         <div class="desk-controls">
-          <button v-if="canThrow && !incoming" class="btn cast" type="button" :disabled="!canCharge || !online"
+          <button v-if="aiming && canThrow && !incoming" class="btn cast" type="button" :disabled="!canCharge || !online"
             :style="{ '--charge': power + '%' }" @pointerdown="press" @pointerup="release"
             @pointercancel="chargeStart = undefined" @lostpointercapture="chargeStart = undefined" @blur="chargeStart = undefined"
             @keydown.space.prevent="startCharge" @keyup.space.prevent="release"
@@ -247,48 +285,79 @@ const cueText = computed(() => {
             <i aria-hidden="true"></i>{{ shellLabel }}
           </button>
         </div>
+        <p v-if="!enabled && open && !manage">本房间的投掷由房主开启。</p>
+        <p v-else-if="enabled && !canThrow && canPlay && !incoming">{{ throwCost ? "剩余问数不足以投掷。" : "已用完本局投掷次数。" }}</p>
+        <p v-else-if="aiming && !incoming && !players.some(eligible)">还没有可选的同桌座位。</p>
         <p v-if="incoming && remaining && !defenseText" class="arrival">{{ incoming.thrower }} 的投掷 · {{ (Math.ceil(remaining / 100) / 10).toFixed(1) }} 秒</p>
         <p v-if="defenseText" class="defense-result" role="status">{{ defenseText }}</p>
         <p v-if="cueText" class="desk-event" role="status">{{ cueText }}</p>
       </div>
     </section>
-    <slot />
+    <div class="desk-work"><slot /></div>
   </div>
 </template>
 
 <style scoped>
-.desk-body { display: grid; gap: 14px; min-width: 0; }
-.tabletop { min-width: 0; color: #e5d7bd; border: 1px solid #493425; border-radius: 12px; overflow: hidden;
-  background: linear-gradient(175deg, #30241c, #17120f); box-shadow: inset 0 1px #65462c, 0 5px 0 #100d0b; }
-.desk-rail { display: flex; justify-content: space-between; align-items: center; padding: 7px 12px; }
+ .desk-body { display: grid; gap: 12px; min-width: 0; }
+.desk-work { display: grid; gap: 12px; min-width: 0; }
+.workbench.playing {
+  gap: 0;
+  border: 1px solid #665140;
+  border-radius: 14px;
+  overflow: clip;
+  background: radial-gradient(ellipse at 33% 8%, #3e4a3b, transparent 70%), #202821;
+  box-shadow: 0 10px 24px #0d0b0799;
+}
+.workbench.playing .desk-work { padding: clamp(10px, 2.4vw, 22px); }
+.tabletop { min-width: 0; color: #e5d7bd; border: 1px solid #624831; border-radius: 10px;
+  background: radial-gradient(ellipse at 22% 0%, #70513a, transparent 68%),
+    repeating-linear-gradient(3deg, #0000 0 9px, #2d1d1180 10px 11px, #0000 12px 17px), #3c291e;
+  box-shadow: inset 0 1px #816248, inset 0 -3px #241810; }
+.workbench.playing .tabletop { border-width: 0 0 1px; border-radius: 0; }
+.desk-rail { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 7px 12px; padding: 8px 12px; }
 .rail-actions, .flip-recovery > div { display: flex; flex-wrap: wrap; gap: 6px; }
-.desk-rail h2 { font: 600 15px var(--font-display); }
-.desk-rail button, .desk-controls button { min-height: 40px; }
+.desk-rail h2 { font: 600 17px var(--font-display); }
+.desk-rail button, .desk-controls button, .slap-choices button { min-height: 44px; }
+.desk-aim { border-color: #d4b48b; background: #e4ccab; color: #352419; }
+.desk-aim[aria-pressed="true"] { background: #fff1d4; color: #2b2018; }
+.quiet-control { color: #dfc39c; }
 .slap-choices { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 8px; }
-.slap-choices button { min-height: 40px; font-size: 12px; }
-.flight-surface { position: relative; isolation: isolate; min-height: 120px; margin: 0 8px;
-  border: 1px solid #644b34; border-radius: 44% / 23%; overflow: hidden;
-  background: radial-gradient(ellipse at 50% 22%, #77533775 0%, transparent 52%),
-    repeating-linear-gradient(4deg, transparent 0 11px, #0d07081e 12px 13px), #3b2a1d;
-  box-shadow: inset 0 0 24px #150d0a; }
-.desk-seat, .desk-projectile, .desk-impact { position: absolute; transform: translate(-50%, -50%); }
-.desk-seat { display: grid; justify-items: center; align-content: center; gap: 1px; min-width: 44px; min-height: 44px;
-  width: min(15%, 86px); font-size: 10px; border: 1px solid transparent; border-radius: 9px; color: #e8dcc5; }
-.desk-seat .avatar { display: grid; place-items: center; width: 23px; height: 23px; font-size: 12px; font-style: normal;
-  background: #281b13; border: 1px solid #927658; border-radius: 50%; }
-.desk-seat span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.desk-seat.mine i { color: #b8ebc7; border-color: #8db99b; }
-.desk-seat[aria-pressed="true"] { background: #19120fc4; border-color: #e8ba75; }
-.desk-seat.targeted i { border-color: #f0a16b; box-shadow: 0 0 0 3px #f0a16b55; }
+.slap-choices button { font-size: 12px; }
+.flight-surface {
+  position: relative; isolation: isolate; min-height: 143px; margin: 0 9px 8px; border: 2px solid #6b513b;
+  border-radius: 32px / 27px; overflow: hidden;
+  background: radial-gradient(ellipse at 36% 30%, #51605066, transparent 76%),
+    repeating-conic-gradient(from 15deg, #ffffff09 0% 25%, transparent 0% 50%) 0 0 / 3px 3px, #29362b;
+  box-shadow: inset 0 0 0 3px #1c261c, inset 0 1px 17px #111913, 0 3px 0 #24170e; }
+.flight-surface::before { position: absolute; inset: 7px; border: 1px solid #93836848; border-radius: inherit;
+  pointer-events: none; content: ""; }
+.desk-seat, .desk-projectile, .desk-impact, .flight-shadow { position: absolute; transform: translate(-50%, -50%); }
+.desk-seat { display: grid; justify-items: center; align-content: center; gap: 3px; min-width: 44px; min-height: 48px;
+  width: min(15%, 86px); font-size: 11px; border: 1px solid transparent; border-radius: 8px; color: #f4e6ce; }
+.desk-seat:disabled { opacity: 1; }
+.desk-seat .avatar { width: 29px; height: 29px; font-size: 13px; background: #252218; border: 1px solid #a28a6b; }
+.desk-seat > span:not(.avatar) { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: #1d271d;
+  border-radius: 3px; padding-inline: 4px; }
+.desk-seat.mine .avatar { color: #c8e4ca; border-color: #a7c2a6; }
+.desk-seat.selectable .avatar { outline: 1px dashed #d8bf9a; outline-offset: 3px; }
+.desk-seat[aria-pressed="true"] { background: #171b16cf; border-color: #eece96; }
+.desk-seat.targeted .avatar { border-color: #f0a16b; }
 .desk-seat:focus-visible { outline: 2px solid #f0bb73; }
-.desk-projectile { pointer-events: none; z-index: 2; font-size: 23px; filter: drop-shadow(2px 6px 3px #100805d0); }
-.desk-projectile.returning { filter: drop-shadow(0 0 7px #9ee1ad); }
-.desk-impact { pointer-events: none; z-index: 1; width: 40px; height: 40px; text-align: center;
-  border-radius: 50%; background: #402419; border: 4px dotted #be8553; animation: table-impact .8s ease-out both; }
-.desk-impact.slap { left: 50% !important; top: 50% !important; background: transparent; border: 2px solid #dfac63aa; }
-.desk-impact.reflect { border-color: #99d3a3; }
-.desk-impact.wash { background: #72b9db55; border-color: #a8dce8; }
-@keyframes table-impact { from { opacity: 1; scale: .4; } to { opacity: 0; scale: 2.1; } }
+.flight-shadow { z-index: 2; width: 24px; height: 9px; border-radius: 50%; background: #100c08bd; filter: blur(3px); pointer-events: none; }
+.desk-projectile { pointer-events: none; z-index: 3; transform: translate(-50%, -50%) rotate(var(--spin)) scale(var(--scale)); }
+.thrown-clump { position: relative; display: block; width: 24px; height: 17px; filter: drop-shadow(0 1px 1px #17100a); }
+.thrown-clump i { position: absolute; border-radius: 47% 53% 41% 48%; background:
+  radial-gradient(ellipse at 32% 22%, #886443, #67452e 38%, #3c271a 83%); }
+.thrown-clump i:nth-child(1) { inset: 6px 0 0; }
+.thrown-clump i:nth-child(2) { inset: 3px 4px 4px 5px; transform: rotate(-12deg); }
+.thrown-clump i:nth-child(3) { inset: 0 5px 7px 10px; transform: rotate(17deg); }
+.desk-impact { pointer-events: none; z-index: 2; width: 34px; height: 23px; border-radius: 55% 39% 65% 38%;
+  background: radial-gradient(at 35% 24%, #88614a, #49311f 62%, #36261b); animation: table-impact .84s ease-out both; }
+.desk-impact i { position: absolute; width: 6px; height: 5px; border-radius: 40%; background: inherit; }
+.desk-impact i:nth-child(1) { left: -7px; top: 5px; }.desk-impact i:nth-child(2) { right: -4px; top: 2px; }
+.desk-impact i:nth-child(3) { left: 6px; bottom: -6px; }.desk-impact i:nth-child(4) { right: 0; bottom: -3px; }
+.desk-impact.wash { background: #a2cbd04c; border: 1px solid #c1e9e0a0; }
+@keyframes table-impact { 0% { opacity: .9; scale: .32; } 20% { opacity: 1; scale: 1.15 .9; } 56% { opacity: .84; scale: 1; } 100% { opacity: 0; scale: 1; } }
 .desk-feedback { padding: 6px 12px 9px; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
 .desk-controls { display: flex; gap: 6px; }
 .desk-feedback p { margin: 0; font-size: 12px; color: #ddc4a3; }
@@ -311,7 +380,7 @@ const cueText = computed(() => {
 .shell-window.green i { background: #c1ffce; box-shadow: 0 0 8px #b9f5bf; }
 @media (pointer: coarse) { .desk-rail button, .desk-controls button, .slap-choices button { min-height: 44px; } }
 @media (prefers-reduced-motion: reduce) {
-  .desk-projectile { left: 50% !important; top: 50% !important; }
+  .desk-projectile, .flight-shadow { display: none; }
   .desk-impact { animation: none; opacity: .75; }
 }
 </style>

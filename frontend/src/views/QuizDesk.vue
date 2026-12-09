@@ -46,6 +46,7 @@ const emit = defineEmits<{
   (e: "throw", targetId: string, cost: number, power: number): void;
   (e: "reflect", flightId: string): void;
   (e: "wash"): void;
+  (e: "pranks", enabled: boolean): void;
   (e: "slap", cue: TableSlap): void;
   (e: "flip"): void;
   (e: "recover", pickUp: boolean): void;
@@ -325,13 +326,13 @@ const reviewLabel = (r?: string | null) => {
         </aside>
 
         <main class="mid">
-          <PrankTable :visible="!practice && !revealed" :enabled="pranksOn" :players="state.players"
+          <PrankTable :visible="!practice && !revealed" :enabled="pranksOn" :open="tableOpen" :manage="isHost && !state.guided" :players="state.players"
             :flights="state.prank_flights ?? []" :cues="prankCues ?? []" :defense="prankDefense" :me="me.id"
             :can-play="canPlay" :can-defend="canPlay && !!pranks && !pranks.shell_used" :online="online !== false"
             :throw-cost="pranks?.throw_cost" :asks-left="asksLeft" :flip="tableFlip" :flip-remaining="flipRemaining" :flip-notice="flipNotice"
             @throw="(id, cost, power) => emit('throw', id, cost, power)"
             @reflect="id => emit('reflect', id)" @slap="cue => emit('slap', cue)"
-            @flip="emit('flip')" @recover="picked => emit('recover', picked)">
+            @toggle="value => emit('pranks', value)" @flip="emit('flip')" @recover="picked => emit('recover', picked)">
             <article class="sheet" :class="{ compact: tableOpen && !surfaceExpanded }">
               <span class="clip"></span>
               <div class="sheet-inner">
@@ -351,7 +352,7 @@ const reviewLabel = (r?: string | null) => {
               <div class="stains"></div>
             </article>
 
-            <DeductionTable v-if="tableOpen" :state="state" :followed="priv?.followed_clues"
+            <DeductionTable v-if="tableOpen" embedded :me="me.id" :state="state" :followed="priv?.followed_clues"
               :can-quote="canInput" :can-follow="canPlay && online !== false" @quote="quoteAnswer"
               @follow="(seq, following) => emit('follow', seq, following)" />
           </PrankTable>
@@ -410,7 +411,7 @@ const reviewLabel = (r?: string | null) => {
 
           <footer v-if="canPlay" class="ask-bar" :class="{ stained: uncovered }">
             <div v-if="uncovered" class="prank-cover">
-              <span>💩 输入框被糊住了</span>
+              <span class="stain-label">输入框被糊住了</span>
               <button class="btn" @click="emit('wash')">清水清洗（{{ pranks.wash_cost }} 问）</button>
             </div>
 
@@ -875,6 +876,9 @@ const reviewLabel = (r?: string | null) => {
   background: rgba(72, 48, 24, .6); border: 1px dashed rgba(217, 164, 65, .5);
   font-size: 12.5px; color: #e0c9a8;
 }
+.stain-label { display: inline-flex; align-items: center; gap: 9px; }
+.stain-label::before { content: ""; width: 16px; height: 10px; border-radius: 46% 56% 44% 52%;
+  background: radial-gradient(at 35% 23%, #a67850, #684127 65%, #422b1e); transform: rotate(-12deg); }
 .prank-stat {
   display: flex; gap: 12px; padding: 8px 16px 12px;
   font-size: 11px; color: var(--text-mute);
