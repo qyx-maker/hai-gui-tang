@@ -30,6 +30,7 @@ export interface PlayerPublic {
   user_id: number;
   name: string;
   guest: boolean;
+  avatar_url?: string | null;
   score: number;
   asks: number;
   hits: number;

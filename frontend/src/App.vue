@@ -21,6 +21,7 @@ const qa = computed(() =>
     .slice(-40)
     .map((m: any) => ({
       seq: m.seq,
+      pid: m.pid,
       name: m.name || '玩家',
       self: m.pid === S.me?.id,
       chat_color: m.chat_color,

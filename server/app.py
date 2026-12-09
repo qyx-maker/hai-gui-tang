@@ -23,12 +23,12 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.exc import IntegrityError
 
-from . import auth, banter, config, host, puzzle_quality, puzzles, store
+from . import auth, avatars, banter, config, host, puzzle_quality, puzzles, store
 from .awards import RoundAwards, validate_awards
 from .game import AnswerFit, GuidedRoom, MAX_PLAYERS, Player, PrankFlight, Question, Room, SoupVote, TableFlip, registry
 from .library import HALL_PUZZLES
@@ -882,7 +882,43 @@ async def api_profile_bio(req: Request):
 
 @app.get("/api/me")
 async def api_me(req: Request):
-    return cur_user(req)
+    user = cur_user(req)
+    return {**user, "avatar_url": store.avatar_url(user["id"])}
+
+
+@app.put("/api/me/avatar")
+async def api_upload_avatar(req: Request):
+    user = cur_user(req)
+    raw = bytearray()
+    async for chunk in req.stream():
+        if len(raw) + len(chunk) > avatars.MAX_UPLOAD:
+            raise HTTPException(413, "上传图片不能超过 1 MB")
+        raw.extend(chunk)
+    try:
+        image = await asyncio.to_thread(avatars.normalize, bytes(raw))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    uid = user["id"]
+    url = store.save_avatar(uid, image)
+    code = USER_ROOM.get(uid)
+    room = registry.get(code) if code else None
+    pid = f"u{uid}"
+    if room and pid in room.players:
+        room.players[pid].avatar_url = url
+        await broadcast(room)
+    return {"avatar_url": url}
+
+
+@app.get("/api/avatars/{user_id}/{version}")
+def api_avatar_image(user_id: int, version: str):
+    if user_id <= 0 or len(version) != 64 or any(char not in "0123456789abcdef" for char in version):
+        raise HTTPException(404)
+    image = store.avatar_image(user_id, version)
+    if image is None:
+        raise HTTPException(404)
+    return Response(image, media_type="image/webp", headers={
+        "Cache-Control": "public, max-age=86400, immutable", "X-Content-Type-Options": "nosniff",
+    })
 
 
 @app.post("/api/me/password")
@@ -1773,7 +1809,8 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
             pass
 
     await ws.send_json(
-        {"type": "hello", "player_id": pid, "name": user["username"], "role": user["role"]}
+        {"type": "hello", "player_id": pid, "name": user["username"], "role": user["role"],
+         "avatar_url": store.avatar_url(uid) if not guest else None}
     )
 
     async def err(msg: str):
@@ -1798,7 +1835,7 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     await err("这碗教程暂不可用")
                     continue
                 room = Room(f"practice-{uid}", practice=True)
-                room.join(uid, user["username"])
+                room.join(uid, user["username"]).avatar_url = store.avatar_url(uid)
                 room.start(pid, pz["id"])
                 CONN[room.id][pid] = ws
                 await ws.send_json({"type": "entered", "room": room.id, "name": "新手练习", "practice": True})
@@ -1835,7 +1872,8 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     room.set_pranks_enabled(bool(row["pranks_enabled"]))
                 room.apply_settings(store.room_settings(row))
                 try:
-                    room.join(uid, user["username"], as_host=(row["host_id"] == uid))
+                    player = room.join(uid, user["username"], as_host=(row["host_id"] == uid))
+                    player.avatar_url = store.avatar_url(uid) if not guest else None
                 except ValueError as e:
                     room = None
                     await err(str(e))

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
+import PlayerAvatar from "./PlayerAvatar.vue";
 import type { PlayerPublic, PrankCue, PrankDefense, PrankFlight, TableFlip, TableSlap } from "../types/game";
 
 const props = defineProps<{
@@ -211,7 +212,7 @@ const cueText = computed(() => {
           :style="pointStyle(seat)" :aria-pressed="targetId === seat.player.id"
           :aria-label="seat.player.id === me ? '我的座位' : `选中 ${seat.player.name}`"
           :disabled="!canThrow || !online || !eligible(seat.player)" @click="targetId = seat.player.id">
-          <i>{{ seat.player.name.slice(0, 1) }}</i><span>{{ seat.player.id === me ? "我" : seat.player.name }}</span>
+          <PlayerAvatar :name="seat.player.name" :url="seat.player.avatar_url" :guest="seat.player.guest" /><span>{{ seat.player.id === me ? "我" : seat.player.name }}</span>
         </button>
         <div v-for="flight in flights" :key="flight.id" class="desk-projectile"
           :class="{ returning: flight.reflected_ms != null }" :style="pointStyle(position(flight))" aria-hidden="true">💩</div>
@@ -273,7 +274,7 @@ const cueText = computed(() => {
 .desk-seat, .desk-projectile, .desk-impact { position: absolute; transform: translate(-50%, -50%); }
 .desk-seat { display: grid; justify-items: center; align-content: center; gap: 1px; min-width: 44px; min-height: 44px;
   width: min(15%, 86px); font-size: 10px; border: 1px solid transparent; border-radius: 9px; color: #e8dcc5; }
-.desk-seat i { display: grid; place-items: center; width: 23px; height: 23px; font-size: 12px; font-style: normal;
+.desk-seat .avatar { display: grid; place-items: center; width: 23px; height: 23px; font-size: 12px; font-style: normal;
   background: #281b13; border: 1px solid #927658; border-radius: 50%; }
 .desk-seat span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .desk-seat.mine i { color: #b8ebc7; border-color: #8db99b; }

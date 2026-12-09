@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import PlayerAvatar from "../components/PlayerAvatar.vue";
 import BrandMark from "../components/BrandMark.vue";
 import SoupVote from "../components/SoupVote.vue";
 import CausalReview from "../components/CausalReview.vue";
@@ -65,6 +66,11 @@ function move(index: number, by: number) {
         {{ tableOpen ? "收起推理桌" : "推理桌" }}
       </button>
       <button class="btn" @click="emit('leave')">退出房间</button>
+      <p class="mechanism-seats">
+        <span v-for="player in state.players.filter(player => player.online)" :key="player.id">
+          <PlayerAvatar :name="player.name" :url="player.avatar_url" :guest="player.guest" />{{ player.name }}
+        </span>
+      </p>
     </header>
 
     <div v-if="state.phase === 'lobby'" class="stack lobby">
@@ -90,7 +96,7 @@ function move(index: number, by: number) {
         <section class="panel card">
           <h1>{{ scene.title }}</h1>
           <p>{{ Array.isArray(scene.surface) ? scene.surface.join("\n") : scene.surface }}</p>
-          <p class="dim">{{ state.players.filter(player => player.online).map(player => player.name).join("、") }}</p>
+
         </section>
 
         <DeductionTable v-if="tableOpen" :state="state" :followed="followed" :me="me" :can-quote="canAct" :can-follow="canAct"
@@ -184,9 +190,12 @@ function move(index: number, by: number) {
 </template>
 
 <style scoped>
+.mechanism-seats { display: flex; flex: 0 0 100%; flex-wrap: wrap; gap: 8px 12px; }
+.mechanism-seats > span { display: inline-flex; align-items: center; gap: 5px; }
+.mechanism-seats .avatar { width: 24px; height: 24px; }
 .mechanism { min-height: 100vh; padding: 0 clamp(12px, 4vw, 48px) 24px; background: #0c1012 url("../assets/room-backdrop.png") center / cover fixed; }
 .top { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 0; }
-.top span { flex: 1; color: var(--text-dim); }
+.top > span { flex: 1; color: var(--text-dim); }
 .layout { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 16px; }
 .card { display: grid; gap: 10px; padding: 16px; align-content: start; }
 .card h1 { font-size: 23px; }

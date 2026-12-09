@@ -16,7 +16,7 @@ export const S = reactive({
   view: 'boot' as View,
   token: '' as string,
   guest: null as null | { code: string; token: string; name?: string },
-  me: null as null | { id: string; name: string; role: string },
+  me: null as null | { id: string; name: string; role: string; avatar_url?: string | null },
   room: null as null | { code: string; name: string; host?: string; mine?: boolean; can_manage?: boolean; practice?: boolean; proof?: string },
   state: null as any,
   priv: {} as any,
@@ -66,8 +66,8 @@ export async function boot() {
     return
   }
   try {
-    const me = await request<{ id: number; username: string; role: string }>('/api/me', undefined, S.token)
-    S.me = { id: 'u' + me.id, name: me.username, role: me.role }
+    const me = await request<{ id: number; username: string; role: string; avatar_url?: string | null }>('/api/me', undefined, S.token)
+    S.me = { id: 'u' + me.id, name: me.username, role: me.role, avatar_url: me.avatar_url }
   } catch {
     localStorage.removeItem('hgt.token')
     S.token = ''
@@ -190,7 +190,7 @@ export function send(payload: Record<string, unknown>) {
 function onMessage(msg: any) {
   switch (msg.type) {
     case 'hello':
-      S.me = { id: msg.player_id, name: msg.name, role: msg.role }
+      S.me = { id: msg.player_id, name: msg.name, role: msg.role, avatar_url: msg.avatar_url }
       break
 
     case 'entered':

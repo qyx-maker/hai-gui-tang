@@ -3,3 +3,4 @@ uvicorn[standard]>=0.29
 openai>=1.30
 sqlalchemy>=2.0
 pymysql>=1.1
+pillow>=12.1,<13

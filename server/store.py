@@ -26,6 +26,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    LargeBinary,
     MetaData,
     String,
     Table,
@@ -91,6 +92,42 @@ users = Table(
     Column("bio_at", Float),
     Column("bio_rounds", Integer, default=0),  # 生成画像时的场次，用来限频
 )
+
+player_avatars = Table(
+    "player_avatars", metadata,
+    Column("user_id", ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    Column("version", String(64), nullable=False),
+    Column("image", LargeBinary, nullable=False),
+)
+
+
+def avatar_url(user_id: int) -> str | None:
+    with engine().connect() as c:
+        version = c.scalar(select(player_avatars.c.version).where(player_avatars.c.user_id == user_id))
+    return f"/api/avatars/{user_id}/{version}" if version else None
+
+
+def avatar_image(user_id: int, version: str) -> bytes | None:
+    with engine().connect() as c:
+        return c.scalar(select(player_avatars.c.image).where(
+            player_avatars.c.user_id == user_id, player_avatars.c.version == version,
+        ))
+
+
+def save_avatar(user_id: int, image: bytes) -> str:
+    version = hashlib.sha256(image).hexdigest()
+    values = {"user_id": user_id, "version": version, "image": image}
+    changes = {"version": version, "image": image}
+    with engine().begin() as c:
+        if c.dialect.name == "sqlite":
+            stmt = sqlite_insert(player_avatars).values(**values).on_conflict_do_update(
+                index_elements=[player_avatars.c.user_id], set_=changes,
+            )
+        else:
+            stmt = mysql_insert(player_avatars).values(**values).on_duplicate_key_update(**changes)
+        c.execute(stmt)
+    return f"/api/avatars/{user_id}/{version}"
+
 
 rooms = Table(
     "rooms", metadata,

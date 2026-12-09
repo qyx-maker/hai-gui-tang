@@ -15,8 +15,10 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from io import BytesIO
 from pathlib import Path
 
+from PIL import Image
 import websockets
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -54,6 +56,16 @@ def wait_up(timeout: float = 25.0) -> None:
     raise RuntimeError("服务起不来")
 
 
+def upload_avatar(raw: bytes, token: str | None = None):
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    request = urllib.request.Request(BASE + "/api/me/avatar", data=raw, headers=headers, method="PUT")
+    try:
+        with urllib.request.urlopen(request, timeout=8) as response:
+            return response.status, json.load(response)
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.load(exc)
+
+
 async def login(username: str, password: str) -> str:
     code, r = req("/api/login", "POST", {"username": username, "password": password})
     assert code == 200, (code, r)
@@ -83,6 +95,7 @@ async def check_guest_invites(admin_token: str, player_token: str, other_room: s
 
     token = ticket("试玩朋友")
     assert req("/api/me", token=token)[0] == 401
+    assert upload_avatar(b"guest", token)[0] == 401
     assert req("/api/admin/overview", token=token)[0] == 401
     assert req(settings, "PUT", {"enabled": False}, token)[0] == 401
     assert req(f"/api/rooms/{code}/puzzles", token=token)[0] == 401
@@ -100,6 +113,7 @@ async def check_guest_invites(admin_token: str, player_token: str, other_room: s
         assert not (await recv_until(guest_ws, "entered"))["can_author"]
         state = (await recv_until(guest_ws, "state"))["state"]
         assert state["host"] == host_pid and next(p for p in state["players"] if p["id"] == guest_pid)["guest"]
+        assert next(p for p in state["players"] if p["id"] == guest_pid)["avatar_url"] is None
         await guest_ws.send(json.dumps({"type": "remove_guest", "player_id": host_pid, "role": "admin"}))
         assert "正式账号" in (await recv_until(guest_ws, "error"))["message"]
         await guest_ws.send(json.dumps({"type": "start", "puzzle_id": "three_dry_alarms", "pid": host_pid}))
@@ -316,6 +330,23 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         st_a = await last_state(wa)
         assert len(st_a["players"]) == 3, st_a["players"]
         assert st_a["host"] == id_owner and all(p["online"] for p in st_a["players"])
+        assert upload_avatar(b"<svg/>", tb)[0] == 400
+        assert upload_avatar(b"x" * (1024 * 1024 + 1), tb)[0] == 413
+        assert upload_avatar(b"anonymous")[0] == 401
+        photo = BytesIO()
+        exif = Image.Exif()
+        exif[270] = "private original metadata"
+        Image.new("RGB", (300, 200), "orange").save(photo, "JPEG", exif=exif)
+        status, avatar = upload_avatar(photo.getvalue(), tb)
+        url = avatar["avatar_url"]
+        assert status == 200 and req("/api/me", token=tb)[1]["avatar_url"] == url
+        with urllib.request.urlopen(BASE + url, timeout=8) as response:
+            assert response.headers.get_content_type() == "image/webp"
+            with Image.open(BytesIO(response.read())) as image:
+                assert image.size == (128, 128) and not image.getexif()
+        st = await last_state(wo)
+        assert next(p for p in st["players"] if p["id"] == id_b)["avatar_url"] == url
+        print("✓ 头像上传鉴权、格式与大小校验、元数据去除及房间实时同步")
         chat_colors = {p["id"]: p["chat_color"] for p in st_a["players"]}
         await wa.send(json.dumps({"type": "room_talk", "text": "选汤时先聊聊"}))
         async with asyncio.timeout(8):
@@ -335,6 +366,7 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         await recv_until(wb, "entered")
         st = (await recv_until(wo, "state"))["state"]
         assert rejoined_id == id_b and [p["online"] for p in st["players"] if p["id"] == id_b] == [True]
+        assert next(p for p in st["players"] if p["id"] == id_b)["avatar_url"] == url
 
         await wb.send(json.dumps({"type": "leave"}))
         await recv_until(wb, "left")

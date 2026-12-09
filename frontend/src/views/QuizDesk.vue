@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
+import PlayerAvatar from "../components/PlayerAvatar.vue";
 import Icon from "../components/Icon.vue";
 import BrandMark from "../components/BrandMark.vue";
 import SoupVote from "../components/SoupVote.vue";
@@ -28,7 +29,7 @@ const props = defineProps<{
   me: Me;
   prankCues?: PrankCue[];
   prankDefense?: PrankDefense | null;
-  qa: Array<{ seq: number; name: string; self: boolean; chat_color?: number; q: string; a: string; review?: string | null; corrected?: boolean; original?: string }>;
+  qa: Array<{ seq: number; pid?: string; name: string; self: boolean; chat_color?: number; q: string; a: string; review?: string | null; corrected?: boolean; original?: string }>;
 }>();
 
 const emit = defineEmits<{
@@ -134,7 +135,8 @@ const latestBanter = computed(() => discussions.value.filter(item => item.kind =
 const hintLimit = computed(() => Math.min(props.state.settings?.hints_per_round ?? 3, props.state.board?.openers.length ?? 0));
 const hintExhausted = computed(() => hints.value.length >= hintLimit.value);
 
-const myseat = computed(() => (props.state?.players ?? []).find((p: any) => p.id === props.me.id) ?? { name: props.me.name, id: props.me.id, watching: false, solved: false, gave_up: false });
+const seats = computed(() => new Map(props.state.players.map(player => [player.id, player])));
+const myseat = computed(() => seats.value.get(props.me.id) ?? { name: props.me.name, id: props.me.id, watching: false, solved: false, gave_up: false, avatar_url: null, guest: props.me.id.startsWith("u-") });
 const pranks = computed(() => props.priv?.pranks ?? null);
 const pranksOn = computed(() => !!(props.state as any)?.pranks_enabled);
 const splats = computed(() => pranks.value?.splats ?? 0);
@@ -262,7 +264,7 @@ const reviewLabel = (r?: string | null) => {
             {{ state.guided.step < state.guided.total ? "下一碗" : state.guided.recommendation ? "开推荐中汤" : "进入普通选汤" }}
           </button>
           <div class="me">
-            <div class="avatar">{{ myseat.name.slice(0, 1) }}</div>
+            <PlayerAvatar :name="myseat.name" :url="myseat.avatar_url" :guest="myseat.guest" />
             <div class="me-txt">
               <b>{{ myseat.name }}</b>
               <span>{{ revealed ? "本局已揭底" : "推理中" }}</span>
@@ -287,7 +289,7 @@ const reviewLabel = (r?: string | null) => {
             <div class="panel-head"><Icon name="users" :size="14" /> 玩家 <span class="count">{{ state.players?.length || 0 }}</span></div>
             <ul>
               <li v-for="p in state.players" :key="p.id">
-                <div class="avatar">{{ p.name.slice(0, 1) }}</div>
+                <PlayerAvatar :name="p.name" :url="p.avatar_url" :guest="p.guest" />
                 <div class="p-body">
                   <div class="p-head">
                     <b>{{ p.name }}</b>
@@ -476,7 +478,7 @@ const reviewLabel = (r?: string | null) => {
             </div>
             <ul v-if="activity === 'qa'" class="qalist">
               <li v-for="item in qa" :key="item.seq" :class="{ quoted: replyTo?.seq === item.seq }">
-                <div class="avatar">{{ item.name.slice(0, 1) }}</div>
+                <PlayerAvatar :name="item.name" :url="seats.get(item.pid ?? '')?.avatar_url" :guest="item.pid?.startsWith('u-')" />
                 <div class="q-body chat-bubble" :class="{ own: item.self }" :style="chatColor(item.chat_color)">
                   <div class="q-head">
                     <b>{{ item.name }}</b>

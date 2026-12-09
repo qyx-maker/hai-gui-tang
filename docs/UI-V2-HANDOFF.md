@@ -42,6 +42,8 @@
 
 ## 状态和验证
 
+- 新版大厅使用 `PUT /api/me/avatar` 上传，客户端会先缩小超过 1 MB 的原图，服务端统一生成 128×128 WebP，并去掉原图元数据。REST `/api/me`、WebSocket `hello` 和成员快照提供 `avatar_url`。访客由 `PlayerAvatar.vue` 显示小乌龟。
+
 - 初始选汤使用 `vote_soup`。揭底后使用 `next_suggest` 和 `next_vote`。全员投完或倒计时结束，按票数自动开局。同票沿用最早有效票。
 - 因果链从已确认的公开线索收录证据。服务端校验轮次、版本和连线结构。提交保存协作方案，通关判定继续走原交答。掉线可以恢复本局桌面；重启应用会结束内存中的实时对局。
 - `theory_submit` 带 `round_id`、`text`、`public`。私密提交只给本人刷新快照。公共 `state.theories` 只有公开版本，`private.theories` 是收件人自己当前可见的版本，掀桌收起的卡片暂不返回。结案使用 `conclude`，另带 `confirmed: true`，文本可空。经典入口沿用 `give_up` 和 `reveal`。

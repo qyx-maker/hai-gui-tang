@@ -4,6 +4,7 @@ import SoupVote from "../components/SoupVote.vue";
 import CausalReview from "../components/CausalReview.vue";
 import ExplorationReview from "../components/ExplorationReview.vue";
 import PreviousRoundReview from "../components/PreviousRoundReview.vue";
+import PlayerAvatar from "../components/PlayerAvatar.vue";
 import Icon from "../components/Icon.vue";
 import BrandMark from "../components/BrandMark.vue";
 import CoverArt from "../components/CoverArt.vue";
@@ -41,6 +42,7 @@ const hovering = ref<any>(null);
 
 const isHost = computed(() => props.state?.host === props.me.id);
 const seats = computed(() => props.state?.players ?? []);
+const ownSeat = computed(() => seats.value.find(player => player.id === props.me.id));
 const card = computed(() => picked.value ?? props.state?.card ?? null);
 const voteCards = computed(() => S.puzzles.filter(item => item.votable)
   .sort((a, b) => (b.quality_score ?? 0) - (a.quality_score ?? 0)));
@@ -85,10 +87,6 @@ const logs = computed(() =>
     .slice(-12)
     .map((m: any) => ({ who: m.name || "系统", text: m.text || "", sys: !m.name }))
 );
-
-function initial(name: string) {
-  return (name || "?").slice(0, 1);
-}
 
 async function openPicker() {
   pickerOpen.value = true;
@@ -140,7 +138,7 @@ async function invite() {
           <a class="qlink" href="/"><Icon name="help" :size="15" /> 经典界面</a>
         </nav>
         <div class="me">
-          <div class="avatar">{{ initial(me.name) }}</div>
+          <PlayerAvatar :name="me.name" :url="ownSeat?.avatar_url" :guest="ownSeat?.guest" />
           <span>{{ me.name }}</span>
         </div>
       </header>
@@ -157,7 +155,7 @@ async function invite() {
           <ul class="seats">
             <li v-for="p in seats" :key="p.id" class="seat" :class="{ offline: !p.online }">
               <div class="avatar-wrap">
-                <div class="avatar">{{ initial(p.name) }}</div>
+                <PlayerAvatar :name="p.name" :url="p.avatar_url" :guest="p.guest" />
                 <span v-if="p.id === state.host" class="crown"><Icon name="crown" :size="10" /></span>
               </div>
               <div class="who">

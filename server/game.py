@@ -207,6 +207,7 @@ class Player:
     table_flip: TableFlip | None = None
     wasted: int = 0          # 没有钉住新事实、也没拿到问法分的提问次数
     chat_color: int = 0
+    avatar_url: str | None = None
 
     @property
     def guest(self) -> bool:
@@ -237,6 +238,7 @@ class Player:
             "user_id": self.user_id,
             "name": self.name,
             "guest": self.guest,
+            "avatar_url": self.avatar_url,
             "score": self.score,
             "asks": self.asks,
             "hits": self.hits,

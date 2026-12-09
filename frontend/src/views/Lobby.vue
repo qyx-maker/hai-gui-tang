@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import PlayerAvatar from '../components/PlayerAvatar.vue'
 import Icon from '../components/Icon.vue'
 import { request } from '../entry'
 import type { PuzzleCard } from '../types/game'
 import BrandMark from '../components/BrandMark.vue'
-import { S, enterRoom, loadRooms, readLastRoomPublic } from '../store'
+import { S, enterRoom, loadRooms, readLastRoomPublic, toast } from '../store'
 
 defineEmits<{ quality: [] }>()
 const recommendations = ref<Array<PuzzleCard & { quality_score: number; rating: number | null }>>([])
@@ -60,6 +61,53 @@ async function submitPassword() {
   await go(pendingRoom.value.code, password.value)
 }
 
+const avatarInput = ref<HTMLInputElement>();
+const savingAvatar = ref(false);
+async function avatarUpload(file: File): Promise<Blob> {
+  if (file.size <= 1024 * 1024) return file;
+  const bitmap = await createImageBitmap(file).catch(() => {
+    throw new Error('请选择可读取的 JPG、PNG 或 WebP 图片');
+  });
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 384;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('暂时无法缩小图片');
+    const side = Math.min(bitmap.width, bitmap.height);
+    context.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, 384, 384);
+    const image = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/webp', .85));
+    if (!image || image.size > 1024 * 1024) throw new Error('图片缩小失败，请换一张');
+    return image;
+  } finally {
+    bitmap.close();
+  }
+}
+
+async function changeAvatar(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file || savingAvatar.value) return;
+  if (file.size > 12 * 1024 * 1024) {
+    toast('请选择不超过 12 MB 的图片');
+    return;
+  }
+  savingAvatar.value = true;
+  try {
+    const response = await fetch('/api/me/avatar', {
+      method: 'PUT', headers: { Authorization: 'Bearer ' + S.token }, body: await avatarUpload(file),
+    });
+    const result = await response.json().catch(() => null);
+    if (!response.ok || !result) throw new Error(typeof result?.detail === 'string' ? result.detail : '头像上传失败');
+    if (S.me) S.me.avatar_url = result.avatar_url;
+    toast('头像已更新');
+  } catch (error) {
+    toast(error instanceof Error ? error.message : '头像上传失败');
+  } finally {
+    savingAvatar.value = false;
+  }
+}
+
 function logout() {
   localStorage.removeItem('hgt.token')
   location.assign('/preview/')
@@ -77,8 +125,14 @@ function logout() {
           <p>加入一间推理室，或回到上次的桌子</p>
         </div>
         <div class="me">
-          <div class="avatar">{{ (S.me?.name ?? '?').slice(0, 1) }}</div>
+          <PlayerAvatar :name="S.me?.name ?? '?'" :url="S.me?.avatar_url" :guest="!!S.guest" />
           <span>{{ S.me?.name }}</span>
+          <template v-if="S.me && !S.guest">
+            <button class="link" type="button" :disabled="savingAvatar" @click="avatarInput?.click()">
+              {{ savingAvatar ? "上传中…" : "更换头像" }}
+            </button>
+            <input ref="avatarInput" type="file" accept="image/jpeg,image/png,image/webp" hidden @change="changeAvatar">
+          </template>
           <button class="link" @click="logout">退出</button>
         </div>
       </header>
