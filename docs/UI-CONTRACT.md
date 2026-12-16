@@ -41,6 +41,8 @@
 
 状态：✅ 已接 / ⚠ 接了但参数不对 / ❌ 未接。
 
+选单中 `adult=true` 的题只显示强烈内容与可展开的 `tags`，汤面留空。房内用 `state.consent` 提示，中途进房用 `adult_join.proposal`。客户端回传 `adult_reply`、确认编号 `id`、布尔 `adult` 和 `visual`。仅已确认现场的玩家可带 Bearer 凭据读取 `GET /api/scenes/{round_id}`。仅文字玩家收到 `state.findings`。强烈内容不进入跨局复盘。
+
 全屏现场读 `card.has_scene` 与 `state.scene`。后者包含 `revision`、`objects`、`last`、`found`。近看、井口或堂屋视角、音量留在本机。公开问答按顺序合并 `state.earlier_answers` 与 `state.history` 的公开回答，`aside` 仅展示，不影响 `a` 和计分。
 
 四格回放选汤读 `card.has_film`，局内读 `state.film`。只返回当前任务、可选行动、本步误选和已解锁发现，完成后才返回建议问题。提交时用 `found.length` 作步骤，过期提交不能推进。经典创作页的 `POST /api/puzzles/analyze` 试推约定见 [AI 指南](AI-GUIDE.md)。
@@ -89,7 +91,7 @@
 | `prank_defense` | ✅ | 缩壳结果回执 |
 | `pong` | — | 心跳回包，`ws.ts` 内部消费 |
 
-公开 `state.previous_round` 只有探索贡献、因果链和公开奖项。个人汤底、想法和贴合度回执只跟随本人的 `private.previous_round`。状态以 `round_id` 对齐。
+普通题的公开 `state.previous_round` 只有探索贡献、因果链和公开奖项。个人汤底、想法和贴合度回执只跟随本人的 `private.previous_round`。状态以 `round_id` 对齐。
 
 ## 5. REST 覆盖
 
@@ -98,9 +100,11 @@
 新版头像从 `/api/me` 或当前房间成员快照读取 `avatar_url`。`PUT /api/me/avatar` 仅接受正式账号上传的图片字节，成功返回新地址。通过该地址只读取重编码后的小图。
 
 已接：登录/注册/`/api/me`、`/api/status`、房间列表、推荐汤、房间题库、访客开关、
-质量验收、单局评价、邀请预览与加入。
+普通建房、质量验收、单局评价、邀请预览与加入。
 
-未接（v2 仍跳经典界面）：建房 / 改房 / 关房、汤库与创作、玩家主页、好友、管理后台、反馈。
+`POST /api/puzzle-quality/{pid}` 的 submit 由作者发起。独立玩家经 `GET /api/trials` 选题，`POST /api/trials/{pid}` 携带版本 digest 和 open、ask、guess 或 fair 动作。强烈内容每次请求带本人同意标志 adult。编辑读取强烈内容需确认后传 `?adult=yes`。管理员账号操作只保留封禁、解封和删除。房间封禁、解封和永久删除通过 `POST /api/admin/room/{code}/{action}` 的 ban、unban、delete 操作完成。
+
+未接（v2 仍跳经典界面）：其他模式建房 / 改房 / 关房、汤库与创作、玩家主页、好友、管理后台、反馈。
 建房是“快速开局”的必经环节，另按 `jiaohu` 的提案处理，不在这里先做。
 
 ## 6. 已知不对齐（按优先级）

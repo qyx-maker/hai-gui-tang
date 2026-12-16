@@ -112,7 +112,7 @@ async def main():
     assert token, "管理员登录失败"
 
     partner, pwd = "pploop", "loop-test-2026"
-    created = api("/api/admin/user", {"username": partner, "password": pwd, "role": "player"}, token)
+    created = api("/api/register", {"username": partner, "password": pwd, "role": "player"}, token)
     t2 = api("/api/login", {"username": partner, "password": pwd}).get("token")
     assert t2, f"第二个号登录失败 {created}"
 

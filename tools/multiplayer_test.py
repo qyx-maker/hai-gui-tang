@@ -227,7 +227,7 @@ async def main() -> int:
     env["HAIGUITANG_DB"] = str(tmpdb)
     env["HAIGUITANG_ADMIN_USER"] = ADMIN
     env["HAIGUITANG_ADMIN_PASSWORD"] = ADMIN_PW
-    env["HAIGUITANG_ALLOW_REGISTER"] = "0"
+    env["HAIGUITANG_ALLOW_REGISTER"] = "1"
 
     server = """
 import asyncio
@@ -265,6 +265,8 @@ async def analyze(surface, truth, title, *, preserve_text=False, **kwargs):
     return {"ready": True, "draft": {"surface": "模型重新写的汤面", "truth": "模型重新写的汤底",
             "facts": [{"id": "f1", "text": "他用假时间骗自己起床"}], "keystones": ["f1"]}}
 
+async def classify(data): return []
+host.classify_submission = classify
 host.judge_answer = answer
 host.judge_guess = guess
 host.judge_answer_fit = answer_fit
@@ -284,13 +286,13 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
 
         atoken = await login(ADMIN, ADMIN_PW)
 
-        # 管理员开两个号
+        # 玩家自助注册
         for name in ("p_a", "p_b"):
-            code, r = req("/api/admin/user", "POST", {"username": name, "password": name + "-pass-123", "role": "player"}, atoken)
+            code, r = req("/api/register", "POST", {"username": name, "password": name + "-pass-123", "role": "player"}, atoken)
             assert code == 200, (code, r)
         ta = await login("p_a", "p_a-pass-123")
         tb = await login("p_b", "p_b-pass-123")
-        print("✓ 管理员开了 p_a / p_b 两个号，都能登录")
+        print("✓ p_a / p_b 自助注册，都能登录")
 
         report = {"category": "题目", "topic": "七分钟", "message": "线索衔接需要更清楚\n可以再加一个对照。"}
         assert req("/api/feedback", "POST", report)[0] == 401
@@ -695,18 +697,18 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
         print("✓ 普通玩家房内投稿，同房可选，详情仍按作者鉴权")
 
         code, r = req("/api/rooms", "POST", {"name": "pa 的房", "password": ""}, ta)
-        assert code == 200 and r["room"]["status"] == "pending", (code, r)
+        assert code == 200 and r["room"]["status"] == "active", (code, r)
         pa_room = r["room"]["code"]
-        assert req(f"/api/rooms/{pa_room}/guest-invite", "PUT", {"enabled": True}, ta)[0] == 409
+        assert req(f"/api/rooms/{pa_room}/guest-invite", "PUT", {"enabled": True}, ta)[0] == 200
         assert req("/api/rooms", "POST", {"name": "第二个房间"}, ta)[0] == 409
         assert req(f"/api/rooms/{pa_room}", "PATCH", {"name": "越权改名"}, tb)[0] == 404
         assert req(f"/api/rooms/{pa_room}/puzzles", "POST", draft, tb)[0] == 404
         assert req(f"/api/rooms/{pa_room}/close", "POST", token=tb)[0] == 404
         assert req(f"/api/rooms/{pa_room}", "PATCH", {"name": "房主改名"}, ta)[0] == 200
-        assert req(f"/api/rooms/{pa_room}", "PATCH", {"name": "管理员改名"}, atoken)[0] == 200
+        assert req(f"/api/rooms/{pa_room}", "PATCH", {"name": "管理员改名"}, atoken)[0] == 404
         code, rooms = req("/api/rooms", token=ta)
         assert [row["code"] for row in rooms["rooms"]] == [pa_room]
-        assert req(f"/api/admin/room/{pa_room}/approve", "POST", token=atoken)[0] == 200
+        assert req(f"/api/admin/room/{pa_room}/approve", "POST", token=atoken)[0] == 400
         assert req("/api/rooms", "POST", {"name": "第二个开放房间"}, ta)[0] == 409
 
         code, r = req(f"/api/rooms/{pa_room}/puzzles", "POST", draft, ta)

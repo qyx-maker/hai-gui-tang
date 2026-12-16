@@ -299,7 +299,11 @@ def public_cover(p: dict) -> str | None:
     return f"/api/puzzle-covers/{p['id']}/{key}" if key else None
 
 
-def public_card(p: dict, *, for_admin: bool = False) -> dict:
+def adult(p: dict | None) -> bool:
+    return bool(p and "18+" in (p.get("warnings") or []))
+
+
+def public_card(p: dict, *, for_admin: bool = False, unlocked: bool = False) -> dict:
     """给前端/玩家的可见信息，绝不含汤底。
 
     内容提示只公开「题材偏重」这个布尔值，不在接口里点名死亡或超自然——
@@ -326,6 +330,10 @@ def public_card(p: dict, *, for_admin: bool = False) -> dict:
         "tradition": "变格" if series == "变格推理" else ("本格" if p.get("source", "builtin") == "builtin" else None),
     }
     warnings = list(p.get("warnings") or [])
+    if adult(p):
+        card.update(adult=True, tags=[tag for tag in warnings if tag != "18+"], cover_url=None)
+        if not unlocked:
+            card.update(surface=[], type="", flavor="")
     if for_admin:
         card["warnings"] = warnings
     else:

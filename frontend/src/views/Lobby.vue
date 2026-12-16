@@ -13,6 +13,15 @@ defineEmits<{ quality: [] }>()
 const recommendations = ref<Array<PuzzleCard & { quality_score: number; rating: number | null }>>([])
 const recommendationStatus = ref("正在读取…")
 const keyword = ref('')
+const newRoom = ref('')
+async function createRoom() {
+  if (!newRoom.value.trim()) return
+  try {
+    const result = await request<{room:{code:string}}>('/api/rooms', {name:newRoom.value.trim()}, S.token)
+    await loadRooms()
+    await go(result.room.code, '')
+  } catch (e) { toast(e instanceof Error ? e.message : '建房失败') }
+}
 const joinCode = ref('')
 const joinPassword = ref('')
 const pendingRoom = ref<any>(null)
@@ -142,7 +151,7 @@ function logout() {
                 <div class="line">
                   <b>{{ r.name }}</b>
                   <span v-if="r.mine" class="tag wine">我的</span>
-                  <span v-if="r.status === 'pending'" class="tag warn">待批准</span>
+                  <span v-if="r.status !== 'active'" class="tag warn">{{ r.status === 'banned' ? '已封禁' : '不可用' }}</span>
                   <span v-if="r.mode === 'mechanism' || r.mode === 'guided'" class="tag mute">{{ r.mode === 'mechanism' ? '机制汤' : '新人路线' }}</span>
                   <span v-if="r.has_password" class="tag mute"><Icon name="lock" :size="9" /> 口令</span>
                 </div>
@@ -163,11 +172,17 @@ function logout() {
           <div v-else class="empty">
             <Icon name="door" :size="26" />
             <p>还没有可加入的房间</p>
-            <a class="btn" href="/">去经典界面创建一间</a>
           </div>
         </section>
 
         <aside class="side">
+          <form class="panel join" @submit.prevent="createRoom">
+            <div class="panel-head">创建普通房间</div>
+            <div class="join-body">
+              <div class="field"><input v-model="newRoom" maxlength="20" placeholder="房间名" required /></div>
+              <button class="btn wide" :disabled="loading || !newRoom.trim()">创建并进入</button>
+            </div>
+          </form>
           <section class="panel join">
             <div class="panel-head"><Icon name="key" :size="14" /> 用房间码加入</div>
             <div class="join-body">
@@ -199,16 +214,16 @@ function logout() {
               <li v-for="item in recommendations.slice(0, 5)" :key="item.id">
                 <PuzzleCover class="recommended-cover" :card="item" />
                 <strong>{{ item.title }}</strong><br />
-                <small>{{ item.difficulty }}汤 · AI {{ item.quality_score }}/10<template v-if="item.rating != null"> · 玩家 {{ item.rating.toFixed(1) }}/5</template></small>
+                <small><template v-if="item.adult">强烈内容 · </template>{{ item.difficulty }}汤 · AI {{ item.quality_score }}/10<template v-if="item.rating != null"> · 玩家 {{ item.rating.toFixed(1) }}/5</template></small>
               </li>
             </ul>
             <ul v-else><li>{{ recommendationStatus }}</li></ul>
-            <button class="btn wide ghost" @click="$emit('quality')">题库验收</button>
+            <button class="btn wide ghost" @click="$emit('quality')">独立盲测与题库验收</button>
           </section>
           <section class="panel note">
             <div class="panel-head"><Icon name="book" :size="14" /> 还没搬过来的</div>
             <ul>
-              <li>创建房间 / 提交新汤</li>
+              <li>创建其他模式 / 提交新汤</li>
               <li>汤库与个人档案</li>
               <li>管理后台</li>
             </ul>

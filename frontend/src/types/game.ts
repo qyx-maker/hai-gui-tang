@@ -21,12 +21,14 @@ export interface FilmState {
 
 export interface SceneState {
   revision: number;
-  objects: Record<string, number | boolean>;
+  objects: Record<string, number | boolean | string>;
   last: { name?: string; action?: string; note?: string };
   found: { name: string; note: string }[];
 }
 
 export interface PuzzleCard {
+  adult?: boolean;
+  tags?: string[];
   has_scene?: boolean;
   has_film?: boolean;
   id: string;
@@ -295,6 +297,7 @@ export interface GameState {
   card: PuzzleCard | null;
   ambience: string | null;
   ambience_cue: boolean;
+  findings?: SceneState["found"];
   scene?: SceneState | null;
   film?: FilmState | null;
   players: PlayerPublic[];

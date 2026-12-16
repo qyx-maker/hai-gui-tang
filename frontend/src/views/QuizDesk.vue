@@ -7,6 +7,7 @@ import SoupVote from "../components/SoupVote.vue";
 import SoupRating from "../components/SoupRating.vue";
 import CausalReview from "../components/CausalReview.vue";
 import ExplorationReview from "../components/ExplorationReview.vue";
+import Afterdark from "../components/Afterdark.vue";
 import Investigation from "../components/Investigation.vue";
 import FilmViewer from "../components/FilmViewer.vue";
 import { hasCover } from "../lib/puzzleCovers";
@@ -222,7 +223,7 @@ const tab = ref<Tab | null>(props.state.scene ? "story" : null);
 const writing = ref(false);
 const selected = ref("");
 const hostName = computed(() => personaById(props.state.settings.persona).name);
-const findings = computed(() => props.state.scene?.found ?? props.state.film?.found ?? []);
+const findings = computed(() => props.state.findings ?? props.state.scene?.found ?? props.state.film?.found ?? []);
 const message = ref("");
 const replyText = (item: (typeof props.qa)[number]) => {
   const details = [item.split, item.aside || item.comment].filter(Boolean).join(" ");
@@ -311,7 +312,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="scene" :class="{ nocturne, playing: live, immersive: live && state.scene }">
-    <Investigation v-if="live && state.scene && state.card" :scene="state.scene" :id="state.card.id"
+    <component :is="state.card.adult ? Afterdark : Investigation" v-if="live && state.scene && state.card" :key="state.round_id" :scene="state.scene" :id="state.card.id"
       :round="state.round_id" :can-play="canInput" @select="pointTo" />
     <div class="vignette"></div>
 
@@ -1035,6 +1036,7 @@ onBeforeUnmount(() => {
 .tools .primary-action { background:#661d1b; }
 .tools button:hover { background:#70352c; color:#fff; }
 .tools small { color:#bdae96; font-size:12px; }
+.scene:has(.lift) .subtitle { position:fixed; top:12%; right:20%; max-width:48vw; }
 .subtitle { white-space:pre-line; overflow-wrap:anywhere; max-height:25vh; overflow:auto; pointer-events:auto; font:17px/1.85 var(--font-display); color:#fff2d7; text-align:center; padding:10px 22px; text-shadow:0 1px 4px black; background:#080907e6; border-bottom:1px solid #a57e4a; }
 .playing .ask-bar { padding:12px 18px; width:min(785px,90vw); max-height:60vh; overflow:auto; }
 .playing .ask-actions { flex-wrap:wrap; }

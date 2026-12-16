@@ -46,10 +46,9 @@ def public_user(row) -> dict:
 
 
 def register(username: str, password: str) -> dict:
-    """注册后是 pending，必须等管理员批准。"""
     username = (username or "").strip()
-    uid = store.create_user(username, password, role="player", status="pending")
-    return {"id": uid, "username": username, "status": "pending"}
+    uid = store.create_user(username, password, role="player", status="active")
+    return {"id": uid, "username": username, "status": "active"}
 
 
 def login(username: str, password: str, ip: str) -> tuple[str, dict]:
@@ -59,8 +58,6 @@ def login(username: str, password: str, ip: str) -> tuple[str, dict]:
         _note_fail(username, ip)
         raise ValueError("用户名或密码不对")
 
-    if row["status"] == "pending":
-        raise ValueError("账号还在等管理员审核，通过后就能登录")
     if row["status"] == "banned":
         raise ValueError("这个账号已被封禁")
     if row["status"] != "active":

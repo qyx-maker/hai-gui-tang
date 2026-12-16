@@ -90,7 +90,7 @@ TIMEOUT = float(_get("HAIGUITANG_TIMEOUT", "60"))
 # 初始管理员：账号可配；密码留空则首次启动自动生成（打印到日志 + 写入 data/，不上网页）
 ADMIN_USER = _get("HAIGUITANG_ADMIN_USER", "admin").strip() or "admin"
 ADMIN_PASSWORD = _get("HAIGUITANG_ADMIN_PASSWORD", "").strip()
-# 关掉自助注册（账号只能由管理员开）时设成 0
+# 暂停注册时设成 0，不影响已有账号
 ALLOW_REGISTER = _get("HAIGUITANG_ALLOW_REGISTER", "1").lower() not in ("0", "false", "no", "off")
 
 # 数据库连接串：留空 = sqlite:///data/app.db

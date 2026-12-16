@@ -74,7 +74,7 @@
   }
 
   function send(obj) {
-    if (!S.roomReady || S.ws?.readyState !== WebSocket.OPEN) {
+    if ((!S.roomReady && obj.type !== "adult_reply") || S.ws?.readyState !== WebSocket.OPEN) {
       if (!S.leaving) toast("房间连接未就绪，请稍后再试");
       return false;
     }
@@ -296,7 +296,7 @@
     $("#tabLogin").classList.toggle("on", mode === "login");
     $("#tabRegister").classList.toggle("on", mode === "register");
     $("#pass2Wrap").hidden = mode !== "register";
-    $("#authGo").textContent = mode === "login" ? "登录" : "提交申请";
+    $("#authGo").textContent = mode === "login" ? "登录" : "立即注册";
     $("#authPass").autocomplete = mode === "login" ? "current-password" : "new-password";
     $("#authMsg").textContent = "";
   }
@@ -459,6 +459,7 @@
     S.guest = null;
     S.me = null;
     S.room = null;
+    contentConsent(null);
     S.state = null;
     S.lastKey = "";
     sessionStorage.removeItem("hgt.guest");
@@ -548,6 +549,7 @@
   async function enterHome(mode = "hall", rememberCurrentRoom = false) {
     if (!rememberCurrentRoom) forgetRoom();
     closeWs();
+    contentConsent(null);
     S.state = null;
     S.room = null;
     clearInterval(voteClock);
@@ -598,6 +600,31 @@
   let tipTimer = 0;
   const touchPuzzle = window.matchMedia("(hover: none)");
 
+  function contentConsent(proposal) {
+    const old = $("#adultPrompt");
+    if (old && proposal && old.dataset.key === proposal.id + proposal.answered) return;
+    old?.remove();
+    if (!proposal) return;
+    const box = el("dialog", "adult-prompt");
+    box.id = "adultPrompt";
+    box.dataset.key = proposal.id + proposal.answered;
+    const details = el("details");
+    details.append(el("summary", "", "展开内容提示"), (proposal.tags || []).join(" · ") || "成人主题");
+    const decline = el("button", "btn", proposal.late ? "不加入" : "换一碗");
+    decline.onclick = () => send({type:"adult_reply", id:proposal.id, adult:false});
+    box.oncancel = e => { e.preventDefault(); decline.click(); };
+    box.append(el("h3", "", "18+ 强烈内容 · " + proposal.title), details,
+      el("p", "", proposal.late ? "本局已开始。经典版仅显示文字。" : "60 秒内全员同意才开局，拒绝匿名。经典版仅显示文字，新版可进入现场。"), decline);
+    if (proposal.answered) box.append(el("p", "", "正在等待其他玩家…"));
+    else {
+      const agree = el("button", "btn primary", "我已满 18 岁，同意参加");
+      agree.onclick = () => send({type:"adult_reply", id:proposal.id, adult:true, visual:false});
+      box.append(agree);
+    }
+    document.body.append(box);
+    box.showModal();
+  }
+
   function tipNode() {
     let tip = $("#puzzleTip");
     if (!tip) {
@@ -619,7 +646,7 @@
     tip.appendChild(meta);
     if (p.type) tip.appendChild(el("div", "pt-type", "类型 · " + p.type));
     if (isMature(p)) {
-      tip.appendChild(el("div", "pt-warn", "⚠ 题材偏重，可按同桌偏好换题。"));
+      tip.appendChild(el("div", "pt-warn", p.adult ? "强烈内容 · 满 18 岁并同意后显示" : "⚠ 题材偏重，可按同桌偏好换题。"));
     }
     const lines = Array.isArray(p.surface) ? p.surface : String(p.surface || "").split("\n");
     lines.filter((line) => String(line).trim())
@@ -690,7 +717,7 @@
     card.appendChild(el("div", "meta", tags.filter(Boolean).join(" · ")));
     if (isMature(p)) {
       const line = el("div", "pcard-warn");
-      line.appendChild(el("span", "", "⚠ 题材偏重"));
+      line.appendChild(el("span", "", p.adult ? "强烈内容" : "⚠ 题材偏重"));
       card.appendChild(line);
     }
     card.appendChild(el("div", "line", [].concat(p.surface || []).join(" ")));
@@ -813,13 +840,13 @@
       meta.appendChild(el("span", "rc-code", r.code));
       card.appendChild(meta);
 
-      if (r.status === "pending") {
-        card.appendChild(el("div", "rc-status", "等待管理员批准"));
+      if (r.status !== "active") {
+        card.appendChild(el("div", "rc-status", r.status === "banned" ? "房间已封禁" : "房间不可用"));
       }
       card.onclick = () => pickRoom(r);
       const room = el("div", "room-entry");
       room.appendChild(card);
-      if (r.can_manage) {
+      if (r.can_manage && r.status === "active") {
         const manage = el("button", "ghost", "管理房间");
         manage.onclick = () => openRoomManagement(r);
         room.appendChild(manage);
@@ -829,8 +856,8 @@
   }
 
   function pickRoom(r) {
-    if (r.status === "pending") {
-      toast("这个房间还在等管理员批准");
+    if (r.status !== "active") {
+      toast("这个房间暂不可用");
       return;
     }
     if (r.has_password) {
@@ -861,7 +888,7 @@
     $("#roomGuestEnabled").checked = !!guestInvite;
     $("#roomInviteAccess").textContent = guestInvite
       ? "朋友可以直接用昵称加入。有房间口令时仍需输入。"
-      : "朋友使用正式账号加入；首次注册需等待批准。";
+      : "朋友使用正式账号加入；注册后即可登录。";
     $("#roomInviteShare").hidden = !navigator.share;
   }
 
@@ -1038,7 +1065,11 @@
       case "hello":
         S.me = { ...S.me, id: msg.player_id, name: msg.name, role: msg.role };
         break;
+      case "adult_join":
+        contentConsent(msg.proposal);
+        break;
       case "entered":
+        contentConsent(null);
         S.room = { ...S.room, code: msg.room, name: msg.name, practice: !!msg.practice, canAuthor: !!msg.can_author, proof: msg.resume || "" };
         if (!S.guest && !S.room.practice) {
           const { code, name, proof } = S.room;
@@ -1059,6 +1090,7 @@
         if (!restoring && S.view !== "creator") show("game");
         break;
       case "state":
+        contentConsent(msg.state.consent);
         if (!S.roomReady && S.tableOpen && S.tableRound === msg.state.round_id) {
           S.roomReady = true;
           send({type: "table_presence", round_id: S.tableRound, present: true});
@@ -1084,6 +1116,7 @@
         }
         break;
       case "error":
+        if (!S.roomReady) contentConsent(null);
         if (S.guest && !S.roomReady) {
           leaveGuest(msg.message);
           break;
@@ -3491,29 +3524,18 @@
       if (u.id === (S.me && S.me.id)) name.appendChild(el("span", "chip", "我"));
       row.appendChild(name);
 
-      const st = { pending: "待审核", active: "正常", banned: "已封禁", rejected: "已拒绝" }[u.status] || u.status;
+      const st = { active: "正常", banned: "已封禁", rejected: "已拒绝" }[u.status] || u.status;
       row.appendChild(el("span", "tcell st-" + u.status, st));
       row.appendChild(el("span", "tcell dim", u.online ? "在线" : "离线"));
       row.appendChild(el("span", "tcell dim", `${u.calls || 0} 问`));
       row.appendChild(el("span", "tcell tok", fmtTok(u.tokens || 0)));
 
       const acts = el("div", "tcell acts");
-      if (u.status === "pending") {
-        acts.appendChild(mini("批准", "ok", () => userAction(u.id, "approve")));
-        acts.appendChild(mini("拒绝", "danger", () => userAction(u.id, "reject")));
-      }
       if (u.status === "active" && u.role !== "admin") {
         acts.appendChild(mini("封禁", "danger", () => userAction(u.id, "ban")));
       }
       if (u.status === "banned") {
         acts.appendChild(mini("解封", "ok", () => userAction(u.id, "unban")));
-      }
-      if (u.room) {
-        acts.appendChild(
-          mini("踢出", "", () =>
-            api(`/api/admin/kick/${u.id}`, { method: "POST" }).then(loadAdmin).catch((e) => toast(e.message))
-          )
-        );
       }
       if (u.id !== (S.me && S.me.id)) {
         acts.appendChild(
@@ -3609,21 +3631,16 @@
       row.appendChild(name);
       row.appendChild(el("span", "tcell dim", "房主 " + r.host));
       row.appendChild(
-        el("span", "tcell st-" + r.status, { pending: "待批准", active: "开放", closed: "已关闭" }[r.status] || r.status)
+        el("span", "tcell st-" + r.status, { banned: "已封禁", active: "开放", closed: "已关闭" }[r.status] || r.status)
       );
       row.appendChild(el("span", "tcell dim", r.online ? `${r.online} 人` : "-"));
 
       const acts = el("div", "tcell acts");
-      if (r.status === "pending") {
-        acts.appendChild(
-          mini("批准", "ok", () =>
-            api(`/api/admin/room/${r.code}/approve`, { method: "POST" }).then(loadAdmin).catch((e) => toast(e.message))
-          )
-        );
-      }
-      if (r.status !== "closed") {
-        acts.appendChild(mini("管理", "", () => openRoomManagement(r)));
-      }
+      const change = action => api('/api/admin/room/' + r.code + '/' + action, {method:"POST"})
+        .then(loadAdmin).catch(e => toast(e.message));
+      if (r.status === "active") acts.appendChild(mini("封禁","danger",()=>change("ban")));
+      if (r.status === "banned") acts.appendChild(mini("解封","ok",()=>change("unban")));
+      acts.appendChild(arm(mini("删除","danger",null),"永久删除",()=>change("delete")));
       if (acts.childNodes.length) row.appendChild(acts);
       box.appendChild(row);
     });
@@ -3879,26 +3896,9 @@
   $("#refreshBtn").onclick = loadRooms;
   $("#joinRoomBtn").onclick = () => openPwd();
 
-  $("#createUserBtn").onclick = async () => {
-    const username = $("#newUserName").value.trim();
-    const password = $("#newUserPass").value;
-    const role = $("#newUserRole").value;
-    if (!username) return toast("先填用户名");
-    if (password.length < 8) return toast("初始密码至少 8 位");
-    try {
-      const r = await api("/api/admin/user", { method: "POST", body: { username, password, role } });
-      toast(r.message);
-      $("#newUserName").value = "";
-      $("#newUserPass").value = "";
-      await loadAdmin();
-    } catch (e) {
-      toast(e.message);
-    }
-  };
-
   $("#newRoomBtn").onclick = () => {
     $("#newRoomForm").hidden = false;
-    $("#roomHint").textContent = S.me.role === "admin" ? "" : "每位玩家可创建一个房间，管理员批准后即可邀请朋友。";
+    $("#roomHint").textContent = S.me.role === "admin" ? "" : "每位玩家可创建一个房间，建好就能邀请朋友。";
     $("#roomName").focus();
   };
   $("#cancelRoomBtn").onclick = () => {
@@ -4325,6 +4325,7 @@
   function puzzleDraftInput() {
     return {
       title: $("#pzTitle").value.trim(),
+      adult: $("#pzAdult").checked,
       inspiration: $("#pzInspiration").value.trim(),
       target_difficulty: C.mode === "import" ? C.diff : $("#pzTarget").value,
       direction: $("#pzDirection").value.trim(),
@@ -4427,6 +4428,7 @@
     C.keystones = [];
     C.accepted = [];
     C.reject = [];
+    $("#pzAdult").checked = false;
     $("#pzTitle").value = "";
     $("#pzTarget").value = "";
     showTrial(null);
@@ -4449,7 +4451,9 @@
   async function startEdit(p) {
     const code = S.creatorRoom?.code;
     try {
-      const r = await api(`/api/puzzles/${p.id}`);
+      if (p.adult && !confirm("强烈内容。请确认已满 18 岁并同意查看。")) return;
+      const r = await api(`/api/puzzles/${p.id}${p.adult ? "?adult=yes" : ""}`);
+      $("#pzAdult").checked = !!p.adult;
       if (S.creatorRoom?.code !== code) return;
       const full = r.puzzle;
       resetEditor();
@@ -4472,7 +4476,7 @@
     const msg = $("#pzSaveMsg");
     const { title, surface, truth, direction, twist, hidden_info } = puzzleDraftInput();
     const body = {
-      title, surface, truth, direction, twist, hidden_info,
+      title, surface, truth, direction, twist, hidden_info, adult: $("#pzAdult").checked,
       type: C.type || "人心长期行为",
       flavor: C.flavor || "清汤",
       difficulty: C.diff || "中",

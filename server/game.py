@@ -364,6 +364,9 @@ class Room:
         self.previous_round: PreviousRound | None = None
         self.group_answer: GroupAnswer | None = None
         self.table_members: set[str] = set()
+        self.consent: dict | None = None
+        self.admitted: set[str] = set()
+        self.visual: set[str] = set()
         self.scene: scene.Scene | None = None
         self.playback: film.Playback | None = None
         self.causal_chain: CausalChain | None = None
@@ -407,6 +410,8 @@ class Room:
     def join(self, user_id: int, username: str, as_host: bool = False) -> Player:
         self.touched = time.time()
         pid = f"u{user_id}"
+        if puzzles.adult(self.puzzle) and pid not in self.admitted:
+            raise ValueError("本局需提前确认强烈内容，请在下一局加入")
         # 同一个账号重连：复用座位，分数不丢
         if pid in self.players:
             p = self.players[pid]
@@ -547,7 +552,15 @@ class Room:
             vote.ballots[pid] = puzzle_id
         return vote, created
 
-    def start(self, pid: str, puzzle_id: str) -> dict:
+    def clear_adult_round(self):
+        if puzzles.adult(self.puzzle):
+            self.full_review = None
+            self.previous_round = self.causal_review = self.puzzle = None
+            self.exploration_review = self.round_awards = None
+            self.admitted.clear()
+            self.visual.clear()
+
+    def start(self, pid: str, puzzle_id: str, *, consent=None) -> dict:
         if not self.is_host(pid):
             raise ValueError("只有房主可以选汤")
         if self.phase == "playing":
@@ -557,9 +570,17 @@ class Room:
         puzzle = store.get_puzzle(puzzle_id)
         if not puzzle:
             raise ValueError("没有这碗汤")
+        if self.consent or "复核未完成" in (puzzle.get("warnings") or []):
+            raise ValueError("等待全员确认或内容复核")
+        if puzzles.adult(puzzle) and (not consent or consent["yes"] != set(self.players)):
+            raise ValueError("需要全员确认强烈内容")
         if self.puzzle:
             self.archive_round_review(self.puzzle["title"])
         self.archive_causal_chain()
+        self.clear_adult_round()
+        if puzzles.adult(puzzle):
+            self.admitted = consent["yes"].copy()
+            self.visual = consent["visual"].copy()
         self.puzzle = puzzle
         self.scene = scene.Scene(puzzle_id) if scene.available(puzzle) and not self.practice else None
         self.playback = film.Playback(film.REELS[puzzle_id]) if film.available(puzzle) and not self.practice else None
@@ -1051,7 +1072,7 @@ class Room:
             player.name,
             self.id,
             "ask",
-            "（通关提问已隐藏）" if solved else text,
+            "（通关提问已隐藏）" if solved or self.admitted else text,
             result["answer"],
             usage.get("ptok", 0),
             usage.get("ctok", 0),
@@ -1240,6 +1261,8 @@ class Room:
         }
 
     def inspect_scene(self, pid: str, message: dict):
+        if self.admitted and pid not in self.visual:
+            raise ValueError("本局选择了仅文字")
         if not self.scene or message.get("round_id") != self.round_id:
             raise ValueError("本局没有这个现场")
         player = self.active_player(pid)
@@ -1478,7 +1501,7 @@ class Room:
             p.name,
             self.id,
             "talk",
-            text,
+            "（强烈内容已隐藏）" if self.admitted else text,
             f"{r['score']}分",
             usage.get("ptok", 0),
             usage.get("ctok", 0),
@@ -1622,7 +1645,7 @@ class Room:
             return
         self.settled = True
         self._record_puzzle_plays()
-        events = award_events(self.history)
+        events = [] if self.admitted else award_events(self.history)
         self.round_awards = RoundAwards(self.round_id, self.puzzle["title"], events,
                                         status="queued" if events else "complete")
 
@@ -1652,7 +1675,7 @@ class Room:
                 ) if not self.guest_round and (ranked or p.finished) else None
                 rank_score = sum(breakdown.values()) if breakdown is not None else None
                 saved = store.record_round(
-                    p.user_id, p.score, p.best_q if p.best >= 2 else "", weight, rank_score=rank_score,
+                    p.user_id, p.score, p.best_q if p.best >= 2 and not self.admitted else "", weight, rank_score=rank_score,
                 )
                 if saved.get("rank"):
                     result.update(status="ranked", breakdown=breakdown, total=rank_score, rank=saved["rank"])
@@ -1665,7 +1688,7 @@ class Room:
         self._settle(ranked=True)
         if not self.practice:
             if self.team_exploration:
-                events = award_events(self.history, exploration=self.exploration_review, chain=self._public_chain())
+                events = [] if self.admitted else award_events(self.history, exploration=self.exploration_review, chain=self._public_chain())
                 self.round_awards = RoundAwards(self.round_id, self.puzzle["title"], events,
                                                 status="queued" if events else "complete")
             first_hits = {}
@@ -1818,6 +1841,8 @@ class Room:
         if self.puzzle:
             self.archive_round_review(self.puzzle["title"])
         self.archive_causal_chain()
+        self.clear_adult_round()
+        self.consent = None
         self.phase = "lobby"
         self.banter_round = None
         self.guest_round = False
@@ -1942,7 +1967,7 @@ class Room:
         for player in (*self.players.values(), *self.departed.values()):
             shared = {theory.version for theory in player.theories if theory.public}
             theories.extend(theory.snapshot(shared) for theory in player.theories if theory.public)
-        card = puzzles.public_card(pz) if pz else None
+        card = puzzles.public_card(pz, unlocked=bool(self.admitted)) if pz else None
         ambience = puzzles.ROUND_AMBIENCE.get(pz["id"]) if pz and pz.get("source") == "builtin" and self.phase == "playing" else None
         board = None
         if pz:
@@ -2071,7 +2096,7 @@ class GuidedRoom(Room):
             return self.recommendation
         route_ids = {puzzle_id for puzzle_id, _ in GUIDED_ROUTE}
         candidates = [p for p in store.list_puzzles() if p["source"] == "builtin" and
-                      p["difficulty"] == "中" and p["id"] not in route_ids and not puzzles.is_tutorial(p)]
+                      not puzzles.adult(p) and p["difficulty"] == "中" and p["id"] not in route_ids and not puzzles.is_tutorial(p)]
         seen = store.puzzle_seen_counts(list(viewers), [p["id"] for p in candidates])
         least_seen = min((seen.get(p["id"], 0) for p in candidates), default=0)
         pool = [p for p in candidates if seen.get(p["id"], 0) == least_seen]

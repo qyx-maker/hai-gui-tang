@@ -1,9 +1,8 @@
 """FastAPI 应用：账号 + 房间 + WebSocket。
 
 权限模型：
-- admin   ：玩家能做的一切 + 审核账号 / 审核房间 / 踢人 / 封禁
-- player  ：进 active 房间（有口令要输）、申请建房（pending 等批准）、游玩
-- pending ：注册后未审核，登录被拒
+- admin   ：玩家能做的一切 + 管理账号与房间的封禁、删除
+- player  ：进 active 房间（有口令要输）、直接建房、游玩
 - banned  ：登录被拒，会话全部失效，在线连接被断开
 """
 from __future__ import annotations
@@ -56,6 +55,7 @@ GUEST_LIFETIME = 4 * 3600
 GUEST_JOIN_TIMEOUT = 60
 GUEST_RECONNECT_TIMEOUT = 180
 GUEST_ACTIONS = {
+    "adult_reply",
     "ask", "talk", "room_talk", "judge_talk", "guess", "group_answer", "group_answer_reply", "hint", "reveal", "give_up",
     "vote_soup", "next_suggest", "next_vote", "review_answer", "clue_follow", "table_presence",
     "theory_submit", "conclude", "answer_fit", "inspect_film", "inspect_scene",
@@ -229,12 +229,6 @@ class MechanismImport(BaseModel):
     cases: list[MechanismCase] = Field(min_length=1, max_length=10)
 
 
-class NewUser(BaseModel):
-    username: str
-    password: str
-    role: str = "player"
-
-
 class ChangePassword(BaseModel):
     old_password: str
     new_password: str
@@ -247,6 +241,7 @@ class PlayerFeedback(BaseModel):
 
 
 class DraftPuzzle(BaseModel):
+    adult: bool = False
     surface: str = ""
     truth: str = ""
     title: str = ""
@@ -259,6 +254,7 @@ class DraftPuzzle(BaseModel):
 
 
 class CustomPuzzle(BaseModel):
+    adult: bool = False
     title: str = ""
     surface: str
     truth: str
@@ -287,9 +283,8 @@ class ImportedPuzzle(CustomPuzzle):
 
 class QualityAction(BaseModel):
     digest: str = Field(pattern=r"^[a-f0-9]{64}$")
-    action: Literal["submit", "audit", "blind", "approve", "reject"]
+    action: Literal["submit", "audit", "blind"]
     note: str = Field(default="", max_length=1000)
-    trial: str = Field(default="", max_length=1000)
 
 
 class SoupRating(BaseModel):
@@ -402,7 +397,7 @@ async def api_analyze_puzzle(body: DraftPuzzle, req: Request):
     try:
         result = await host.analyze_puzzle(
             surface, truth, body.title[:60],
-            inspiration=inspiration, direction=direction,
+            inspiration=inspiration, direction=("18+ 成人方向。" if body.adult else "") + direction,
             twist=body.twist.strip(), hidden_info=body.hidden_info.strip(),
             preserve_text=body.preserve_text, target_difficulty=body.target_difficulty,
         )
@@ -463,6 +458,18 @@ async def api_create_room_puzzle(code: str, body: CustomPuzzle, req: Request):
     return await _create_room_puzzle(body, user, _room_access(code, user))
 
 
+async def _screen(body):
+    try:
+        return await host.classify_submission(body.model_dump())
+    except Exception:
+        return ["18+", "复核未完成"]
+
+
+def _check_editor_age(req, p):
+    if puzzles.adult(p) and req.query_params.get("adult") != "yes":
+        raise HTTPException(403, "查看强烈内容前请确认已满 18 岁")
+
+
 async def _create_room_puzzle(body: CustomPuzzle, user: dict, room: dict) -> dict:
     if room["mode"] == "mechanism":
         raise HTTPException(400, "机制汤房使用独立场景，请到普通房投稿")
@@ -473,6 +480,11 @@ async def _create_room_puzzle(body: CustomPuzzle, user: dict, room: dict) -> dic
     if len(truth) > 4000:
         raise HTTPException(400, "汤底太长了")
 
+    warnings = await _screen(body)
+    author = store.get_user(user["id"])
+    if not author or author["status"] != "active":
+        raise HTTPException(403, "账号不可用")
+    _room_access(room["code"], user)
     p = store.create_custom_puzzle(
         user["id"],
         {
@@ -492,14 +504,15 @@ async def _create_room_puzzle(body: CustomPuzzle, user: dict, room: dict) -> dic
             "reject": body.reject or [],
             **_puzzle_author_notes(body),
             "room_code": room["code"],
-            "status": "active",
+            "warnings": warnings,
+            "status": "private" if "复核未完成" in warnings else "active",
         },
     )
     card = puzzles.public_card(p)
     card["mine"] = True
     card["source"] = "custom"
     await _room_puzzles_changed(room["code"])
-    return {"ok": True, "puzzle": card, "message": "已提交，只有本房间可以选这碗汤"}
+    return {"ok": True, "puzzle": card, "message": "复核未通过，仅存草稿，请修改后重新保存" if "复核未完成" in warnings else "已提交，本房间可以选这碗汤"}
 
 
 @app.delete("/api/puzzles/{pid}")
@@ -524,6 +537,54 @@ async def api_recommended_puzzles(req: Request):
                         for row in rows[:12]]}
 
 
+class TrialAction(BaseModel):
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    action: Literal["open", "ask", "guess", "fair"]
+    text: str = Field(default="", max_length=1000)
+    adult: bool = Field(default=False, strict=True)
+    fair: bool | None = Field(default=None, strict=True)
+
+
+@app.get("/api/trials")
+def trial_list(req: Request):
+    rows = store.trial_queue(cur_user(req)["id"])
+    return {"items": [{"id": p["id"], "digest": p["digest"], "title": p["title"],
+                       "adult": puzzles.adult(p), "tags": puzzles.public_card(p).get("tags", [])} for p in rows]}
+
+
+@app.post("/api/trials/{pid}")
+async def trial_play(pid: str, body: TrialAction, req: Request):
+    uid = cur_user(req)["id"]
+    if puzzles.adult(store.get_puzzle(pid)) and not body.adult:
+        raise HTTPException(403, "请确认已满 18 岁")
+    args = (uid, pid, body.digest, body.action)
+    try:
+        p, qa, result = store.independent_trial(*args, fair=body.fair)
+        if body.action in ("ask", "guess"):
+            text = body.text.strip()
+            if not text:
+                raise HTTPException(400, "请填写问题或推断")
+            try:
+                if body.action == "ask":
+                    answer = await host.judge_answer(p, {"asker": "盲测", "recent": qa[-8:], "confirmed": []}, text)
+                    change = {"answer": {"name": "盲测", "q": text, "a": answer["answer"]}}
+                else:
+                    change = {"solved": (await host.judge_guess(p, text))["correct"] is True}
+            except Exception:
+                raise HTTPException(502, "主持暂不可用，本次不计入盲测")
+            cur_user(req)
+            p, qa, result = store.independent_trial(*args, step=len(qa), **change)
+    except (ValueError, IntegrityError) as exc:
+        raise HTTPException(409, str(exc) if isinstance(exc, ValueError) else "请重新打开盲测")
+    if body.action == "fair":
+        await _builtin_puzzles_changed()
+        return {"ok": True}
+    view = dict(surface=p["surface"], qa=qa, remaining=p["per_player"] - len(qa))
+    if result is not None:
+        view.update(solved=bool(result), truth=p["truth"])
+    return view
+
+
 @app.get("/api/puzzle-quality")
 async def api_quality_queue(req: Request):
     user = cur_user(req)
@@ -537,13 +598,14 @@ async def api_quality_queue(req: Request):
 @app.post("/api/puzzle-quality/import", status_code=201)
 async def api_import_puzzle(body: ImportedPuzzle, req: Request):
     user = admin_user(req)
-    data = body.model_dump(exclude={"id"})
+    data = body.model_dump(exclude={"id", "adult"})
     surface = body.surface if isinstance(body.surface, str) else "\n".join(body.surface)
     if len(surface) > 6000 or len(body.truth) > 4000 or len(body.facts or []) > 40 or len(body.model_dump_json()) > 40_000:
         raise HTTPException(400, "汤面、汤底或 facts 超出导入长度限制")
     if store.get_puzzle(body.id):
         raise HTTPException(409, "该题目 ID 已存在，请通过编辑保留原版本")
     try:
+        data["warnings"] = await _screen(body)
         saved = store.create_custom_puzzle(user["id"], data, puzzle_id=body.id)
     except IntegrityError:
         raise HTTPException(409, "该题目 ID 已存在")
@@ -555,10 +617,13 @@ async def api_quality_detail(pid: str, req: Request):
     user = cur_user(req)
     puzzle = store.get_puzzle(pid)
     _assert_can_edit(puzzle, user)
+    _check_editor_age(req, puzzle)
     record = store.puzzle_quality_record(pid)
     if not record:
         raise HTTPException(404, "没有这碗汤")
     store.record_puzzle_reveals(pid, [user["id"]], "editor")
+    if req.query_params.get("adult") != "yes":
+        record["versions"] = [v for v in record["versions"] if not puzzles.adult(v["content"])]
     return {**record, "checks": puzzle_quality.check(record["puzzle"]),
             "feedback": store.puzzle_feedback(pid)}
 
@@ -568,40 +633,41 @@ async def api_quality_action(pid: str, body: QualityAction, req: Request):
     user = cur_user(req)
     puzzle = store.get_puzzle(pid)
     _assert_can_edit(puzzle, user)
+    _check_editor_age(req, puzzle)
+    if puzzle["status"] == "hidden" or "复核未完成" in (puzzle["warnings"] or []):
+        raise HTTPException(409, "请先完成内容复核")
+    if body.action == "submit" and (puzzle["source"] != "custom" or puzzle["owner_id"] != user["id"]):
+        raise HTTPException(403, "只有作者可以申请公开")
     if body.action != "submit":
         admin_user(req)
     if puzzle_quality.fingerprint(puzzle) != body.digest:
         raise HTTPException(409, "题目已更新，请重新打开当前版本")
     meta = {"at": time.time(), "by": user["id"]}
-    if body.action == "submit":
-        column, value = "submission", {**meta, "note": body.note.strip()}
-    elif body.action in ("approve", "reject"):
-        if not body.note.strip() or (body.action == "approve" and not body.trial.strip()):
-            raise HTTPException(400, "请填写审核意见。通过前还需记录真人试玩结果")
-        column, value = "human_review", {**meta, "approved": body.action == "approve",
-                                          "note": body.note.strip(), "trial": body.trial.strip()}
-    else:
-        if not puzzle_quality.check(puzzle)["passed"]:
-            raise HTTPException(400, "请先修复结构检查错误")
-        job = (pid, body.action)
-        if job in QUALITY_JOBS or len(QUALITY_JOBS) >= 2:
-            raise HTTPException(409, "已有 AI 验收在运行，请稍后再试")
-        QUALITY_JOBS.add(job)
-        try:
-            column = "ai_review" if body.action == "audit" else "blind_test"
-            task = host.audit_puzzle_quality(puzzle) if body.action == "audit" else host.blind_test_puzzle(puzzle)
-            value = {**meta, **await asyncio.wait_for(task, timeout=180)}
-        except Exception:
-            log.exception("puzzle quality job failed puzzle=%s kind=%s", pid, body.action)
-            raise HTTPException(502, "AI 验收暂未完成，请稍后重试")
-        finally:
-            QUALITY_JOBS.discard(job)
+    if body.action == "submit" and store.current_quality_status([puzzle]).get(pid, {}).get("review") is not None:
+        raise HTTPException(409, "本版本已完成盲测，修改后可再申请")
+    if not puzzle_quality.check(puzzle)["passed"]:
+        raise HTTPException(400, "请先修复结构检查错误")
+    job = (pid, "blind" if body.action == "submit" else body.action)
+    if job in QUALITY_JOBS or len(QUALITY_JOBS) >= 2:
+        raise HTTPException(409, "已有 AI 验收在运行，请稍后再试")
+    QUALITY_JOBS.add(job)
+    try:
+        column = "ai_review" if body.action == "audit" else "blind_test"
+        task = host.audit_puzzle_quality(puzzle) if body.action == "audit" else host.blind_test_puzzle(puzzle)
+        value = {**meta, **await asyncio.wait_for(task, timeout=180)}
+    except Exception:
+        log.exception("puzzle quality job failed puzzle=%s kind=%s", pid, body.action)
+        raise HTTPException(502, "AI 验收暂未完成，请稍后重试")
+    finally:
+        QUALITY_JOBS.discard(job)
     try:
         store.save_quality_result(pid, body.digest, column, value)
+        if body.action == "submit":
+            if not value.get("solved"):
+                raise HTTPException(409, "AI 未能还原真相，请查看试推记录后修订")
+            store.save_quality_result(pid, body.digest, "submission", {**meta, "note": body.note.strip()})
     except ValueError as error:
         raise HTTPException(409, str(error))
-    if body.action in ("approve", "reject"):
-        await _builtin_puzzles_changed()
     return {"result": value}
 
 
@@ -624,8 +690,9 @@ async def api_get_puzzle(pid: str, req: Request):
         raise HTTPException(403, "只能看自己加的汤")
     if p.get("room_code"):
         _room_access(p["room_code"], user)
+    _check_editor_age(req, p)
     store.record_puzzle_reveals(pid, [user["id"]], "editor")
-    full = puzzles.public_card(p)
+    full = puzzles.public_card(p, unlocked=True)
     full.update(
         {
             "truth": p.get("truth") or "",
@@ -653,7 +720,7 @@ def _assert_can_edit(p: dict | None, user: dict) -> None:
         raise HTTPException(403, "只有管理员可以管理内置汤")
     if p.get("owner_id") != user["id"] and user["role"] != "admin":
         raise HTTPException(403, "只能改自己加的汤")
-    if p.get("room_code"):
+    if p.get("room_code") and p["owner_id"] != user["id"]:
         _room_access(p["room_code"], user)
 
 
@@ -676,7 +743,7 @@ def api_puzzle_cover_image(pid: str, key: str, req: Request):
     if len(pid) > 40 or len(key) != 48 or any(char not in "0123456789abcdef" for char in key):
         raise HTTPException(404)
     puzzle = store.get_puzzle(pid)
-    if not puzzle or puzzle["cover_key"] != key or puzzle["status"] == "hidden":
+    if not puzzle or puzzles.adult(puzzle) or puzzle["cover_key"] != key or puzzle["status"] == "hidden":
         raise HTTPException(404)
     if not store.is_published(puzzle):
         token = bearer(req)
@@ -728,6 +795,15 @@ async def api_update_puzzle(pid: str, body: CustomPuzzle, req: Request):
         limit = 3 if body.difficulty == "深" else 2
         if len(ids) != len(facts) or not 1 <= len(set(keys)) == len(keys) <= limit or not set(keys) <= ids:
             raise HTTPException(400, f"事实需有不同编号，并选择 1–{limit} 个已列出的必解点")
+    warnings = (p.get("warnings") or []) if builtin else await _screen(body)
+    if builtin and (body.adult or puzzles.adult(p)) and (body.series or p.get("series")) == "新手教程":
+        raise HTTPException(400, "强烈内容不能设为新手教程")
+    if builtin and body.adult and "18+" not in warnings:
+        warnings = ["18+", *warnings]
+    if p.get("room_code"):
+        row = store.get_room(p["room_code"])
+        if not row or row["status"] != "active":
+            raise HTTPException(409, "房间不可用")
     try:
         updated = store.update_puzzle(
             pid,
@@ -747,6 +823,8 @@ async def api_update_puzzle(pid: str, body: CustomPuzzle, req: Request):
                 "accepted": body.accepted or [],
                 "reject": body.reject or [],
                 "series": body.series if builtin else None,
+                "warnings": warnings,
+                **({"status": "private"} if "复核未完成" in warnings and p["status"] != "hidden" else {}),
                 **_puzzle_author_notes(body),
             },
             user["id"], expected=expected,
@@ -761,7 +839,7 @@ async def api_update_puzzle(pid: str, body: CustomPuzzle, req: Request):
     card["source"] = updated["source"]
     card["status"] = updated.get("status")
     await _builtin_puzzles_changed()
-    return {"ok": True, "puzzle": card, "message": "已保存修改"}
+    return {"ok": True, "puzzle": card, "message": "复核未通过，仅存草稿" if "复核未完成" in (warnings or []) else "已保存修改"}
 
 
 @app.post("/api/puzzles/{pid}/visibility")
@@ -774,6 +852,8 @@ async def api_puzzle_visibility(pid: str, body: Visibility, req: Request):
         raise HTTPException(409, "该题已经下架")
     if not p["room_code"]:
         raise HTTPException(400, "旧汤只对作者可见，请在房间里提交新汤")
+    if "复核未完成" in (p["warnings"] or []):
+        raise HTTPException(409, "修改后重新复核才能开放")
     status = "active" if body.public else "private"
     store.set_puzzle_status(pid, status, user["id"])
     await _room_puzzles_changed(p["room_code"])
@@ -791,14 +871,14 @@ async def api_puzzle_visibility(pid: str, body: Visibility, req: Request):
 @app.post("/api/register")
 async def api_register(body: Credentials):
     if not config.ALLOW_REGISTER:
-        raise HTTPException(403, "注册已关闭，请联系管理员开号")
+        raise HTTPException(403, "本站暂时关闭了注册")
     try:
         user = auth.register(body.username, body.password)
     except store.UsernameTakenError as e:
         raise HTTPException(409, str(e)) from None
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
-    return {"ok": True, "user": user, "message": "注册申请已提交，管理员批准后即可登录。"}
+    return {"ok": True, "user": user, "message": "注册成功，可以直接登录。"}
 
 
 @app.post("/api/login")
@@ -996,13 +1076,13 @@ async def api_change_password(body: ChangePassword, req: Request):
 # ---------------- 房间 ----------------
 
 def _manages_room(row: dict, viewer: dict) -> bool:
-    return row["host_id"] == viewer["id"] or viewer["role"] == "admin"
+    return row["host_id"] == viewer["id"]
 
 
 def _room_access(code: str, user: dict, *, manage: bool = False) -> dict:
     row = store.get_room(code.strip().lower())
-    if row and row["status"] != "closed":
-        if _manages_room(row, user):
+    if row and row["status"] == "active":
+        if _manages_room(row, user) or (not manage and user["role"] == "admin"):
             return row
         uid = user["id"]
         ws = USER_WS.get(uid)
@@ -1034,7 +1114,7 @@ def _room_public(row, viewer: dict) -> dict:
         "has_password": bool(row["pass_hash"]),
         "guests_allowed": bool(row["guest_invite"]),
         "mine": row["host_id"] == viewer["id"],
-        "can_manage": _manages_room(row, viewer),
+        "can_manage": row["status"] == "active" and _manages_room(row, viewer),
         "online": sum(player.online for player in live.players.values()) if live else 0,
     }
 
@@ -1110,8 +1190,7 @@ async def api_mechanism_draft_detail(code: str, case_id: str, req: Request):
 @app.post("/api/rooms")
 async def api_create_room(body: CreateRoom, req: Request):
     user = cur_user(req)
-    # 管理员建的房直接可用；普通玩家要等审核
-    status = "active" if user["role"] == "admin" else "pending"
+    status = "active"
     try:
         room = store.create_room(
             body.name, user["id"], body.password, status, limited=user["role"] != "admin", mode=body.mode,
@@ -1120,7 +1199,7 @@ async def api_create_room(body: CreateRoom, req: Request):
         raise HTTPException(409, str(e)) from None
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
-    msg = "房间已创建" if status == "active" else "建房申请已提交，等管理员批准后就能进"
+    msg = "房间已创建"
     return {"room": room, "message": msg}
 
 
@@ -1262,7 +1341,7 @@ async def api_guest_settings(code: str, body: GuestSettings, req: Request):
     user = cur_user(req)
     row = _room_access(code, user, manage=True)
     if row["status"] != "active":
-        raise HTTPException(409, "房间批准后才能邀请访客")
+        raise HTTPException(409, "房间不可用")
     invite = (row["guest_invite"] or secrets.token_urlsafe(24)) if body.enabled else None
     store.set_guest_invite(row["code"], user["id"], invite)
     if not body.enabled:
@@ -1274,6 +1353,7 @@ async def _detach_room(code: str) -> None:
     await revoke_room_guests(code, "这个房间已关闭")
     if live := registry.rooms.pop(code, None):
         live.vote = None
+        live.consent = None
         if live.host_id is not None:
             live.end_round(live.host_id)
     for pid, ws in CONN.pop(code, {}).items():
@@ -1392,19 +1472,6 @@ async def kick_user(uid: int, reason: str) -> None:
     USER_ROOM.pop(uid, None)
 
 
-@app.post("/api/admin/user")
-async def admin_create_user(body: NewUser, req: Request):
-    """管理员直接开号，建出来就是 active，不用再审一遍。"""
-    adm = admin_user(req)
-    role = body.role if body.role in ("admin", "player") else "player"
-    try:
-        uid = store.create_user(body.username, body.password, role=role, status="active")
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from None
-    store.audit(adm["id"], "user_create", f"{body.username}/{role}")
-    return {"ok": True, "id": uid, "message": f"账号 {body.username} 已创建"}
-
-
 @app.delete("/api/admin/user/{uid}")
 async def admin_delete_user(uid: int, req: Request):
     adm = admin_user(req)
@@ -1416,11 +1483,12 @@ async def admin_delete_user(uid: int, req: Request):
     name = row["username"]
     owned = store.list_rooms(host_id=uid)
     await kick_user(uid, "账号已被管理员删除")
-    store.delete_user(uid)
+    store.drop_sessions_for_user(uid)
     await close_web_presence(uid)
     for room in owned:
         await _detach_room(room["code"])
-    store.audit(adm["id"], "user_delete", f"{name}#{uid}")
+    store.delete_user(uid)
+    store.audit(adm["id"], "user_delete", f"#{uid}")
     return {"ok": True, "message": f"已删除 {name}"}
 
 
@@ -1445,16 +1513,10 @@ async def admin_user_usage(uid: int, req: Request):
 @app.post("/api/admin/user/{uid}/{action}")
 async def admin_user_action(uid: int, action: str, req: Request):
     adm = admin_user(req)
-    if uid == adm["id"] and action in ("reject", "ban"):
+    if uid == adm["id"] and action == "ban":
         raise HTTPException(400, "不能对自己操作")
 
-    if action == "approve":
-        if not store.set_user_status(uid, "active", adm["id"], expected="pending"):
-            raise HTTPException(409, "账号申请已处理或不存在")
-    elif action == "reject":
-        if not store.set_user_status(uid, "rejected", adm["id"], expected="pending"):
-            raise HTTPException(409, "账号申请已处理或不存在")
-    elif action == "ban":
+    if action == "ban":
         if not store.set_user_status(uid, "banned", adm["id"], expected="active"):
             raise HTTPException(409, "仅能封禁已启用的账号")
         store.drop_sessions_for_user(uid)
@@ -1471,23 +1533,23 @@ async def admin_user_action(uid: int, action: str, req: Request):
 @app.post("/api/admin/room/{code}/{action}")
 async def admin_room_action(code: str, action: str, req: Request):
     adm = admin_user(req)
-    if action == "approve":
-        if not store.set_room_status(code, "active", adm["id"]):
-            raise HTTPException(409, "只能批准待审核的房间")
-    elif action == "close":
+    if action == "close":
+        _room_access(code, adm, manage=True)
         await _close_room(code, adm["id"])
+    elif action in ("ban", "unban"):
+        if not store.set_room_status(code, "banned" if action == "ban" else "active", adm["id"]):
+            raise HTTPException(409, "房间状态已变更")
+        if action == "ban":
+            await _detach_room(code)
+    elif action == "delete":
+        if not store.get_room(code):
+            raise HTTPException(404, "房间不存在")
+        store.set_room_status(code, "banned", adm["id"])
+        await _detach_room(code)
+        store.erase_room(code)
+        store.audit(adm["id"], "room_delete", code)
     else:
         raise HTTPException(400, "未知操作")
-    return {"ok": True}
-
-
-@app.post("/api/admin/kick/{uid}")
-async def admin_kick(uid: int, req: Request):
-    adm = admin_user(req)
-    if uid == adm["id"]:
-        raise HTTPException(400, "踢自己干什么")
-    await kick_user(uid, f"被管理员 {adm['username']} 移出房间")
-    store.audit(adm["id"], "kick", str(uid))
     return {"ok": True}
 
 
@@ -1553,6 +1615,9 @@ async def broadcast(
                 task = asyncio.create_task(_judge_round_awards(room, result))
                 AWARD_TASKS.add(task)
                 task.add_done_callback(AWARD_TASKS.discard)
+        if room.consent and not _same_seats(room):
+            _cancel_proposal(room)
+            only = None
         state = room.snapshot()
         recipients = [
             (pid, ws, room.private_state(pid))
@@ -1562,7 +1627,12 @@ async def broadcast(
             if connections.get(pid) is not ws:
                 continue
             try:
-                await ws.send_json({"type": "state", "state": state, "private": private, "puzzles_changed": puzzles_changed})
+                view = state.copy()
+                if proposal := room.consent:
+                    view["consent"] = {**proposal["prompt"], "answered": pid in proposal["yes"]}
+                if room.admitted and pid not in room.visual and view.get("scene"):
+                    view["findings"] = view.pop("scene")["found"]
+                await ws.send_json({"type": "state", "state": view, "private": private, "puzzles_changed": puzzles_changed})
                 if prank_action is not None and prank_action["round_id"] == state["round_id"]:
                     await ws.send_json(prank_action)
             except Exception:  # noqa: BLE001
@@ -1682,8 +1752,80 @@ async def _mechanism_action(room: MechanismRoom, pid: str, kind: str, msg: dict)
     await broadcast(room)
 
 
+@app.get("/api/scenes/{round_id}")
+def scene_art(round_id: str, req: Request):
+    token = bearer(req)
+    guest = guest_session(token)
+    user = guest.user() if guest else cur_user(req)
+    uid = user["id"]
+    room = registry.get(USER_ROOM.get(uid, ""))
+    if (not room or room.round_id != round_id or not room.scene or room.phase != "playing"
+            or f"u{uid}" not in room.visual or not puzzles.adult(room.puzzle)):
+        raise HTTPException(404, "没有可查看的现场")
+    path = BASE / "server" / "scenes" / (room.scene.puzzle_id + ".png")
+    return Response(path.read_bytes(), media_type="image/png", headers={"Cache-Control": "private, no-store"})
+
+
+CONSENT_SECONDS = 60
+
+
+def _same_seats(room):
+    return (set(room.players) == room.consent["seats"] and all(p.online for p in room.players.values())
+            and room.is_host(room.consent["host"]))
+
+
+def _cancel_proposal(room):
+    room.consent = None
+    if room.phase == "revealed" and room.host_id:
+        room.end_round(room.host_id)
+    room.notice = "本次未达成一致，请重新选汤。"
+
+
+async def _expire_proposal(room, proposal):
+    await asyncio.sleep(CONSENT_SECONDS)
+    if room.consent is proposal:
+        _cancel_proposal(room)
+        await broadcast(room)
+
+
+def _open_soup(room, pid, puzzle):
+    if room.consent:
+        raise ValueError("正在等待确认")
+    if not puzzles.adult(puzzle):
+        return room.start(pid, puzzle["id"])
+    if not room.is_host(pid) or room.phase not in ("lobby", "revealed") or room.vote:
+        raise ValueError("请由房主在选汤时提议")
+    card = puzzles.public_card(puzzle)
+    proposal = room.consent = dict(host=pid, puzzle=puzzle["id"], digest=puzzle_quality.fingerprint(puzzle),
+        seats=set(room.players), yes=set(), visual=set(), prompt={"id": secrets.token_hex(12),
+        "tags": card["tags"], "has_scene": card["has_scene"], "title": card["title"]})
+    timer = asyncio.create_task(_expire_proposal(room, proposal))
+    VOTE_TASKS.add(timer)
+    timer.add_done_callback(VOTE_TASKS.discard)
+
+
+def _adult_reply(room, pid, msg):
+    vote = room.consent
+    if not vote or msg.get("id") != vote["prompt"]["id"] or pid not in vote["seats"]:
+        raise ValueError("确认已过期")
+    if msg.get("adult") is not True or not _same_seats(room):
+        return _cancel_proposal(room)
+    if pid in vote["yes"]:
+        return
+    vote["yes"].add(pid)
+    if msg.get("visual") is True and vote["prompt"]["has_scene"]:
+        vote["visual"].add(pid)
+    if vote["yes"] == vote["seats"]:
+        p = store.get_puzzle(vote["puzzle"])
+        if (not p or puzzle_quality.fingerprint(p) != vote["digest"] or
+                not store.can_use_puzzle(p, store.get_user(room.players[vote["host"]].user_id), store.get_room(room.id))):
+            return _cancel_proposal(room)
+        room.consent = None
+        room.start(vote["host"], vote["puzzle"], consent=vote)
+
+
 def _votable(puzzle: dict | None, room_code: str) -> bool:
-    return bool(puzzle and puzzle["status"] == "active" and not puzzles.is_tutorial(puzzle) and (
+    return bool(puzzle and "复核未完成" not in (puzzle.get("warnings") or []) and puzzle["status"] == "active" and not puzzles.is_tutorial(puzzle) and (
         puzzle["source"] == "builtin" or puzzle["room_code"] == room_code or store.is_published(puzzle)
     ))
 
@@ -1707,7 +1849,7 @@ def _finish_soup_vote(room: Room, vote: SoupVote) -> bool:
         for pid in vote.winners():
             winner = store.get_puzzle(pid)
             if _votable(winner, room.id):
-                room.start(room.host_id, pid)
+                _open_soup(room, room.host_id, winner)
                 room._push("system", f"《{winner['title']}》投票胜出")
                 return True
     room.notice = "本轮没有可开的汤，可以重新发起投票。"
@@ -1723,7 +1865,7 @@ def _suggest_next(room: Room) -> None:
     else:
         cards = [{"id": p["id"], "title": p["title"], "summary": f"{p['difficulty']}汤 · {p['flavor']} · {p['type']}",
                   "cover_url": puzzles.public_cover(p)}
-                 for p in store.list_puzzles() if _votable(p, room.id) and p["id"] != room.puzzle["id"]]
+                 for p in store.list_puzzles() if _votable(p, room.id) and not puzzles.adult(p) and p["id"] != room.puzzle["id"]]
         keys = {card["id"]: card["id"] for card in cards}
     online = [p for p in room.players.values() if p.online]
     seen = store.puzzle_seen_counts([p.user_id for p in online], list(keys.values()))
@@ -1736,6 +1878,8 @@ def _suggest_next(room: Room) -> None:
 
 
 async def _cast_room_vote(room: Room, pid: str, puzzle_id: str, *, next_round: bool = False) -> None:
+    if room.consent:
+        raise ValueError("正在等待确认")
     vote, created = room.cast_vote(pid, puzzle_id, next_round=next_round)
     if len(vote.ballots) == len(vote.electorate):
         _finish_soup_vote(room, vote)
@@ -1869,6 +2013,8 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
          "avatar_url": store.avatar_url(uid) if not guest else None}
     )
 
+    pending_entry = None
+
     async def err(msg: str):
         await ws.send_json({"type": "error", "message": msg})
 
@@ -1878,6 +2024,16 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
             if USER_WS.get(uid) is not ws or (guest and guest_session(token) is not guest):
                 break
             kind = msg.get("type")
+
+            accepted_entry = None
+            if room is None and kind == "adult_reply":
+                entry, pending_entry = pending_entry, None
+                if not entry or msg.get("id") != entry["id"] or msg.get("adult") is not True:
+                    await err("未加入本局")
+                    continue
+                accepted_entry = (entry["round"], msg.get("visual") is True)
+                msg = entry["message"]
+                kind = "enter"
 
             if kind == "tutorial":
                 if guest:
@@ -1912,8 +2068,8 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                 if not row or row["status"] == "closed":
                     await err("房间码或口令不正确，或房间暂不可加入")
                     continue
-                if row["status"] != "active" and user["role"] != "admin":
-                    await err("房间还没被批准，等等管理员" if row["host_id"] == uid else "房间码或口令不正确，或房间暂不可加入")
+                if row["status"] != "active":
+                    await err("房间暂不可用" if row["host_id"] == uid else "房间码或口令不正确，或房间暂不可加入")
                     continue
                 proof = msg.get("resume")
                 expected = _room_resume_proof(row, token)
@@ -1927,10 +2083,25 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                 if not isinstance(room, MechanismRoom):
                     room.set_pranks_enabled(bool(row["pranks_enabled"]))
                 room.apply_settings(store.room_settings(row))
+                if puzzles.adult(room.puzzle) and pid not in room.admitted:
+                    if not accepted_entry or accepted_entry[0] != room.round_id:
+                        card = puzzles.public_card(room.puzzle)
+                        pending_entry = dict(id=secrets.token_hex(12), round=room.round_id, message=msg)
+                        room = None
+                        await ws.send_json({"type": "adult_join", "proposal": {"id": pending_entry["id"],
+                            "late": True, "tags": card["tags"], "has_scene": card["has_scene"],
+                            "title": card["title"]}})
+                        continue
+                    room.admitted.add(pid)
+                    if accepted_entry[1] and room.scene:
+                        room.visual.add(pid)
                 try:
                     player = room.join(uid, user["username"], as_host=(row["host_id"] == uid))
                     player.avatar_url = store.avatar_url(uid) if not guest else None
                 except ValueError as e:
+                    if accepted_entry:
+                        room.admitted.discard(pid)
+                        room.visual.discard(pid)
                     room = None
                     await err(str(e))
                     continue
@@ -2046,7 +2217,10 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     if room.practice or not pz or puzzles.is_tutorial(pz) or not store.can_use_puzzle(pz, user, store.get_room(room.id)):
                         await ws.send_json({"type": "error", "message": "这碗汤你没有权限用"})
                         continue
-                    room.start(pid, pz["id"])
+                    _open_soup(room, pid, pz)
+                    await broadcast(room)
+                elif kind == "adult_reply":
+                    _adult_reply(room, pid, msg)
                     await broadcast(room)
                 elif kind == "vote_soup":
                     pz = store.get_puzzle(str(msg.get("puzzle_id") or ""))

@@ -1,6 +1,9 @@
 """大厅正式题库。题目、判分事实和提示均为本站原创。"""
 
 
+from .afterdark import stories
+
+
 def _soup(
     slug: str, title: str, series: str, mechanism: str, surface: list[str], truth: str,
     keys: tuple[str, ...], forbidden: list[str], openers: list[str], *,
@@ -1248,6 +1251,8 @@ HALL_PUZZLES = [
         reject=("弟弟的鬼魂在生日那天回来，吃了蛋糕又给姐姐留言。", "砖墙后有暗室，父亲假扮弟弟。"),
     ),
 ]
+
+HALL_PUZZLES.extend(stories(_soup))
 
 # 顺序和开场问题只依据玩家可见的汤面，不包含汤底用语。
 GUIDED_ROUTE = (

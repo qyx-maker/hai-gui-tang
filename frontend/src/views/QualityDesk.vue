@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
+import BlindTrials from "../components/BlindTrials.vue";
 import BrandMark from "../components/BrandMark.vue";
 import { request } from "../entry";
 import { S, toast } from "../store";
 
-type Action = "submit" | "audit" | "blind" | "approve" | "reject";
-type Entry = { id: string; digest: string; title: string; source: string; status: string; ai_reviewed?: boolean;
+type Action = "submit" | "audit" | "blind";
+type Entry = { adult?: boolean; tags?: string[]; id: string; digest: string; title: string; source: string; status: string; ai_reviewed?: boolean;
   submitted?: boolean; review?: boolean | null };
 type Version = { digest: string; saved_at: number; content: Record<string, unknown>; ai_review?: unknown;
   blind_test?: unknown; human_review?: unknown; submission?: unknown };
@@ -20,8 +21,10 @@ const selected = ref<Version>();
 const query = ref("");
 const pending = ref("");
 const notice = ref("");
-const note = ref("");
-const trial = ref("");
+const unlocked = ref("")
+function suffix(id: string) {
+  return unlocked.value === id ? "?adult=yes" : ""
+}
 const draft = ref("");
 const importText = ref("");
 const admin = computed(() => S.me?.role === "admin");
@@ -38,11 +41,13 @@ async function load() {
   entries.value = (await request<{ puzzles: Entry[] }>("/api/puzzle-quality", undefined, S.token)).puzzles;
 }
 async function open(id: string) {
-  detail.value = await request<Detail>(`/api/puzzle-quality/${id}`, undefined, S.token);
+  if (entries.value.find(row => row.id === id)?.adult && !suffix(id)) {
+    if (!confirm("强烈内容。请确认已满 18 岁并同意查看题目和历史版本。")) return
+    unlocked.value = id
+  }
+  detail.value = await request<Detail>(`/api/puzzle-quality/${id}${suffix(id)}`, undefined, S.token);
   selected.value = undefined;
   draft.value = "";
-  note.value = "";
-  trial.value = "";
 }
 async function run(label: string, operation: () => Promise<void>) {
   if (pending.value) return;
@@ -55,18 +60,18 @@ async function run(label: string, operation: () => Promise<void>) {
 async function action(kind: Action) {
   const item = detail.value;
   if (!item) return;
-  await run(kind === "audit" || kind === "blind" ? "AI 正在验收…" : "正在保存…", async () => {
-    await request(`/api/puzzle-quality/${item.puzzle.id}`, {
-      digest: item.digest, action: kind, note: note.value, trial: trial.value,
+  await run(kind === "audit" || kind === "blind" || kind === "submit" ? "AI 正在验收…" : "正在保存…", async () => {
+    await request(`/api/puzzle-quality/${item.puzzle.id}${suffix(item.puzzle.id)}`, {
+      digest: item.digest, action: kind,
     }, S.token);
-    await open(item.puzzle.id);
     await load();
+    await open(item.puzzle.id);
     toast("验收记录已保存");
   });
 }
 async function batch() {
   await run("正在批量 AI 审查…", async () => {
-    const candidates = filtered.value.filter(row => !row.ai_reviewed && row.status !== "hidden").slice(0, 5);
+    const candidates = filtered.value.filter(row => !row.adult && !row.ai_reviewed && row.status !== "hidden").slice(0, 5);
     const failures = [];
     for (const row of candidates) {
       try {
@@ -82,6 +87,7 @@ async function batch() {
 }
 function edit(version: Version) {
   const data = { ...version.content };
+  data.adult = Array.isArray(data.warnings) && data.warnings.includes("18+")
   if (Array.isArray(data.surface)) data.surface = data.surface.join("\n");
   draft.value = JSON.stringify(data, null, 2);
 }
@@ -97,8 +103,8 @@ async function save() {
       const error = await response.json();
       throw new Error(typeof error.detail === "string" ? error.detail : "草稿格式有误");
     }
-    await open(item.puzzle.id);
     await load();
+    await open(item.puzzle.id);
     toast("新版本已保存");
   });
 }
@@ -130,9 +136,9 @@ onMounted(() => run("正在读取题库…", load));
         <button v-if="admin" type="button" class="btn" :disabled="!!pending" @click="batch">批量 AI 审查（最多 5 碗）</button>
         <button v-for="row in filtered" :key="row.id" class="entry-row" :aria-pressed="detail?.puzzle.id === row.id"
           :disabled="!!pending" @click="run('正在读取版本…', () => open(row.id))">
-          <strong>{{ row.title }}</strong>
+          <strong>{{ row.title }}{{ row.adult ? " · 强烈内容" : "" }}</strong>
           <span>{{ row.source === "builtin" ? "内置" : "投稿 / 导入" }} ·
-            {{ row.status === "hidden" ? "已下架" : row.review === true ? "已通过" : row.review === false ? "退回修改" : row.submitted ? "待审核" : "待验收" }}
+            {{ row.status === "hidden" ? "已下架" : row.review === true ? "已通过" : row.review === false ? "退回修改" : row.submitted ? "等待盲测" : "待验收" }}
             <template v-if="row.ai_reviewed"> · AI 已审</template>
           </span>
         </button>
@@ -140,6 +146,7 @@ onMounted(() => run("正在读取题库…", load));
       </aside>
 
       <div class="records">
+        <BlindTrials />
         <details v-if="admin" class="panel block">
           <summary>导入 JSON 草稿</summary>
           <textarea v-model="importText" rows="7" aria-label="导入 JSON" placeholder="粘贴包含 id、title、surface、truth、core、facts、keystones 的 JSON"></textarea>
@@ -154,7 +161,7 @@ onMounted(() => run("正在读取题库…", load));
             <ul><li v-for="line in [...detail.checks.errors, ...detail.checks.warnings]" :key="line">{{ line }}</li></ul>
             <div class="actions">
               <button v-if="current" class="btn" :disabled="!!pending" @click="edit(current)">编辑当前版本</button>
-              <button v-if="detail.puzzle.source !== 'builtin'" class="btn" :disabled="!!pending" @click="action('submit')">提交审核</button>
+              <button v-if="detail.puzzle.source !== 'builtin'" class="btn" :disabled="!!pending" @click="action('submit')">申请公开并开始 AI 试推</button>
               <button v-if="admin" class="btn" :disabled="!!pending || !detail.checks.passed" @click="action('audit')">AI 质量审查</button>
               <button v-if="admin" class="btn" :disabled="!!pending || !detail.checks.passed" @click="action('blind')">AI 盲测</button>
             </div>
@@ -165,14 +172,10 @@ onMounted(() => run("正在读取题库…", load));
             </div>
           </section>
 
-          <section v-if="admin" class="panel block">
-            <h3>真人验收与投稿审核</h3>
-            <label>真人试玩记录<textarea v-model="trial" rows="2" maxlength="1000" placeholder="记录试玩场次、用到的线索和卡点"></textarea></label>
-            <label>审核意见<textarea v-model="note" rows="2" maxlength="1000"></textarea></label>
-            <div class="actions">
-              <button class="btn primary" :disabled="!!pending || !trial.trim() || !note.trim() || !detail.checks.passed || detail.puzzle.status === 'hidden'" @click="action('approve')">通过本版本</button>
-              <button class="btn" :disabled="!!pending || !note.trim()" @click="action('reject')">退回修改</button>
-            </div>
+          <section v-if="detail.puzzle.source !== 'builtin'" class="panel block">
+            <h3>公开条件</h3>
+            <p>结构检查和 AI 试推通过后，两名未看过汤底的正式玩家分别盲测。两人都认可线索公平，且至少一人还原真相，自动公开。改稿后需重新申请。</p>
+            <p>JSON 中设置 adult 为 true 可主动提高分级。复核失败时只保存草稿。</p>
           </section>
 
           <section class="panel block">
@@ -191,7 +194,7 @@ onMounted(() => run("正在读取题库…", load));
             <template v-if="selected ?? current">
               <button v-if="selected" class="btn" @click="edit(selected)">将此版本载入编辑器</button>
               <details v-for="[label, data] in [
-                ['真人审核', (selected ?? current)?.human_review], ['投稿', (selected ?? current)?.submission],
+                ['独立盲测结果', (selected ?? current)?.human_review], ['投稿', (selected ?? current)?.submission],
                 ['AI 审查', (selected ?? current)?.ai_review], ['盲测记录', (selected ?? current)?.blind_test],
               ].filter(([, data]) => data)" :key="String(label)">
                 <summary>{{ label }}</summary><pre>{{ JSON.stringify(data, null, 2) }}</pre>

@@ -78,7 +78,7 @@ users = Table(
     Column("pass_hash", String(128), nullable=False),
     Column("pass_salt", String(64), nullable=False),
     Column("role", String(16), nullable=False, default="player"),
-    Column("status", String(16), nullable=False, default="pending"),
+    Column("status", String(16), nullable=False, default="active"),
     Column("created_at", Float, nullable=False),
     Column("last_login", Float),
     # 历史战绩和新贡献排位各自累计
@@ -138,7 +138,7 @@ rooms = Table(
     Column("host_id", Integer, nullable=False),
     Column("pass_hash", String(128)),
     Column("pass_salt", String(64)),
-    Column("status", String(16), nullable=False, default="pending"),
+    Column("status", String(16), nullable=False, default="active"),
     Column("pranks_enabled", Integer, nullable=False, server_default="0"),
     Column("guest_invite", String(64)),
     Column("mode", String(16), nullable=False, server_default="classic"),
@@ -267,6 +267,16 @@ puzzle_versions = Table(
     Column("human_review", JSON),
 )
 
+trials = Table(
+    "independent_trials", metadata,
+    Column("puzzle_id", String(40), primary_key=True),
+    Column("digest", String(64), primary_key=True),
+    Column("user_id", Integer, primary_key=True),
+    Column("qa", JSON, nullable=False),
+    Column("solved", Integer),
+    Column("fair", Integer),
+)
+
 puzzle_plays = Table(
     "puzzle_plays", metadata,
     Column("round_id", String(32), primary_key=True),
@@ -347,6 +357,9 @@ def initialize() -> str:
     """建表 + 补列，返回使用的连接串摘要（不含密码）。"""
     eng = engine()
     _migrate(eng)
+    with eng.begin() as c:
+        for table in (users, rooms):
+            c.execute(update(table).where(table.c.status == "pending").values(status="active"))
     if DATABASE_URL.startswith("sqlite"):
         return DATABASE_URL
     # mysql+pymysql://user:***@host:3306/db
@@ -473,7 +486,7 @@ class UsernameTakenError(ValueError):
     pass
 
 
-def create_user(username: str, password: str, role: str = "player", status: str = "pending") -> int:
+def create_user(username: str, password: str, role: str = "player", status: str = "active") -> int:
     username = (username or "").strip()
     if not (3 <= len(username) <= 20):
         raise ValueError("用户名 3–20 个字符")
@@ -501,7 +514,7 @@ def create_user(username: str, password: str, role: str = "player", status: str 
 
 def get_user(user_id: int) -> dict | None:
     with engine().connect() as c:
-        return _row(c.execute(select(users).where(users.c.id == user_id)).first())
+        return _row(c.execute(select(users).where(users.c.id == user_id, users.c.status != "deleted")).first())
 
 
 def get_user_by_name(username: str) -> dict | None:
@@ -563,7 +576,7 @@ def set_user_status(user_id: int, status: str, actor_id: int | None = None, *, e
 
 
 def list_users(status: str | None = None) -> list[dict]:
-    stmt = select(users).order_by(users.c.created_at.desc())
+    stmt = select(users).where(users.c.status != "deleted").order_by(users.c.created_at.desc())
     if status:
         stmt = stmt.where(users.c.status == status)
     with engine().connect() as c:
@@ -709,7 +722,7 @@ def change_password(user_id: int, new_password: str) -> None:
 
 def user_count() -> int:
     with engine().connect() as c:
-        return int(c.scalar(select(func.count()).select_from(users)) or 0)
+        return int(c.scalar(select(func.count()).select_from(users).where(users.c.status != "deleted")) or 0)
 
 
 # ---------------- 会话 ----------------
@@ -763,7 +776,7 @@ class RoomLimitError(ValueError):
 
 
 def create_room(
-    name: str, host_id: int, password: str | None = None, status: str = "pending", *,
+    name: str, host_id: int, password: str | None = None, status: str = "active", *,
     limited: bool = False, mode: str = "classic",
 ) -> dict:
     if mode not in ("classic", "mechanism", "guided"):
@@ -839,8 +852,9 @@ def list_rooms(status: str | None = None, *, host_id: int | None = None) -> list
 
 def set_room_status(code: str, status: str, actor_id: int | None = None) -> bool:
     with engine().begin() as c:
-        allowed = rooms.c.status == "pending" if status == "active" else rooms.c.status != "closed"
-        if not c.execute(update(rooms).where(rooms.c.code == code, allowed).values(status=status)).rowcount:
+        allowed = {"active": rooms.c.status == "banned", "banned": rooms.c.status == "active",
+                   "closed": rooms.c.status == "active"}[status]
+        if not c.execute(update(rooms).where(rooms.c.code == code, allowed).values(status=status, **({"guest_invite": None} if status == "banned" else {}))).rowcount:
             return False
         c.execute(
             insert(audit_log).values(at=time.time(), actor_id=actor_id, action=f"room_{status}", detail=code)
@@ -1029,20 +1043,58 @@ def recent_usage(user_id: int, limit: int = 10) -> list[dict]:
         return _rows(c.execute(stmt).all())
 
 
-def delete_user(user_id: int) -> None:
-    """删账号：先清他名下的房间，再删会话和账号。用量记录保留（审计用）。"""
+def _remove_projects(c, condition):
+    for row in c.execute(select(puzzles).where(condition).with_for_update()).mappings().all():
+        pid = row["id"]
+        approved = c.scalar(select(puzzle_versions.c.human_review).where(
+            puzzle_versions.c.puzzle_id == pid, puzzle_versions.c.digest == puzzle_quality.fingerprint(row)))
+        keep = row["status"] == "active" and (approved or {}).get("approved") and approved.get("trial")
+        c.execute(delete(puzzle_covers).where(puzzle_covers.c.puzzle_id == pid))
+        if keep:
+            c.execute(delete(trials).where(trials.c.puzzle_id == pid))
+            c.execute(update(puzzles).where(puzzles.c.id == pid).values(
+                owner_id=None, room_code=None, cover_key=None))
+            c.execute(delete(puzzle_versions).where(puzzle_versions.c.puzzle_id == pid,
+                      puzzle_versions.c.digest != puzzle_quality.fingerprint(row)))
+            c.execute(update(puzzle_versions).where(puzzle_versions.c.puzzle_id == pid).values(
+                actor_id=None, submission=None, blind_test=None, ai_review=None, human_review={"approved": True, "trial": "匿名保留"}))
+        else:
+            for table in (puzzle_versions, puzzle_reveals, trials):
+                c.execute(delete(table).where(table.c.puzzle_id == pid))
+            c.execute(delete(puzzles).where(puzzles.c.id == pid))
+
+
+def _erase_room(c, code):
+    _remove_projects(c, puzzles.c.room_code == code)
+    c.execute(update(usage_log).where(usage_log.c.room == code).values(room=None, question=None))
+    c.execute(update(audit_log).where(audit_log.c.detail.like(code + "/%")).values(detail="已删除房间"))
+    c.execute(delete(mechanism_cases).where(mechanism_cases.c.room_code == code))
+    c.execute(delete(rooms).where(rooms.c.code == code))
+
+
+def erase_room(code):
     with engine().begin() as c:
-        room_codes = select(rooms.c.code).where(rooms.c.host_id == user_id)
-        room_puzzles = puzzles.c.room_code.in_(room_codes)
-        c.execute(delete(puzzle_reveals).where(puzzle_reveals.c.puzzle_id.in_(select(puzzles.c.id).where(room_puzzles))))
-        c.execute(delete(puzzles).where(room_puzzles))
-        c.execute(delete(rooms).where(rooms.c.host_id == user_id))
-        c.execute(delete(sessions).where(sessions.c.user_id == user_id))
-        c.execute(delete(puzzle_reveals).where(puzzle_reveals.c.user_id == user_id))
-        c.execute(delete(round_awards).where(round_awards.c.user_id == user_id))
-        c.execute(delete(exploration_rounds).where(exploration_rounds.c.user_id == user_id))
+        _erase_room(c, code)
+
+
+def delete_user(user_id: int) -> None:
+    # 保留不可登录的匿名占位以维持历史外键，防止 SQLite 再分配旧 ID。
+    with engine().begin() as c:
+        for code in c.scalars(select(rooms.c.code).where(rooms.c.host_id == user_id)).all():
+            _erase_room(c, code)
+        _remove_projects(c, puzzles.c.owner_id == user_id)
+        for table in (sessions, puzzle_reveals, player_avatars, feedback):
+            c.execute(delete(table).where(table.c.user_id == user_id))
+        c.execute(delete(trials).where(trials.c.user_id == user_id, trials.c.fair.is_(None)))
+        c.execute(update(trials).where(trials.c.user_id == user_id).values(qa=[]))
+        c.execute(update(audit_log).where(audit_log.c.actor_id == user_id).values(actor_id=None, detail="匿名"))
+        c.execute(update(usage_log).where(usage_log.c.user_id == user_id).values(username="匿名", question=None))
+        c.execute(update(round_awards).where(round_awards.c.user_id == user_id).values(name="匿名", reason="已匿名"))
+        c.execute(update(puzzle_plays).where(puzzle_plays.c.user_id == user_id).values(feedback=None))
         c.execute(delete(friendships).where(or_(friendships.c.user_a == user_id, friendships.c.user_b == user_id)))
-        c.execute(delete(users).where(users.c.id == user_id))
+        c.execute(update(users).where(users.c.id == user_id).values(status="deleted",
+            username="注销_"+secrets.token_hex(12), pass_hash=secrets.token_hex(32),
+            pass_salt=secrets.token_hex(16), role="player", bio=None, highlights=[]))
 
 
 # ---------------- 审计 ----------------
@@ -1174,7 +1226,7 @@ def puzzle_quality_record(puzzle_id: str) -> dict | None:
 
 
 def save_quality_result(puzzle_id: str, digest: str, column: str, value: dict) -> None:
-    if column not in ("ai_review", "blind_test", "submission", "human_review"):
+    if column not in ("ai_review", "blind_test", "submission"):
         raise ValueError("未知的验收记录")
     with engine().begin() as c:
         puzzle = c.execute(select(puzzles).where(puzzles.c.id == puzzle_id).with_for_update()).mappings().first()
@@ -1182,21 +1234,13 @@ def save_quality_result(puzzle_id: str, digest: str, column: str, value: dict) -
             raise ValueError("题目已更新，请重新打开当前版本")
         key = and_(puzzle_versions.c.puzzle_id == puzzle_id, puzzle_versions.c.digest == current)
         old = c.execute(select(puzzle_versions).where(key)).mappings().one()
-        if column == "submission" and (old["human_review"] or {}).get("approved"):
-            raise ValueError("该版本已经通过审核")
-        updates = {column: value}
-        if column == "submission":
-            updates["human_review"] = None
-        if column == "human_review" and value["approved"]:
-            if not puzzle_quality.check(puzzle)["passed"]:
-                raise ValueError("请先修复结构检查错误")
-            if puzzle["status"] == "hidden":
-                raise ValueError("题目已下架，请先恢复可见性")
-            if puzzle["source"] != "builtin" and not old["submission"]:
-                raise ValueError("请先提交此版本审核")
-        c.execute(update(puzzle_versions).where(key).values(**updates))
-        if column == "human_review" and value["approved"] and puzzle["source"] != "builtin":
-            c.execute(update(puzzles).where(puzzles.c.id == puzzle_id).values(status="active"))
+        if column == "submission" and old["human_review"]:
+            raise ValueError("该版本已完成盲测，请修改后重新提交")
+        if column == "submission" and (not (old["blind_test"] or {}).get("solved")
+                or not puzzle_quality.check(puzzle)["passed"] or puzzle["status"] == "hidden"
+                or "复核未完成" in (puzzle["warnings"] or [])):
+            raise ValueError("请先完成结构、分级与 AI 试推")
+        c.execute(update(puzzle_versions).where(key).values(**{column: value}))
 
 
 def approved_puzzles(*, recommended_only=False) -> list[dict]:
@@ -1331,11 +1375,11 @@ def list_puzzles_for(user: dict, room: dict | None = None) -> list[dict]:
     with engine().connect() as c:
         rows = _rows(c.execute(stmt.order_by(puzzles.c.created_at)).all())
     return [p for p in rows if (p["status"] == "active" and published.get(p["id"]) == puzzle_quality.fingerprint(p))
-            or can_use_puzzle(p, user, room)]
+            or (p["owner_id"] == user["id"] and p["status"] == "private") or can_use_puzzle(p, user, room)]
 
 
 def can_use_puzzle(p: dict | None, user: dict, room: dict | None = None) -> bool:
-    if not p or p["status"] == "hidden":
+    if not p or p["status"] == "hidden" or "复核未完成" in (p.get("warnings") or []):
         return False
     if p["source"] == "builtin":
         return p["status"] == "active"
@@ -1390,6 +1434,7 @@ def create_custom_puzzle(owner_id: int, data: dict, *, puzzle_id: str | None = N
 
 
 _PUZZLE_EDITABLE = {
+    "warnings", "status",
     "title", "surface", "truth", "type", "flavor",
     "difficulty", "per_player", "core", "facts", "forbidden", "openers",
     "keystones", "accepted", "reject", "direction", "twist", "hidden_info", "series",
@@ -1441,3 +1486,80 @@ def ensure_admin(username: str, password: str) -> bool:
         return False
     create_user(username, password, role="admin", status="active")
     return True
+
+
+def trial_queue(uid):
+    """只列当前通过试推的版本，不对试玩者返回其他人的操作。"""
+    with engine().connect() as c:
+        v = puzzle_versions.c
+        rows = c.execute(select(puzzles, v.digest, v.submission, v.blind_test, v.human_review)
+                         .join(puzzle_versions, puzzles.c.id == v.puzzle_id)
+                         .where(puzzles.c.owner_id != uid, puzzles.c.status != "hidden",
+                                puzzles.c.source == "custom", v.submission.is_not(None))).mappings()
+        seen = set(c.scalars(select(puzzle_reveals.c.puzzle_id).where(puzzle_reveals.c.user_id == uid)))
+        result = []
+        for p in rows:
+            if (not p["submission"] or not (p["blind_test"] or {}).get("solved") or p["human_review"]
+                    or p["digest"] != puzzle_quality.fingerprint(p)):
+                continue
+            finished = _finished_trials(c, p["id"], p["digest"])
+            waiting = any(t["user_id"] == uid and t["fair"] is None for t in finished)
+            if waiting or (p["id"] not in seen and len(finished) < 2):
+                result.append(dict(p))
+        return result
+
+
+def _finished_trials(c, pid, digest):
+    t = trials.c
+    return c.execute(select(trials).where(t.puzzle_id == pid, t.digest == digest,
+                                          t.solved.is_not(None))).mappings().all()
+
+
+def independent_trial(uid, pid, digest, action, *, answer=None, solved=None, fair=None, step=None):
+    """按题目锁定，模型在事务外运行，写回前再校验版本、席位和揭底记录。"""
+    with engine().begin() as c:
+        p = c.execute(select(puzzles).where(puzzles.c.id == pid).with_for_update()).mappings().first()
+        key = and_(puzzle_versions.c.puzzle_id == pid, puzzle_versions.c.digest == digest)
+        version = c.execute(select(puzzle_versions).where(key)).mappings().first()
+        if (not p or p["source"] != "custom" or p["owner_id"] in (uid, None) or p["status"] == "hidden"
+                or puzzle_quality.fingerprint(p) != digest or not version or version["human_review"]
+                or not version["submission"] or not (version["blind_test"] or {}).get("solved")):
+            raise ValueError("该版本不开放盲测")
+        mine = and_(trials.c.puzzle_id == pid, trials.c.digest == digest, trials.c.user_id == uid)
+        row = c.execute(select(trials).where(mine)).mappings().first()
+        if row is None and action != "open":
+            raise ValueError("请先独立入场")
+        qa = (row or {}).get("qa", [])
+        result = (row or {}).get("solved")
+        if result is None:
+            if (c.scalar(select(puzzle_reveals.c.user_id).where(puzzle_reveals.c.user_id == uid,
+                         puzzle_reveals.c.puzzle_id == pid)) or len(_finished_trials(c, pid, digest)) >= 2):
+                raise ValueError("已看过汤底或本次盲测已满")
+            if row is None:
+                c.execute(insert(trials).values(user_id=uid, puzzle_id=pid, digest=digest, qa=[]))
+            if action == "fair" or (action == "ask" and len(qa) >= p["per_player"]):
+                raise ValueError("请先提交完整推断")
+            if step is not None and len(qa) != step:
+                raise ValueError("盲测进度已变化")
+            if answer:
+                qa = [*qa, answer]
+                c.execute(update(trials).where(mine).values(qa=qa))
+            if solved is not None:
+                result = int(solved)
+                c.execute(update(trials).where(mine).values(solved=result))
+                c.execute(insert(puzzle_reveals).values(user_id=uid, puzzle_id=pid, first_round_id="trial"))
+        elif row["fair"] is not None or action not in ("fair", "open"):
+            raise ValueError("本次盲测已交答")
+        elif action == "fair":
+            if type(fair) is not bool:
+                raise ValueError("请独立评价线索")
+            c.execute(update(trials).where(mine).values(fair=int(fair)))
+            finished = _finished_trials(c, pid, digest)
+            if len(finished) == 2 and all(t["fair"] is not None for t in finished):
+                passed = all(t["fair"] for t in finished) and any(t["solved"] for t in finished)
+                review = dict(approved=passed, trial="两人独立盲测", solved=sum(t["solved"] for t in finished),
+                              fair=sum(t["fair"] for t in finished), at=time.time())
+                c.execute(update(puzzle_versions).where(key).values(human_review=review))
+                if passed:
+                    c.execute(update(puzzles).where(puzzles.c.id == pid).values(status="active"))
+        return dict(p), qa, result

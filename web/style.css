@@ -1105,3 +1105,8 @@ select:focus{border-color:var(--amber)}
   .table-glass::after,.table-glass .glass-print,.table-glass .glass-drip{animation:none !important}
   .table-paper{transition:none}
 }
+
+.adult-prompt { margin:auto; padding:28px; width:min(90vw,410px); background:#191819; color:#eedec7; border:1px solid #947459; line-height:1.8 }
+.adult-prompt::backdrop { background:#050609ec }
+.adult-prompt details,.adult-prompt button { margin:12px 0; cursor:pointer }
+.adult-prompt button { display:block; width:100%; padding:12px }
