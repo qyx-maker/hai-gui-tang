@@ -251,6 +251,7 @@ async function invite() {
               <p>这一轮还没选汤</p>
 
             </div>
+            <p v-if="state.notice" role="status" class="d-warn">{{ state.notice }}</p>
             <SoupVote v-if="!state.guided" :state="state" :voted-for="voteTitle" />
           </section>
 
@@ -387,6 +388,7 @@ async function invite() {
               <PuzzleCover class="pick-thumb" :card="item" :resolution="144" />
               <div class="pick-main">
                 <b>{{ item.title }}</b>
+                <span v-if="item.adult" class="tag wine">强烈内容</span>
                 <span v-if="item.has_scene" class="tag wine">全屏现场</span>
                 <span v-if="item.has_film" class="tag wine">现场回放</span>
                 <span v-if="item.quality_score" class="tag ok">好汤推荐</span>
@@ -394,7 +396,7 @@ async function invite() {
                 <span v-if="item.series" class="tag">{{ item.series }}</span>
                 <span v-if="item.tone" class="tag mute">{{ item.tone }}</span>
               </div>
-              <p>{{ surfaceText(item).slice(0, 40) }}…</p>
+              <p>{{ item.adult ? "确认后显示汤面" : surfaceText(item).slice(0, 40)+"…" }}</p>
             </li>
             <li v-if="!voteCards.length" class="pick-empty">题库里暂时没有能用的汤</li>
           </ul>
@@ -409,7 +411,8 @@ async function invite() {
                 <span v-if="hovering.per_player" class="tag mute">基准 {{ hovering.per_player }} 问</span>
               </div>
               <p v-if="hovering.type" class="d-type">类型 · {{ hovering.type }}</p>
-              <p v-if="maturity(hovering)" class="d-warn">⚠ 题材偏重，可按同桌偏好换题。</p>
+              <details v-if="hovering.adult" class="d-warn"><summary>强烈内容 · 展开提示</summary>{{ hovering.tags?.join(" · ") || "成人主题" }}</details>
+              <p v-else-if="maturity(hovering)" class="d-warn">⚠ 题材偏重，可按同桌偏好换题。</p>
               <div class="d-surface">
                 <p v-for="(line, i) in surfaceLines(hovering)" :key="i">{{ line }}</p>
               </div>

@@ -6,6 +6,7 @@ import {
   washPrank, send, replyGroupAnswer,
 } from './store'
 import LoginView from './LoginView.vue'
+import ContentConsent from './components/ContentConsent.vue'
 import Lobby from './views/Lobby.vue'
 import QualityDesk from './views/QualityDesk.vue'
 import RoomInterior from './views/RoomInterior.vue'
@@ -45,6 +46,7 @@ function vote(puzzleId: string) {
 </script>
 
 <template>
+  <ContentConsent v-if="S.entryConsent" :key="S.entryConsent.id" :proposal="S.entryConsent" />
   <div v-if="S.view === 'boot'" class="boot">
     <span class="mark">海龟汤</span>
     <p>正在回到推理室…</p>
@@ -57,6 +59,7 @@ function vote(puzzleId: string) {
   <Lobby v-else-if="S.view === 'lobby' || !S.state" @quality="qualityOpen = true" />
 
   <template v-else>
+    <ContentConsent v-if="S.state.consent" :key="S.state.consent.id" :proposal="S.state.consent" />
     <MechanismRoom v-if="S.state.mechanism" :key="`${S.state.phase === 'lobby' ? 'lobby' : 'scene'}:${S.state.round_id}`"
       :state="S.state" :evidence="S.priv.mechanism_evidence ?? []" :followed="S.priv.followed_clues ?? []"
       :me="S.me?.id ?? ''" :online="S.online" :voted-for="S.priv.voted_for"

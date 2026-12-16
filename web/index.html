@@ -35,7 +35,7 @@
     <div id="accountAuth">
     <div class="tabs">
       <button id="tabLogin" class="on">登录</button>
-      <button id="tabRegister" hidden>申请注册</button>
+      <button id="tabRegister" hidden>注册</button>
     </div>
 
     <label>用户名
@@ -116,7 +116,7 @@
         <article class="tutorial-step" hidden>
           <h3 tabindex="-1">在网站上开始一局</h3>
           <ol>
-            <li>进入大厅，点「加入房间」，输入朋友给你的房间码和可选口令。也可以自己创建房间，普通玩家建房需管理员批准。</li>
+            <li>进入大厅，点「加入房间」，输入朋友给你的房间码和可选口令。也可以自己创建房间，创建后即可邀请朋友。</li>
             <li>在房间选一碗汤并投票。全员投完或倒计时结束后，得票最高的汤开局。同票时，当前有效票中最先得票的汤胜出。</li>
             <li>开局后用底部的「提问」「讨论」「交答案」推进。想整理线索，可以点右上角「复盘」邀请队友。</li>
           </ol>
@@ -188,6 +188,7 @@
         <button id="pzModeImport" class="on" aria-pressed="true">导入完整汤</button>
         <button id="pzModeInspire" aria-pressed="false">灵感创作</button>
       </div>
+      <label><input type="checkbox" id="pzAdult"> 标记为 18+ 强烈内容（保存时系统复核）</label>
       <label for="pzTitle">标题</label>
       <input id="pzTitle" maxlength="20" placeholder="比如「多盛的一碗饭」">
       <div id="pzInspireFields" hidden>
@@ -755,15 +756,6 @@
     </section>
     <section>
       <h3>账号 <span id="userCount" class="num"></span></h3>
-      <div class="newuser">
-        <input id="newUserName" maxlength="20" placeholder="新账号用户名" autocomplete="off">
-        <input id="newUserPass" type="password" placeholder="初始密码（≥8 位）" autocomplete="new-password">
-        <select id="newUserRole">
-          <option value="player">玩家</option>
-          <option value="admin">管理员</option>
-        </select>
-        <button id="createUserBtn" class="primary">创建</button>
-      </div>
       <div id="userTable" class="table"></div>
       <div id="usageDetail" class="usage" hidden></div>
     </section>

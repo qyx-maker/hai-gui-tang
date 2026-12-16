@@ -13,7 +13,21 @@ export function sceneAudio() {
     osc.start(at); osc.stop(at + decay);
   }
   function play(action: string) {
-    if (action === "strike") {
+    if (action === "up" || action === "down") {
+      note(55, .2, .12, 1.35);
+      for (let i=0;i<7;i++) note(84+i*2,.4,.038,.18,i*.12);
+      note(743, .7, .035, 1.3, .85);
+      if (action === "down") note(107, -.23, .13, .32, 1.24);
+    } else if (action === "tilt" || action === "woman" || action === "man") {
+      for (let i=0;i<14;i++) note(280+i*15, -.35+i*.05, .019, .14, i*.023);
+      note(519, .45, .043, .31, .8);
+    } else if (action === "glass" || action === "curtain") {
+      for (let i=0;i<36;i++) note(130+Math.random()*340,-.65+i*.03,.012,.1,i*.02);
+      note(67,-.2,.12,.2,.92); note(62,-.2,.1,.19,1.13);
+    } else if (action === "loosen" || action === "rewind") {
+      for (let i=0;i<5;i++) note(180+i*7,.71,.05,.08,i*.086);
+      note(328,-.63,.033,1.12,.51);
+    } else if (action === "strike") {
       [131, 207, 311, 478, 661, 911, 1303].forEach((hz, i) => note(hz, .65, .105/(1+i*.4), 3-i*.41));
     } else if (action === "listen") {
       note(97,-.28,.27,.43,.3); note(217,-.28,.15,.15,.3);

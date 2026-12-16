@@ -27,12 +27,12 @@ const nicknameField = ref<HTMLInputElement | null>(null)
 const revealLabel = computed(() => showPassword.value ? '隐藏密码' : '显示密码')
 const title = computed(() => {
   if (mode.value === 'guest') return invitedRoom.value?.name ?? '访客进入'
-  return mode.value === 'register' ? '申请加入' : '进入推理室'
+  return mode.value === 'register' ? '注册账号' : '进入推理室'
 })
 const submitLabel = computed(() => {
-  if (pending.value) return mode.value === 'register' ? '正在申请…' : '正在进入…'
+  if (pending.value) return mode.value === 'register' ? '正在注册…' : '正在进入…'
   if (mode.value === 'guest') return '加入房间'
-  return mode.value === 'register' ? '提交申请' : '进入游戏'
+  return mode.value === 'register' ? '立即注册' : '进入游戏'
 })
 
 function changeMode(value: Mode) {
@@ -126,7 +126,7 @@ onMounted(async () => {
           <div class="entry-heading">
             <h1 id="entry-title">{{ title }}</h1>
             <p v-if="mode === 'guest'">用临时昵称入座，本桌按休闲局计分。</p>
-            <p v-else-if="mode === 'register'">管理员批准后，即可使用账号登录。</p>
+            <p v-else-if="mode === 'register'">注册后即可登录。</p>
             <p v-else-if="invitation">登录后继续进入朋友邀请的房间。</p>
             <p v-else>和朋友坐到同一桌，问出故事背后的真相。</p>
           </div>

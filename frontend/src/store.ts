@@ -19,6 +19,7 @@ export const S = reactive({
   me: null as null | { id: string; name: string; role: string; avatar_url?: string | null },
   room: null as null | { code: string; name: string; host?: string; mine?: boolean; can_manage?: boolean; practice?: boolean; proof?: string },
   state: null as any,
+  entryConsent: null as any,
   priv: {} as any,
   puzzles: [] as any[],
   rooms: [] as any[],
@@ -145,6 +146,7 @@ export async function enterRoom(code: string, password = '', proof = '') {
       S.notice = ''
     },
     onClose: (code) => {
+      S.entryConsent = null
       S.online = false
       if (code === 4002) {
         toast('这个账号已在另一处打开了房间')
@@ -192,7 +194,11 @@ function onMessage(msg: any) {
       S.me = { id: msg.player_id, name: msg.name, role: msg.role, avatar_url: msg.avatar_url }
       break
 
+    case 'adult_join':
+      S.entryConsent = msg.proposal
+      break
     case 'entered':
+      S.entryConsent = null
       S.room = {
         code: msg.room,
         name: msg.name,
@@ -223,6 +229,7 @@ function onMessage(msg: any) {
       break
 
     case 'error':
+      S.entryConsent = null
       S.busy = false
       if (!S.room) {
         closeSocket()

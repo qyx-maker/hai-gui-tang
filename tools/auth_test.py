@@ -74,8 +74,6 @@ async def main() -> int:
     env["HAIGUITANG_DB"] = str(tmpdb)
     env["HAIGUITANG_ADMIN_USER"] = ADMIN
     env["HAIGUITANG_ADMIN_PASSWORD"] = ADMIN_PW
-    # 这个测试要跑"注册审核"流程，所以显式打开自助注册；
-    # 生产默认是关的（只允许管理员后台开号）
     env["HAIGUITANG_ALLOW_REGISTER"] = "1"
 
     proc = subprocess.Popen(
@@ -91,16 +89,11 @@ async def main() -> int:
 
         # 1. 注册
         code, r = req("/api/register", "POST", {"username": "player1", "password": "player1-pass"})
-        assert code == 200 and r["user"]["status"] == "pending" and "token" not in r, (code, r)
+        assert code == 200 and r["user"]["status"] == "active" and "token" not in r, (code, r)
         for username in (" player1 ", ADMIN):
             duplicate_code, duplicate = req("/api/register", "POST", {"username": username, "password": "another-pass"})
             assert duplicate_code == 409 and "用户名" in duplicate["detail"], (duplicate_code, duplicate)
-        print(f"✓ 注册成功：{r['user']['status']}（等审核）")
-
-        # 2. 未审核不能登录
-        code, r = req("/api/login", "POST", {"username": "player1", "password": "player1-pass"})
-        assert code == 401 and "审核" in r.get("detail", ""), (code, r)
-        print(f"✓ 未审核登录被拒：{r['detail']}")
+        print(f"✓ 注册成功：{r['user']['status']}")
 
         # 3. 管理员登录
         code, r = req("/api/login", "POST", {"username": ADMIN, "password": ADMIN_PW})
@@ -109,15 +102,12 @@ async def main() -> int:
         assert r["user"]["role"] == "admin"
         print(f"✓ 管理员登录，角色 {r['user']['role']}")
 
-        # 4. 批准玩家
+        # 4. 旧审批入口失效
         code, ov = req("/api/admin/overview", token=admin_token)
         assert code == 200
         uid = next(u["id"] for u in ov["users"] if u["username"] == "player1")
         code, _ = req(f"/api/admin/user/{uid}/approve", "POST", token=admin_token)
-        assert code == 200
-        assert req(f"/api/admin/user/{uid}/reject", "POST", token=admin_token)[0] == 409
-        print("✓ 管理员批准了 player1")
-
+        assert code == 400
         # 5. 现在能登录
         code, r = req("/api/login", "POST", {"username": "player1", "password": "player1-pass"})
         assert code == 200, (code, r)
@@ -127,33 +117,23 @@ async def main() -> int:
         pending_action = f"/api/admin/user/{pending['user']['id']}"
         assert req(f"{pending_action}/approve", "POST", token=p1_token)[0] == 403
         assert req(f"{pending_action}/unban", "POST", token=admin_token)[0] == 409
-        assert req(f"{pending_action}/ban", "POST", token=admin_token)[0] == 409
+        assert req(f"{pending_action}/ban", "POST", token=admin_token)[0] == 200
         print("✓ player1 现在能登录了")
 
-        # 6. 普通玩家建房 → pending
+        # 6. 普通玩家直接建房
         code, r = req("/api/rooms", "POST", {"name": "玩家的房", "password": ""}, p1_token)
         assert code == 200, (code, r)
         room_code = r["room"]["code"]
-        assert r["room"]["status"] == "pending"
-        print(f"✓ 玩家建房进待审：{room_code}（{r['message']}）")
+        assert r["room"]["status"] == "active"
+        print(f"✓ 玩家直接建房：{room_code}（{r['message']}）")
 
-        # 7. 未批准进不去
+        # 7. 直接进房
         ws = await websockets.connect(f"{WSURL}?token={p1_token}")
         await recv_until(ws, "hello")
         await ws.send(json.dumps({"type": "enter", "room": room_code, "password": ""}))
-        msg = await recv_until(ws, "error")
-        assert "批准" in msg["message"], msg
-        print(f"✓ 未批准的房进不去：{msg['message']}")
-
-        # 8. 管理员批准房间
-        code, _ = req(f"/api/admin/room/{room_code}/approve", "POST", token=admin_token)
-        assert code == 200
-
-        # 9. 现在能进
-        await ws.send(json.dumps({"type": "enter", "room": room_code, "password": ""}))
         msg = await recv_until(ws, "entered")
         assert msg["room"] == room_code
-        print("✓ 批准后 player1 进房成功")
+        print("✓ player1 进房成功")
 
         # 10. 管理员也进同一个房
         aws = await websockets.connect(f"{WSURL}?token={admin_token}")
@@ -165,24 +145,27 @@ async def main() -> int:
         assert "admin" in names and "player1" in names, names
         print(f"✓ 管理员也在房里：{names}")
 
-        # 11. 踢人
-        code, _ = req(f"/api/admin/kick/{uid}", "POST", token=admin_token)
-        assert code == 200
-        kicked = await recv_until(ws, "kicked")
-        print(f"✓ 踢人生效：{kicked['message']}")
+        for action in ("ban", "unban"):
+            assert req(f"/api/admin/room/{room_code}/{action}", "POST", token=admin_token)[0] == 200
+        await recv_until(ws, "kicked")
+        await recv_until(aws, "kicked")
+        ws = await websockets.connect(f"{WSURL}?token={p1_token}")
+        await ws.send(json.dumps({"type":"enter","room":room_code}))
+        await recv_until(ws, "entered")
 
         # 12. 封禁后登录被拒 + 会话失效
         code, _ = req(f"/api/admin/user/{uid}/ban", "POST", token=admin_token)
         assert code == 200
+        await recv_until(ws, "kicked")
         code, r = req("/api/login", "POST", {"username": "player1", "password": "player1-pass"})
         assert code == 401 and "封禁" in r.get("detail", ""), (code, r)
         code, _ = req("/api/me", token=p1_token)
         assert code == 401, "封禁后旧 token 应该失效"
         print(f"✓ 封禁生效：{r['detail']}，旧会话也失效了")
 
-        # 13. 管理员直接开号（自助注册关闭时的正常路径）
+        # 13. 自助注册
         code, r = req(
-            "/api/admin/user",
+            "/api/register",
             "POST",
             {"username": "staff1", "password": "staff1-pass", "role": "player"},
             admin_token,
@@ -191,7 +174,7 @@ async def main() -> int:
         code, r = req("/api/login", "POST", {"username": "staff1", "password": "staff1-pass"})
         assert code == 200, (code, r)
         staff_token = r["token"]
-        print("✓ 管理员直接开号：建完就能登录，不用再审")
+        print("✓ 注册后直接登录")
 
         # 14. 后台能看到每个玩家的用量
         code, ov = req("/api/admin/overview", token=admin_token)
@@ -264,9 +247,9 @@ async def main() -> int:
         assert req("/api/admin/overview", token=admin_token)[1]["settings"]["hint_cost"] == 0
         print("✓ 管理员可设置方向费用并重新读取，非法价格和未登录请求被拒绝")
 
-        code, friend = req("/api/admin/user", "POST", {"username": "friend1", "password": "friend-pass-123"}, admin_token)
+        code, friend = req("/api/register", "POST", {"username": "friend1", "password": "friend-pass-123"}, admin_token)
         assert code == 200
-        friend_id = friend["id"]
+        friend_id = friend["user"]["id"]
         friend_token = req("/api/login", "POST", {"username": "friend1", "password": "friend-pass-123"})[1]["token"]
         admin_id = login["user"]["id"]
         assert req("/api/friends")[0] == 401

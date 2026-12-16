@@ -39,6 +39,8 @@ class PuzzleQualityTest(unittest.TestCase):
                                 json={"digest": digest, "action": action, **values})
 
     def test_submission_publication_recommendation_and_revision(self):
+        self.enterContext(patch.object(host, "classify_submission", AsyncMock(return_value=[])))
+        self.enterContext(patch.object(host, "blind_test_puzzle", AsyncMock(return_value={"solved": True})))
         imported = {**HALL_PUZZLES[0], "id": "qa_import"}
         response = self.client.post("/api/puzzle-quality/import", headers=self.auth(), json=imported)
         self.assertEqual(response.status_code, 201, response.text)
@@ -46,15 +48,26 @@ class PuzzleQualityTest(unittest.TestCase):
         pid = imported["id"]
         self.assertEqual(self.client.get(f"/api/puzzle-quality/{pid}", headers=self.auth(1)).status_code, 403)
         digest = self.quality(pid)["digest"]
-        self.assertEqual(self.action(pid, digest, "approve", note="合格", trial="两位试玩").status_code, 409)
+        self.assertEqual(self.action(pid, digest, "approve", note="合格", trial="两位试玩").status_code, 422)
         self.assertEqual(self.action(pid, digest, "submit").status_code, 200)
         self.enterContext(patch.object(host, "audit_puzzle_quality", AsyncMock(return_value={
             "scores": dict.fromkeys(puzzle_quality.RUBRIC, 9), "mapping_complete": True,
         })))
         self.assertEqual(self.action(pid, digest, "audit").status_code, 200)
         self.assertEqual(self.client.get("/api/puzzles/recommended", headers=self.auth(1)).json()["puzzles"], [])
-        self.assertEqual(self.action(pid, digest, "approve", note="合格").status_code, 400)
-        self.assertEqual(self.action(pid, digest, "approve", note="合格", trial="两位试玩").status_code, 200)
+        def attempt(actor, action, **values):
+            return self.client.post(f"/api/trials/{pid}", headers=self.auth(actor),
+                                    json={"digest": digest, "action": action, **values})
+        self.assertEqual(attempt(0, "open").status_code, 409)
+        self.enterContext(patch.object(host, "judge_guess", AsyncMock(side_effect=[{"correct": True}, {"correct": False}])))
+        for actor in (1, 2):
+            self.assertEqual(len(self.client.get("/api/trials", headers=self.auth(actor)).json()["items"]), 1)
+            self.assertNotIn("truth", attempt(actor, "open").json())
+            self.assertEqual(attempt(actor, "fair", fair=True).status_code, 409)
+            self.assertIn("truth", attempt(actor, "guess", text="我的推断").json())
+            self.assertFalse(store.is_published(store.get_puzzle(pid)))
+            self.assertTrue(attempt(actor, "fair", fair=True).json()["ok"])
+            self.assertEqual(attempt(actor, "fair", fair=True).status_code, 409)
         cards = self.client.get("/api/puzzles/recommended", headers=self.auth(1)).json()["puzzles"]
         self.assertEqual([card["id"] for card in cards], [pid])
         self.assertIsNone(cards[0].get("truth"))
@@ -62,11 +75,78 @@ class PuzzleQualityTest(unittest.TestCase):
         updated = {**imported, "surface": "\n".join(imported["surface"]), "title": "新标题"}
         self.assertEqual(self.client.put(f"/api/puzzles/{pid}", headers={**self.auth(), "If-Match": digest},
                                          json=updated).status_code, 200)
-        self.assertEqual(self.action(pid, digest, "approve", note="合格", trial="两位试玩").status_code, 409)
+        self.assertEqual(self.action(pid, digest, "approve", note="合格", trial="两位试玩").status_code, 422)
         self.assertFalse(self.client.get("/api/puzzles/recommended", headers=self.auth(1)).json()["puzzles"])
         self.assertEqual(len(self.quality(pid)["versions"]), 2)
         self.assertEqual(self.client.delete(f"/api/puzzles/{pid}", headers=self.auth()).status_code, 200)
         self.assertEqual(store.get_puzzle(pid)["status"], "hidden")
+
+    def test_trial_fairness_and_anonymous_retention(self):
+        for index, (solved, fair) in enumerate(((False, True), (True, False), (True, True))):
+            author = store.create_user("writer"+str(index), "fixture-author-123")
+            code = store.create_room("留存", author)["code"]
+            p = store.create_custom_puzzle(author, dict(HALL_PUZZLES[0], status="active", room_code=code))
+            pid, digest = p["id"], puzzle_quality.fingerprint(p)
+            with self.assertRaises(ValueError):
+                store.save_quality_result(pid, digest, "submission", {"by": author})
+            store.save_quality_result(pid, digest, "blind_test", {"solved": True})
+            store.save_quality_result(pid, digest, "submission", {"by": author})
+            store.record_puzzle_reveals(pid, [1], "editor")
+            with self.assertRaises(ValueError):
+                store.independent_trial(1, pid, digest, "open")
+            for uid in (2, 3):
+                store.independent_trial(uid, pid, digest, "open")
+                store.independent_trial(uid, pid, digest, "guess", solved=solved)
+                store.independent_trial(uid, pid, digest, "fair", fair=uid == 2 or fair)
+            self.assertEqual(store.is_published(store.get_puzzle(pid)), solved and fair)
+            store.delete_user(author)
+            if solved and fair:
+                kept = store.get_puzzle(pid)
+                self.assertTrue(store.is_published(kept))
+                self.assertIsNone(kept["room_code"])
+                self.assertIsNone(kept["owner_id"])
+            else:
+                self.assertIsNone(store.get_puzzle(pid))
+
+    def test_migration_private_screening_and_deletion(self):
+        uid = store.create_user("pending-qa", "blocked-password", status="pending")
+        banned = store.create_user("banned-qa", "blocked-password", status="banned")
+        code = store.create_room("待启用", uid, status="pending")["code"]
+        closed = store.create_room("已关闭", uid, status="closed")["code"]
+        store.initialize()
+        self.assertEqual(store.get_user(uid)["status"], "active")
+        self.assertEqual(store.get_user(banned)["status"], "banned")
+        self.assertEqual(store.get_room(code)["status"], "active")
+        self.assertEqual(store.get_room(closed)["status"], "closed")
+        store.log_usage(uid, "pending-qa", code, "ask", "私人记录", "是", 1, 2)
+        store.record_round(uid, 5, "高光", 1)
+        self.assertEqual(self.client.delete(f"/api/admin/user/{uid}", headers=self.auth()).status_code, 200)
+        self.assertIsNone(store.get_user(uid))
+        self.assertIsNone(store.get_room(code))
+        self.assertIsNone(store.recent_usage(uid)[0]["question"])
+        code = self.client.post("/api/rooms", headers=self.auth(1), json={"name":"试映"}).json()["room"]["code"]
+        p = HALL_PUZZLES[0]
+        body = dict(p, surface="\n".join(p["surface"]))
+        route = f"/api/rooms/{code}/puzzles"
+        with patch.object(host, "_mechanism_response", AsyncMock(side_effect=[
+            {"rating":"general","tags":[]}, {"rating":"adult","tags":["血迹"]},
+            {"rating":"blocked","tags":[]}, IOError(), {"rating":"general","tags":[]}])):
+            for mark in (True, False):
+                card = self.client.post(route, headers=self.auth(1), json=dict(body, adult=mark)).json()["puzzle"]
+                self.assertTrue(card["adult"])
+                self.assertFalse(card["surface"])
+            for _ in range(2):
+                pid = self.client.post(route, headers=self.auth(1), json=body).json()["puzzle"]["id"]
+                draft = store.get_puzzle(pid)
+                self.assertFalse(store.can_use_puzzle(draft, store.get_user(2), store.get_room(code)))
+                self.assertEqual(draft["status"], "private")
+                self.assertEqual(self.client.post(f"/api/puzzles/{pid}/visibility", headers=self.auth(1),
+                                                  json={"public": True}).status_code, 409)
+            self.assertEqual(self.client.put(f"/api/puzzles/{pid}", headers=self.auth(1), json=body).status_code, 200)
+            self.assertFalse(puzzles.adult(store.get_puzzle(pid)))
+        self.assertEqual(self.client.post(f"/api/admin/room/{code}/delete", headers=self.auth()).status_code, 200)
+        self.assertIsNone(store.get_puzzle(pid))
+        self.assertIsNone(store.get_room(code))
 
     def test_blind_solver_gets_only_public_transcript(self):
         solver = AsyncMock(side_effect=[{"action": "ask", "text": "纸的两面有关吗？"},

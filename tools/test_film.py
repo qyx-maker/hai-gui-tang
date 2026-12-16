@@ -165,7 +165,7 @@ class FilmTest(unittest.TestCase):
             scene.GONG: ("strike strike listen strike walk strike strike strike strike listen", "我家five"),
             scene.WELL: ("pour table place observe table", "print"),
         }
-        self.assertEqual(ids, set(scenarios))
+        self.assertEqual(ids, set(scenarios) | {"negative", "lift", "thread", "ward"})
         for puzzle_id, (actions, key) in scenarios.items():
             room = self.room(puzzle_id)
             self.assertFalse(scene.available(dict(room.puzzle, truth="管理员改稿")))
@@ -267,6 +267,92 @@ class FilmTest(unittest.TestCase):
         with patch.object(host, "judge_guess", AsyncMock(return_value={"matched": keys})):
             self.assertTrue(self.packets(one, {"type": "guess", "text": "完整的推断"})[-1]["private"]["reveal"])
             self.assertIsNone(self.packets(two)[-1]["private"]["reveal"])
+
+    def test_afterdark_consensus_text_seat_late_join_and_history(self):
+        token = self.client.post("/api/login", json={"username": config.ADMIN_USER, "password": config.ADMIN_PASSWORD}).json()["token"]
+        auth = {"Authorization": f"Bearer {token}"}
+        code = self.client.post("/api/rooms", headers=auth, json={"name": "试映"}).json()["room"]["code"]
+        invite = self.client.put(f"/api/rooms/{code}/guest-invite", headers=auth, json={"enabled": True}).json()["invite"]
+        def guest(name):
+            return self.client.post(f"/api/invites/{code}/join", json={"invite": invite, "nickname": name}).json()["token"]
+
+        def socket(bearer):
+            return self.enterContext(self.client.websocket_connect(f"/ws?token={bearer}"))
+
+        def last(ws, msg=None):
+            return self.packets(ws, msg)[-1]["state"]
+
+        enter = {"type": "enter", "room": code}
+        one = socket(token)
+        last(one, enter)
+        second = guest("文字席")
+        two = socket(second)
+        last(two, enter)
+        cards = self.client.get(f"/api/rooms/{code}/puzzles", headers=auth).json()["puzzles"]
+        gated = [c for c in cards if c.get("adult")]
+        self.assertEqual(len(gated), 4)
+        self.assertTrue(all(not c["surface"] and not c["cover_url"] for c in gated))
+        self.assertEqual(self.client.get("/api/puzzles/negative", headers=auth).status_code, 403)
+        start = dict(type="start", puzzle_id="negative")
+        prop = last(one, start)["consent"]
+        self.assertNotIn("surface", prop)
+        yes = dict(type="adult_reply", adult=True, visual=True, id=prop["id"])
+        self.assertEqual(last(one, yes)["phase"], "lobby")
+        no = last(two, dict(yes, adult=False))
+        self.assertNotIn("consent", no)
+        self.assertNotIn("文字席", no["notice"])
+        prop = last(one, start)["consent"]
+        self.packets(one, yes, error=True)
+        yes["id"] = prop["id"]
+        last(one, yes)
+        text = last(two, dict(yes, visual=False))
+        self.assertEqual(text["phase"], "playing")
+        self.assertTrue(text["card"]["surface"])
+        self.assertNotIn("scene", text)
+        rid = text["round_id"]
+        url = f"/api/scenes/{rid}"
+        self.assertEqual(self.client.get(url, headers={"Authorization": "Bearer "+second}).status_code, 404)
+        self.assertEqual(self.client.get(url, headers=auth).headers["content-type"], "image/png")
+        inspect = dict(type="inspect_scene", round_id=rid, revision=0, action="clips")
+        self.packets(two, inspect, error=True)
+        view = last(one, inspect)
+        self.assertEqual(last(two)["findings"], view["scene"]["found"])
+        late = socket(guest("新一席"))
+        late.send_json(enter)
+        self.assertEqual(late.receive_json()["type"], "hello")
+        rating = late.receive_json()
+        self.assertEqual(rating["type"], "adult_join")
+        self.assertNotIn("surface", rating["proposal"])
+        self.assertNotIn("scene", last(late, dict(yes, id=rating["proposal"]["id"], visual=False)))
+        lobby = last(one, {"type": "end"})
+        self.assertIsNone(lobby["previous_round"])
+        self.assertIsNone(lobby["card"])
+        self.assertIsNone(lobby["scene"])
+        self.assertNotIn(view["scene"]["found"][0]["note"], str(lobby))
+        self.assertEqual(self.client.get(url, headers=auth).status_code, 404)
+        self.assertEqual(last(one, dict(start, puzzle_id="jade_rubbing"))["phase"], "playing")
+
+    def test_adult_timeout_and_evidence(self):
+        import asyncio
+        async def expiry():
+            room = game.Room("idle")
+            room.join(1, "甲")
+            app._open_soup(room, "u1", store.get_puzzle("thread"))
+            await asyncio.sleep(.03)
+            self.assertIsNone(room.consent)
+            self.assertEqual(room.phase, "lobby")
+        with patch.object(app, "CONSENT_SECONDS", .001):
+            asyncio.run(expiry())
+        for pid, sequence in {"negative":"clips tilt man man", "lift":"feet side down down up",
+                              "ward":"palm tube glass curtain", "thread":"hand lamp loosen loosen rewind"}.items():
+            with self.assertRaises(ValueError):
+                self.room(pid)
+            site = scene.Scene(pid)
+            for action in sequence.split():
+                site.act("甲", dict(action=action, revision=site.revision))
+            self.assertGreaterEqual(len(site.found), 3)
+            with self.assertRaises(ValueError):
+                site.act("甲", dict(action=action, revision=0))
 
     def packets(self, ws, message=None, *, error=False):
         # 同一连接按顺序处理消息。pong 是本次动作广播结束的边界，重复点选也无需等待快照。
