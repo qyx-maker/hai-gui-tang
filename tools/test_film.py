@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
-from server import app, config, film, game, host, puzzles, store
+from server import app, config, film, game, host, puzzles, scene, store
 from server.library import HALL_PUZZLES
 
 
@@ -29,17 +29,17 @@ class FilmTest(unittest.TestCase):
         self.model = self.enterContext(patch.object(host, "_get_client", side_effect=AssertionError("离线验收")))
         self.client = self.enterContext(TestClient(app.app))
 
-    def room(self, pid="slow_reflection", *, practice=False):
+    def room(self, pid="night_watch", *, practice=False):
         room = game.Room("film-test", practice=practice)
         room.join(1, "甲")
         room.join(2, "乙")
         room.start("u1", pid)
         return room
 
-    def test_eight_reels_cooperate_across_every_choice_without_automatic_credit(self):
+    def test_five_reels_cooperate_across_every_choice_without_automatic_credit(self):
         ids = {p["id"] for p in HALL_PUZZLES if puzzles.public_card(p)["has_film"]}
         self.assertEqual(ids, set(film.REELS))
-        self.assertEqual(len(ids), 8)
+        self.assertEqual(len(ids), 5)
         for pid, reel in film.REELS.items():
             with self.subTest(pid=pid):
                 room = self.room(pid)
@@ -104,7 +104,7 @@ class FilmTest(unittest.TestCase):
     def test_invalid_input_roles_and_round_boundaries(self):
         room = self.room()
         before = room.snapshot()["film"]
-        msg = inspect(room.round_id, 0, film.REELS["slow_reflection"].cuts[0].pair)
+        msg = inspect(room.round_id, 0, film.REELS["night_watch"].cuts[0].pair)
         for step in (None, True, False, -1, 1, "0", 0.0, 4):
             with self.subTest(step=step), self.assertRaises(ValueError):
                 room.inspect_film("u2", dict(msg, step=step))
@@ -140,7 +140,7 @@ class FilmTest(unittest.TestCase):
         self.assertEqual(room.snapshot()["film"], before)
         self.assertTrue(room.inspect_film("u1", msg))
         self.assertIsNone(room.end_round("u1")["film"])
-        room.start("u1", "slow_reflection")
+        room.start("u1", "night_watch")
         with self.assertRaises(ValueError):
             room.inspect_film("u1", msg)
         self.assertEqual(room.snapshot()["film"], before)
@@ -157,6 +157,116 @@ class FilmTest(unittest.TestCase):
         self.assertIsNone(room.start("u1", pid)["film"])
         self.assertIsNone(self.room("jade_rubbing").snapshot()["film"])
         self.assertIsNone(self.room("night_watch", practice=True).snapshot()["film"])
+
+    def test_three_scenes_are_optional_and_discoveries_are_shared(self):
+        ids = {p["id"] for p in HALL_PUZZLES if puzzles.public_card(p)["has_scene"]}
+        scenarios = {
+            scene.MIRROR: ("lamp m1 position position m2 tie", "bells"),
+            scene.GONG: ("strike strike listen strike walk strike strike strike strike listen", "我家five"),
+            scene.WELL: ("pour table place observe table", "print"),
+        }
+        self.assertEqual(ids, set(scenarios))
+        for puzzle_id, (actions, key) in scenarios.items():
+            room = self.room(puzzle_id)
+            self.assertFalse(scene.available(dict(room.puzzle, truth="管理员改稿")))
+            self.assertFalse(room.playback)
+            before = room.snapshot()
+            self.assertEqual(before["scene"]["found"], [])
+            for rev, action in enumerate(actions.split()):
+                msg = dict(round_id=room.round_id, action=action, revision=rev, name="冒名")
+                room.inspect_scene("u2" if rev % 2 else "u1", msg)
+                with self.assertRaises(ValueError):
+                    room.inspect_scene("u2", msg)
+            self.assertIn(key, room.scene.found)
+            after = room.snapshot()
+            self.assertNotIn("冒名", str(after["scene"]))
+            self.assertNotIn(room.puzzle["truth"], str(after))
+            for k in ("history", "board", "players", "budget", "asks_used"):
+                self.assertEqual(before[k], after[k])
+            self.assertIsNone(room.end_round("u1")["scene"])
+            room.start("u1", puzzle_id)
+            self.assertEqual(room.scene.revision, 0)
+            with self.assertRaises(ValueError):
+                room.inspect_scene("u1", dict(msg, revision=0))
+        self.model.assert_not_called()
+
+    def test_early_public_answers_survive_discussion_and_exclude_private_fields(self):
+        room = self.room(scene.MIRROR)
+        fields = dict(pid="u1", name="甲", split="", score=1)
+        room._push("answer", "是", q="早先的问题", a="是", observations=["只供复核"], **fields)
+        room._push("answer", "否", q="不公开的问题", a="否", to="u1", **fields)
+        for n in range(40):
+            room._push("system", str(n))
+        public = room.snapshot()["earlier_answers"]
+        self.assertEqual([row["q"] for row in public], ["早先的问题"])
+        self.assertNotIn("observations", public[0])
+
+    def test_scene_rejects_invalid_actions_and_spectators(self):
+        room = self.room(scene.GONG)
+        msg = dict(round_id=room.round_id, action="strike", revision=0)
+        for patch_msg in ({"action": "listen"}, {"revision": False}, {"action": []}, {"action": "lamp"}):
+            with self.assertRaises(ValueError):
+                room.inspect_scene("u1", {**msg, **patch_msg})
+        room.watch("u2")
+        with self.assertRaises(ValueError):
+            room.inspect_scene("u2", msg)
+        self.assertEqual(room.scene.revision, 0)
+        self.assertIsNone(self.room(scene.WELL, practice=True).scene)
+        self.assertIsNone(self.room("night_watch").scene)
+
+    def test_author_asides_require_evidence_exact_question_and_verdict(self):
+        for pid, q, key, answer in (
+            (scene.WELL, "爸爸把土倒进井里了吗？", "dust", "是"),
+            (scene.MIRROR, "镜子里的灯也灭了吗？", "light", "否"),
+            (scene.GONG, "我家凑够四响了吗？", "我家four", "是"),
+        ):
+            self.assertTrue(scene.aside(pid, {key}, q, answer))
+            self.assertFalse(scene.aside(pid, set(), q, answer))
+            self.assertFalse(scene.aside(pid, {key}, q, "一半对"))
+            self.assertFalse(scene.aside(pid, {key}, q + "而且没有别人吗？", answer))
+
+    def test_scene_uses_evidence_at_submission_even_during_review(self):
+        import asyncio
+        room = self.room(scene.MIRROR)
+        room.inspect_scene("u1", dict(round_id=room.round_id, action="lamp", revision=0))
+        q = room.begin_question("u2", "镜子里的灯也灭了吗？")
+        room.inspect_scene("u1", dict(round_id=room.round_id, action="m1", revision=1))
+        verdict = dict(answer="否", split="", score=1, new_facts=[], repeat=False, comment="", coach="")
+        with patch.object(host, "judge_answer", AsyncMock(return_value=verdict)) as mock:
+            item = asyncio.run(room.answer_question(q))
+            self.assertTrue(item["aside"])
+            asyncio.run(room._recheck(item))
+            for call in mock.await_args_list:
+                ctx = call.args[1]
+                self.assertEqual(len(ctx["film_notes"]), 1)
+                self.assertEqual(ctx["persona"], room.frozen["persona"])
+            room._apply_review(item, dict(verdict, answer="是"))
+            self.assertEqual(item["aside"], "")
+
+    def test_scene_real_guest_concurrent_action_reconnect_and_guess_without_touching(self):
+        token = self.client.post("/api/login", json={"username": config.ADMIN_USER, "password": config.ADMIN_PASSWORD}).json()["token"]
+        auth = {"Authorization": f"Bearer {token}"}
+        code = self.client.post("/api/rooms", headers=auth, json={"name": "实验测试"}).json()["room"]["code"]
+        invite = self.client.put(f"/api/rooms/{code}/guest-invite", headers=auth, json={"enabled": True}).json()["invite"]
+        guest = self.client.post(f"/api/invites/{code}/join", json={"invite": invite, "nickname": "同桌"}).json()["token"]
+        enter = {"type": "enter", "room": code}
+        one = self.enterContext(self.client.websocket_connect(f"/ws?token={token}"))
+        self.packets(one, enter)
+        with self.client.websocket_connect(f"/ws?token={guest}") as two:
+            self.packets(two, enter)
+            first = self.packets(one, {"type": "start", "puzzle_id": scene.WELL})[-1]["state"]
+            msg = dict(type="inspect_scene", round_id=first["round_id"], action="table", revision=0)
+            state = self.packets(two, msg)[-1]["state"]["scene"]
+            self.assertEqual(self.packets(one)[-1]["state"]["scene"], state)
+            self.assertTrue(state["objects"]["pulled"])
+            self.assertEqual(state["last"]["name"], "同桌")
+            self.assertEqual(self.packets(one, msg, error=True)[-1]["state"]["scene"], state)
+        two = self.enterContext(self.client.websocket_connect(f"/ws?token={guest}"))
+        self.assertEqual(self.packets(two, enter)[-1]["state"]["scene"], state)
+        keys = store.get_puzzle(scene.WELL)["keystones"]
+        with patch.object(host, "judge_guess", AsyncMock(return_value={"matched": keys})):
+            self.assertTrue(self.packets(one, {"type": "guess", "text": "完整的推断"})[-1]["private"]["reveal"])
+            self.assertIsNone(self.packets(two)[-1]["private"]["reveal"])
 
     def packets(self, ws, message=None, *, error=False):
         # 同一连接按顺序处理消息。pong 是本次动作广播结束的边界，重复点选也无需等待快照。
@@ -182,7 +292,7 @@ class FilmTest(unittest.TestCase):
         enter = {"type": "enter", "room": code}
         one = self.enterContext(self.client.websocket_connect(f"/ws?token={token}"))
         self.packets(one, enter)
-        pid = "slow_reflection"
+        pid = "night_watch"
         reel = film.REELS[pid]
         with self.client.websocket_connect(f"/ws?token={guest}") as two:
             self.packets(two, enter)

@@ -305,7 +305,7 @@ def public_card(p: dict, *, for_admin: bool = False) -> dict:
     内容提示只公开「题材偏重」这个布尔值，不在接口里点名死亡或超自然——
     那本身就是谜底的一部分。管理员接口用 for_admin=True 拿完整标记。
     """
-    from .film import available
+    from . import film, scene
 
     flavor = p.get("flavor") or ""
     tone = next((tone for tone in ("黑汤", "红汤", "清汤") if tone in flavor), "清汤")
@@ -319,7 +319,8 @@ def public_card(p: dict, *, for_admin: bool = False) -> dict:
         "per_player": p["per_player"],
         "surface": p["surface"],
         "cover_url": public_cover(p),
-        "has_film": available(p),
+        "has_film": film.available(p),
+        "has_scene": scene.available(p),
         "series": series,
         "tone": tone,
         "tradition": "变格" if series == "变格推理" else ("本格" if p.get("source", "builtin") == "builtin" else None),

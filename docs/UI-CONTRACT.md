@@ -41,7 +41,9 @@
 
 状态：✅ 已接 / ⚠ 接了但参数不对 / ❌ 未接。
 
-选汤读 `card.has_film`，局内读 `state.film`。只返回当前任务、可选行动、本步误选和已解锁发现，完成后才返回建议问题。提交时用 `found.length` 作步骤，过期提交不能推进。经典创作页的 `POST /api/puzzles/analyze` 试推约定见 [AI 指南](AI-GUIDE.md)。
+全屏现场读 `card.has_scene` 与 `state.scene`。后者包含 `revision`、`objects`、`last`、`found`。近看、井口或堂屋视角、音量留在本机。公开问答按顺序合并 `state.earlier_answers` 与 `state.history` 的公开回答，`aside` 仅展示，不影响 `a` 和计分。
+
+四格回放选汤读 `card.has_film`，局内读 `state.film`。只返回当前任务、可选行动、本步误选和已解锁发现，完成后才返回建议问题。提交时用 `found.length` 作步骤，过期提交不能推进。经典创作页的 `POST /api/puzzles/analyze` 试推约定见 [AI 指南](AI-GUIDE.md)。
 
 | 界面动作 | 消息 | 后端入口 | 状态 |
 | --- | --- | --- | --- |
@@ -51,6 +53,7 @@
 | 选汤开局 | `start` | `Room.start` | ✅ |
 | 投票选汤 | `vote_soup` | `_cast_room_vote` | ✅ |
 | 提问 | `ask` | `Room.begin_question` | ✅ |
+| 全屏现场 | `inspect_scene` | `Room.inspect_scene` | ✅ 携带 `round_id`、当前整数 `revision` 和动作 `action`。服务端校验座位、轮次、版本和物件状态，过期提交不执行。 |
 | 现场回放 | `inspect_film` | `Room.inspect_film` | ✅ 带 `round_id`、`step`、`picks`。步骤 0、1 传两个不同的底片下标（0–3），步骤 2 传一个行动下标（0–2），均为数组。 |
 | 发言 | `talk` | `Room.talk` | ✅ |
 | 选汤聊天 | `room_talk` | `Room.talk_in_lobby` | ✅（仅大厅，使用 `state.room_chat`） |
@@ -59,12 +62,7 @@
 | 判讨论 | `judge_talk` | `Room.judge_talk(text)` | ⚠ 没带 `text`，后端必报"要判哪一句？" |
 | 复核问答 | `review_answer` | `Room.begin_review` | ✅ |
 | 领方向 | `hint` | `Room.hint` | ✅ |
-| 引用 / 关注线索 | `clue_follow` | `Room.follow_clue` | ✅ |
-| 推理桌 | `table_presence` | `Room.set_table_presence` | ✅ |
-| 因果链编辑 | `causal_chain` | `Room.edit_causal_chain` | ✅ |
-| 丢大便 | `prank_throw` / `prank_reflect` / `prank_wash` | `Room.throw_prank` 等 | ✅ |
-| 拍桌 | `table_slap` | `Room.slap_table` | ✅（可选 `cue`） |
-| 个人掀桌 | `table_flip` / `table_flip_recover` | `Room.flip_table` / `Room.recover_table` | ✅（`round_id`，恢复带 `pick_up`） |
+| 旧桌面操作 | `table_presence`、`causal_chain`、拍桌、掀桌、投掷等 | 旧协议保留 | 新版普通房入口已撤下，混合客户端仍处理清洗和等待状态。 |
 | 贴合度评估 | `answer_fit` | `Room.begin_answer_fit` | `round_id`，`version` 为自己的想法版本或 `null` 代表最近正式交答；可指向本人有揭底权限的上一碗 |
 | 提交想法 | `theory_submit` | `Room.submit_theory` | ✅（`round_id`、`text`、`public`，可选 `revises`） |
 | 结束个人推理 | `conclude` | `Room.conclude` | ✅（`round_id`、`confirmed: true`，可选 `text`、`public`、`revises`） |
@@ -87,7 +85,7 @@
 | `state` | ✅ | 全量快照 + `private` |
 | `error` | ✅ | 统一 toast；房间码错误有 `code` |
 | `left` / `kicked` | ✅ | 回大厅 / 登录 |
-| `prank_action` | ✅ | 投掷、反弹、拍桌、清洗特效 |
+| `prank_action` | ✅ | 保留兼容接收，新版不展示桌边特效 |
 | `prank_defense` | ✅ | 缩壳结果回执 |
 | `pong` | — | 心跳回包，`ws.ts` 内部消费 |
 
@@ -133,7 +131,7 @@ python3 tools/ui_contract.py          # 协议漂移检查（见下）
 3. **一局闭环**：揭底后的复盘卡（团队推理路径、贡献、漏掉的线索）。
 4. **团队交互**：谁还没问过、假设板、接力等 `jiaohu` 里已提案的机制。
 5. **迁移剩余页面**：建房、汤库/创作、个人主页、管理后台、反馈。
-6. **响应式**：手机端“问答 / 线索 / 推理桌”三段 + 常驻输入。
+6. **桌面输入**　全屏现场只适配电脑端鼠标和键盘。
 7. **视觉打磨**：沿用雨夜推理室 token，去掉设计稿里后端不存在的阶段。
 
 具体做哪一块，等 codex 这一轮的后端范围确定后再排。

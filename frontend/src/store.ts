@@ -33,7 +33,6 @@ export const S = reactive({
 })
 
 let socket: GameSocket | null = null
-let restoreTable = false
 let toastTimer: number | null = null
 let prankCueKey = 0
 
@@ -194,7 +193,6 @@ function onMessage(msg: any) {
       break
 
     case 'entered':
-      restoreTable = true
       S.room = {
         code: msg.room,
         name: msg.name,
@@ -216,14 +214,6 @@ function onMessage(msg: any) {
       }
       S.state = msg.state
       S.priv = msg.private || {}
-      if (restoreTable) {
-        restoreTable = false
-        const round = msg.state.round_id
-        if (round && !S.room?.practice && sessionStorage.getItem(TABLE_ROUND) === round
-          && !msg.state.table?.members.includes(S.me?.id)) {
-          setDeductionTable(true)
-        }
-      }
       S.view = 'room'
       S.busy = false
       if (S.room && msg.state?.players) {

@@ -19,7 +19,15 @@ export interface FilmState {
   question: string;
 }
 
+export interface SceneState {
+  revision: number;
+  objects: Record<string, number | boolean>;
+  last: { name?: string; action?: string; note?: string };
+  found: { name: string; note: string }[];
+}
+
 export interface PuzzleCard {
+  has_scene?: boolean;
   has_film?: boolean;
   id: string;
   title: string;
@@ -287,6 +295,7 @@ export interface GameState {
   card: PuzzleCard | null;
   ambience: string | null;
   ambience_cue: boolean;
+  scene?: SceneState | null;
   film?: FilmState | null;
   players: PlayerPublic[];
   ranking: Array<{ id: string; name: string; score: number }>;
@@ -306,6 +315,7 @@ export interface GameState {
   table: { members: string[]; cards: TableCards } | null;
   causal_chain?: CausalChain | null;
   causal_review?: CausalChain | null;
+  earlier_answers?: HistoryItem[];
   history: HistoryItem[];
   room_chat?: RoomChatMessage[];
   theories?: TheorySubmission[];

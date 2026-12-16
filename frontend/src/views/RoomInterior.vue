@@ -33,7 +33,6 @@ const emit = defineEmits<{
   (e: "ready", value: boolean): void;
   (e: "settings", value: RoomSettingsUpdate): void;
   (e: "private", value: boolean): void;
-  (e: "pranks", value: boolean): void;
   (e: "guided"): void;
 }>();
 
@@ -45,9 +44,9 @@ const isHost = computed(() => props.state?.host === props.me.id);
 const seats = computed(() => props.state?.players ?? []);
 const ownSeat = computed(() => seats.value.find(player => player.id === props.me.id));
 const card = computed(() => picked.value ?? props.state?.card ?? null);
-const filmOnly = ref(false);
+const filter = ref<"all" | "scene" | "film">("all");
 const voteTitleFor = (id?: string) => S.puzzles.find(item => item.id === id)?.title;
-const voteCards = computed(() => S.puzzles.filter(item => item.votable && (!filmOnly.value || item.has_film))
+const voteCards = computed(() => S.puzzles.filter(item => item.votable && (filter.value === "all" || (filter.value === "scene" ? item.has_scene : item.has_film)))
   .sort((a, b) => (b.quality_score ?? 0) - (a.quality_score ?? 0)));
 const mine = computed(() => S.puzzles.filter(item => item.source === "custom" && item.mine));
 const coverId = ref("");
@@ -83,7 +82,6 @@ const filled = computed(() => seats.value.length);
 const readyIds = computed<string[]>(() => (props.state as any)?.ready ?? []);
 const myReady = computed(() => readyIds.value.includes(props.me.id));
 const notReady = computed(() => seats.value.filter(p => p.online && !p.guest && !readyIds.value.includes(p.id)));
-const pranksOn = computed(() => !!(props.state as any)?.pranks_enabled);
 
 /* 房间设置：以服务端为准，本地只是把 select 绑上去 */
 const local = ref<RoomSettingsUpdate>({
@@ -348,18 +346,6 @@ async function invite() {
             ><span></span></button>
           </div>
 
-          <div class="privacy">
-            <div>
-              <b>💩 丢大便 <Icon name="help" :size="11" class="dim" /></b>
-              <p>{{ pranksOn ? "已开启：可以互相丢，也能拍桌" : "开着才允许互相丢大便" }}</p>
-            </div>
-            <button
-              class="switch" role="switch" aria-label="丢大便" :aria-checked="pranksOn" :class="{ on: pranksOn }"
-              :disabled="!isHost"
-              @click="emit('pranks', !pranksOn)"
-            ><span></span></button>
-          </div>
-
           <div class="push"></div>
 
           <button v-if="!S.guest" class="btn wide" :class="{ ready: myReady }" @click="emit('ready', !myReady)">
@@ -380,8 +366,8 @@ async function invite() {
       <div class="modal-card wide">
         <header>
           <h3>选一碗汤</h3>
-          <button type="button" class="btn film-only" :aria-pressed="filmOnly"
-            @click="filmOnly = !filmOnly; hovering = null">只看现场回放</button>
+          <button v-for="f in (['scene','film'] as const)" :key="f" type="button" class="btn film-only" :aria-pressed="filter===f"
+            @click="filter = filter===f ? 'all' : f; hovering=null">{{ f==='scene' ? '全屏现场' : '只看现场回放' }}</button>
           <span class="pick-count">{{ voteCards.length }} 碗可投</span>
           <button class="close" @click="pickerOpen = false"><Icon name="x" :size="16" /></button>
         </header>
@@ -401,6 +387,7 @@ async function invite() {
               <PuzzleCover class="pick-thumb" :card="item" :resolution="144" />
               <div class="pick-main">
                 <b>{{ item.title }}</b>
+                <span v-if="item.has_scene" class="tag wine">全屏现场</span>
                 <span v-if="item.has_film" class="tag wine">现场回放</span>
                 <span v-if="item.quality_score" class="tag ok">好汤推荐</span>
                 <span v-if="state.vote" class="tag">{{ state.vote.counts[item.id] ?? 0 }} 票</span>

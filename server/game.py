@@ -9,7 +9,7 @@ from collections import Counter
 from uuid import uuid4
 from dataclasses import dataclass, field
 
-from . import film, host, puzzle_quality, puzzles, store
+from . import film, host, puzzle_quality, puzzles, scene, store
 from .awards import RoundAwards, award_events
 from .banter import BanterRound
 from .causal_chain import CausalChain
@@ -263,6 +263,8 @@ class Question:
     progress: QuestionProgress
     reply: dict | None = None
     surface_quote: dict | None = None
+    observations: list[str] = field(default_factory=list)
+    evidence: set[str] = field(default_factory=set)
 
 
 @dataclass(eq=False)
@@ -362,6 +364,7 @@ class Room:
         self.previous_round: PreviousRound | None = None
         self.group_answer: GroupAnswer | None = None
         self.table_members: set[str] = set()
+        self.scene: scene.Scene | None = None
         self.playback: film.Playback | None = None
         self.causal_chain: CausalChain | None = None
         self.causal_review: dict | None = None
@@ -558,6 +561,7 @@ class Room:
             self.archive_round_review(self.puzzle["title"])
         self.archive_causal_chain()
         self.puzzle = puzzle
+        self.scene = scene.Scene(puzzle_id) if scene.available(puzzle) and not self.practice else None
         self.playback = film.Playback(film.REELS[puzzle_id]) if film.available(puzzle) and not self.practice else None
         self.round_id = uuid4().hex
         if not self.practice:
@@ -987,7 +991,8 @@ class Room:
         player.last_ask_at = now
         player.ask_error = ""
         progress = player.track_question(text, reply, quote, retry_id, discussion_refs=discussions)
-        question = Question(player, text, progress, reply, quote)
+        question = Question(player, text, progress, reply, quote, self._observations(),
+                            set(self.scene.found) if self.scene else set())
         self.pending_questions.add(question)
         return question
 
@@ -1003,7 +1008,8 @@ class Room:
         known_at_submit = self.confirmed.copy()
         ctx = {
             "confirmed_facts": sorted(known_at_submit),
-            "film_notes": [row["note"] for row in self.playback.found] if self.playback else [],
+            "film_notes": question.observations,
+            "persona": self.frozen.get("persona"),
             "recent": [
                 {"name": h["name"], "q": h["q"], "a": h["a"], "own": h["pid"] == player.id}
                 for h in self.history if h["kind"] == "answer"
@@ -1093,6 +1099,8 @@ class Room:
             q=text,
             a=result["answer"],
             split=result["split"],
+            aside=scene.aside(puzzle["id"], question.evidence, text, result["answer"]),
+            observations=question.observations,
             score=quality,
             delta=delta,
             comment=result["comment"],
@@ -1124,7 +1132,8 @@ class Room:
     async def _recheck(self, item: dict) -> dict:
         prior = [h for h in self.history if h["kind"] == "answer" and h["seq"] < item["seq"]][-8:]
         context = {"asker": item["name"], "recent": prior,
-                   "film_notes": [row["note"] for row in self.playback.found] if self.playback else [], "reply": item.get("reply"),
+                   "film_notes": item.get("observations", []), "reply": item.get("reply"),
+                   "persona": self.frozen.get("persona"),
                    "discussion_refs": item.get("discussion_refs"),
                    "surface_quote": item.get("surface_quote"), "budget": self.budget}
         return await host.judge_answer(self.puzzle, context, item["q"])
@@ -1163,7 +1172,7 @@ class Room:
         if old == (result["answer"], result["split"], matched):
             return False
         item["original_answer"] = item["a"]
-        item.update(a=result["answer"], text=result["answer"], split=result["split"], score=result["score"],
+        item.update(a=result["answer"], text=result["answer"], aside="", split=result["split"], score=result["score"],
                     comment=result["comment"], coach=result["coach"], repeat=False)
         self.answer_evidence[item["seq"]] = matched
         self.assist_facts.update(matched)
@@ -1229,6 +1238,18 @@ class Room:
             for clue in self._public_clues()
             if clue["a"] == "是" and clue["label"] and not clue["repeat"]
         }
+
+    def inspect_scene(self, pid: str, message: dict):
+        if not self.scene or message.get("round_id") != self.round_id:
+            raise ValueError("本局没有这个现场")
+        player = self.active_player(pid)
+        self._require_clean_input(player)
+        self.scene.act(player.name, message)
+
+    def _observations(self):
+        if self.scene:
+            return [row["note"] for row in self.scene.found.values()]
+        return [row["note"] for row in self.playback.found] if self.playback else []
 
     def inspect_film(self, pid: str, message: dict) -> bool:
         if not self.playback or message.get("round_id") != self.round_id:
@@ -1806,6 +1827,7 @@ class Room:
         self.updated_answers.clear()
         # 保留 self.puzzle：回到大厅仍显示上一碗，房主可以原样再开或换汤
         self.round_id = None
+        self.scene = None
         self.playback = None
         self.group_answer = None
         self.table_members.clear()
@@ -1958,9 +1980,16 @@ class Room:
             "round_index": self.round_index,
             "ready": sorted(pid for pid in self.ready if pid in self.players),
             "board": board,
+            "scene": self.scene.public() if self.scene else None,
             "film": self.playback.public() if self.playback else None,
             "table": {"members": [pid for pid in self.order if pid in self.table_members],
                       "cards": self.table_cards()} if self.table_members else None,
+            # 发言不应挤掉本轮的早期判答。只补回公开问答的显示字段。
+            "earlier_answers": [
+                {k: item[k] for k in ("seq", "pid", "name", "q", "a", "split", "comment",
+                                      "aside", "review", "original_answer", "chat_color") if k in item}
+                for item in self.history[:-40] if item["kind"] == "answer" and not item.get("to")
+            ],
             "history": self.history[-40:],
             "room_chat": self.room_chat.copy() if self.phase == "lobby" else [],
             "theories": sorted(theories, key=lambda theory: theory["submitted_at"]),
