@@ -55,7 +55,7 @@ GUEST_LIFETIME = 4 * 3600
 GUEST_JOIN_TIMEOUT = 60
 GUEST_RECONNECT_TIMEOUT = 180
 GUEST_ACTIONS = {
-    "adult_reply",
+    "adult_reply", "ward_pose",
     "ask", "talk", "room_talk", "judge_talk", "guess", "group_answer", "group_answer_reply", "hint", "reveal", "give_up",
     "vote_soup", "next_suggest", "next_vote", "review_answer", "clue_follow", "table_presence",
     "theory_submit", "conclude", "answer_fit", "inspect_film", "inspect_scene",
@@ -1619,6 +1619,9 @@ async def broadcast(
             _cancel_proposal(room)
             only = None
         state = room.snapshot()
+        if room.scene and room.scene.ward:
+            state["scene"]["ward"] = room.scene.ward.public(room.scene.objects, room.visual)
+        visual = room.visual.copy()
         recipients = [
             (pid, ws, room.private_state(pid))
             for pid, ws in connections.items() if pid in room.players and (only is None or pid == only)
@@ -1630,7 +1633,7 @@ async def broadcast(
                 view = state.copy()
                 if proposal := room.consent:
                     view["consent"] = {**proposal["prompt"], "answered": pid in proposal["yes"]}
-                if room.admitted and pid not in room.visual and view.get("scene"):
+                if state.get("card") and state["card"].get("adult") and pid not in visual and view.get("scene"):
                     view["findings"] = view.pop("scene")["found"]
                 await ws.send_json({"type": "state", "state": view, "private": private, "puzzles_changed": puzzles_changed})
                 if prank_action is not None and prank_action["round_id"] == state["round_id"]:
@@ -1752,6 +1755,24 @@ async def _mechanism_action(room: MechanismRoom, pid: str, kind: str, msg: dict)
     await broadcast(room)
 
 
+async def relay_ward_pose(room: Room, pid, msg):
+    # 只投递给本局现场玩家，移动不触发全房快照，也不推进证据版本。
+    if (room.phase != "playing" or not room.scene or not room.scene.ward or pid not in room.visual
+            or room.round_id != msg.get("round_id") or room.players[pid].finished or room.players[pid].watching):
+        return
+    change = room.scene.ward.move(pid, msg, room.scene.objects)
+    if not change:
+        return
+    event = {"type": "ward_pose", "round_id": room.round_id, "pid": pid, **change}
+    for other, socket in list(CONN.get(room.id, {}).items()):
+        if other not in room.visual or (other == pid) != ("correction" in change):
+            continue
+        try:
+            await socket.send_json(event)
+        except (WebSocketDisconnect, RuntimeError, OSError):
+            continue
+
+
 @app.get("/api/scenes/{round_id}")
 def scene_art(round_id: str, req: Request):
     token = bearer(req)
@@ -1760,7 +1781,7 @@ def scene_art(round_id: str, req: Request):
     uid = user["id"]
     room = registry.get(USER_ROOM.get(uid, ""))
     if (not room or room.round_id != round_id or not room.scene or room.phase != "playing"
-            or f"u{uid}" not in room.visual or not puzzles.adult(room.puzzle)):
+            or room.scene.ward or f"u{uid}" not in room.visual or not puzzles.adult(room.puzzle)):
         raise HTTPException(404, "没有可查看的现场")
     path = BASE / "server" / "scenes" / (room.scene.puzzle_id + ".png")
     return Response(path.read_bytes(), media_type="image/png", headers={"Cache-Control": "private, no-store"})
@@ -2184,6 +2205,8 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                         raise ValueError("请选择进入或离开推理桌")
                     room.set_table_presence(pid, msg.get("round_id"), msg["present"])
                     await broadcast(room)
+                elif kind == "ward_pose":
+                    await relay_ward_pose(room, pid, msg)
                 elif kind == "inspect_scene":
                     room.inspect_scene(pid, msg)
                     await broadcast(room)

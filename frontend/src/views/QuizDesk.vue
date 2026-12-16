@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from "vue";
+import { defineAsyncComponent, computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from "vue";
 import PlayerAvatar from "../components/PlayerAvatar.vue";
 import Icon from "../components/Icon.vue";
 import BrandMark from "../components/BrandMark.vue";
@@ -24,6 +24,7 @@ import type { GameState, Me, PlayerPublic, TableFlip } from "../types/game";
 import { surfaceLines } from "../lib/format";
 import { chatColor } from "../lib/chatColor";
 
+const Ward = defineAsyncComponent(() => import("../components/Ward.vue"));
 const props = defineProps<{
   state: GameState;
   practice?: boolean;
@@ -285,7 +286,7 @@ let tabbing = false;
 function pointer() { tabbing = false; }
 function shortcut(e: KeyboardEvent) {
   if (e.key === "Tab") tabbing = true;
-  if (!live.value || e.isComposing || e.ctrlKey || e.altKey || e.metaKey || e.repeat || document.querySelector("dialog[open]")) return;
+  if (e.defaultPrevented || !live.value || e.isComposing || e.ctrlKey || e.altKey || e.metaKey || e.repeat || document.querySelector("dialog[open]")) return;
   if (e.key === "Escape") {
     if (writing.value) writing.value = false;
     else tab.value = null;
@@ -312,7 +313,10 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="scene" :class="{ nocturne, playing: live, immersive: live && state.scene }">
-    <component :is="state.card.adult ? Afterdark : Investigation" v-if="live && state.scene && state.card" :key="state.round_id" :scene="state.scene" :id="state.card.id"
+    <Ward v-if="live && state.scene?.ward" :key="state.round_id" :scene="state.scene"
+      :round="state.round_id" :me="me.id" :active="!tab && !writing && !uncovered && online!==false"
+      :can-play="canInput" @select="pointTo" />
+    <component :is="state.card.adult ? Afterdark : Investigation" v-else-if="live && state.scene && state.card" :key="state.round_id" :scene="state.scene" :id="state.card.id"
       :round="state.round_id" :can-play="canInput" @select="pointTo" />
     <div class="vignette"></div>
 
@@ -1036,6 +1040,10 @@ onBeforeUnmount(() => {
 .tools .primary-action { background:#661d1b; }
 .tools button:hover { background:#70352c; color:#fff; }
 .tools small { color:#bdae96; font-size:12px; }
+.scene:has(.ward) .vignette, .scene:has(.ward)::after {display:none}
+.scene:has(.ward.is-walking) :is(.topbar,.tools) { opacity:0; pointer-events:none; }
+.scene:has(.ward.is-walking) .dock {bottom:8vh}
+.scene:has(.ward.is-walking .reading) .subtitle { display:none }
 .scene:has(.lift) .subtitle { position:fixed; top:12%; right:20%; max-width:48vw; }
 .subtitle { white-space:pre-line; overflow-wrap:anywhere; max-height:25vh; overflow:auto; pointer-events:auto; font:17px/1.85 var(--font-display); color:#fff2d7; text-align:center; padding:10px 22px; text-shadow:0 1px 4px black; background:#080907e6; border-bottom:1px solid #a57e4a; }
 .playing .ask-bar { padding:12px 18px; width:min(785px,90vw); max-height:60vh; overflow:auto; }

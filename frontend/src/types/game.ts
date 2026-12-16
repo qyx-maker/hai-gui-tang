@@ -20,6 +20,7 @@ export interface FilmState {
 }
 
 export interface SceneState {
+  ward?: import('../lib/ward/types').Layout;
   revision: number;
   objects: Record<string, number | boolean | string>;
   last: { name?: string; action?: string; note?: string };
