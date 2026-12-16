@@ -1,5 +1,4 @@
-// Each row points to the public-scene illustration of one puzzle.
-const sheets = import.meta.glob<string>("../assets/puzzle-covers/plate-*.webp", { eager: true, query: "?url", import: "default" });
+// 这些词只用于决定何时展示局部，不参与判题。
 const catalogue = [
   ["seven_minutes", "窗 楼"],
   ["eleven_years", "门 家"],
@@ -35,11 +34,11 @@ const catalogue = [
   ["sealed_well", "井 被子 碗"],
   ["last_bus", "车 站牌"],
   ["the_third_minute", "剪刀 门槛"],
-  ["night_watch", "钥匙 茶杯"],
+  ["night_watch", "杯 玻璃"],
   ["echo_valley", "峡谷 山"],
   ["paper_children", "纸人"],
-  ["the_fourth_beat", "镜"],
-  ["slow_reflection", "更簿 钟"],
+  ["the_fourth_beat", "锣 门"],
+  ["slow_reflection", "镜 柜 椅"],
   ["one_more_under_the_lamp", "粮仓 搪瓷杯"],
   ["the_weightless_badge", "洗衣房 工牌"],
   ["the_last_red_door", "盐仓 红门"],
@@ -60,14 +59,11 @@ const catalogue = [
 ] as const;
 const index = new Map<string, number>(catalogue.map(([id], i) => [id, i]));
 
-export function coverFor(id?: string) {
-  const i = id === undefined ? undefined : index.get(id);
-  if (i === undefined) return null;
-  const url = sheets[`../assets/puzzle-covers/plate-${Math.floor(i / 12) + 1}.webp`];
-  return url ? { url, row: Math.floor((i % 12) / 4), column: i % 4 } : null;
+export function hasCover(id?: string) {
+  return !!id && (index.has(id) || id === "demo_lamp");
 }
 
 export function depictsPublicClue(id: string, text: string) {
   const i = index.get(id);
-  return i !== undefined && !!coverFor(id) && catalogue[i]?.[1].split(" ").some(word => text.includes(word));
+  return i !== undefined && catalogue[i]?.[1].split(" ").some(word => text.includes(word));
 }

@@ -9,7 +9,18 @@ export type Phase = "lobby" | "playing" | "revealed";
 export type Verdict = "是" | "否" | "无关" | "一半对";
 
 /** puzzles.public_card() */
+export interface FilmState {
+  frames: string[];
+  descriptions: string[];
+  task: string;
+  choices: string[];
+  found: { name: string; picks: number[]; note: string }[];
+  missed: { picks: number[]; note: string }[];
+  question: string;
+}
+
 export interface PuzzleCard {
+  has_film?: boolean;
   id: string;
   title: string;
   type: string;
@@ -276,6 +287,7 @@ export interface GameState {
   card: PuzzleCard | null;
   ambience: string | null;
   ambience_cue: boolean;
+  film?: FilmState | null;
   players: PlayerPublic[];
   ranking: Array<{ id: string; name: string; score: number }>;
   asks_used: number;

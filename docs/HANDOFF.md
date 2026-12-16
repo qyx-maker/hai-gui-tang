@@ -1,6 +1,6 @@
 # 交接文档
 
-> 最后更新 2026-12-04 · 应用声明版本 **v0.16.0** · 仓库 `qyx-maker/hai-gui-tang`（main）
+> 最后更新 2026-12-16 · 应用声明版本 **v0.16.0** · 仓库 `qyx-maker/hai-gui-tang`（codex/nightfilm 分支）
 
 这份文档是给**接手的人**看的：现在能跑到什么程度、哪些地方是坑、下一步该动哪。
 开发过程看 [`DEVLOG.md`](DEVLOG.md)，给 AI 的约束看 [`AI-GUIDE.md`](AI-GUIDE.md)。
@@ -8,6 +8,10 @@
 ---
 
 ## 一、一句话现状
+
+本分支重修 48 碗正式汤，沿用原 ID。启动按原规则刷新未被管理员改稿的内置题。八碗深汤支持现场回放，题文或判分关键内容与种子不符时停用对应回放。服务端见 `server/film.py`，新版交互见 `FilmViewer.vue`，画面与音效见 `frontend/src/lib/` 中的 `nightScenes.ts`、`etching.ts`、`filmSound.ts`。[实机截图](UI-V2-HANDOFF.md#新版实机截图)
+
+经典创作页的试推由 `server/host.py` 和 `server/draft_review.py` 处理。[仓库技能](../skills/haiguitang/SKILL.md)供创作者使用，在线补全不依赖开发机的个人技能。真实模型的通过率、时延和陌生玩家盲测仍待记录。
 
 海龟汤 · 好友推理派对。朋友凭码或邀请链接加入房间，可以并行提问、共同交答，也能在机制房分头调查和分享证物。
 

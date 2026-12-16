@@ -66,12 +66,14 @@ def check_sanitize() -> None:
 
 
 async def check_hall() -> None:
+    from server import draft_review
     from server.app import _await_soup_vote, _finish_soup_vote
 
     assert len(HALL_PUZZLES) == len({p["id"] for p in HALL_PUZZLES})
     for puzzle in HALL_PUZZLES:
+        draft_review.check_draft(puzzle)
         assert puzzle["series"] in puzzles.BUILTIN_SERIES[1:]
-        assert len(puzzles.completion_keys(puzzle)) == 2
+        assert len(puzzles.completion_keys(puzzle)) == (3 if puzzle["difficulty"] == "深" else 2), puzzle["id"]
         assert all(word not in "".join(puzzle["surface"]) for word in puzzle["forbidden"])
     cards = [puzzles.public_card(p) for p in HALL_PUZZLES]
     assert {(p["tradition"], p["tone"]) for p in cards} == {
@@ -87,7 +89,7 @@ async def check_hall() -> None:
         if seed["difficulty"] == "深":
             assert len(stored["facts"]) >= 6
         assert stored["accepted"] == seed["accepted"] and stored["reject"] == seed["reject"]
-        assert puzzles.completion_keys(stored) == {"f1", "f2"}
+        assert puzzles.completion_keys(stored) == set(seed["keystones"])
     store.set_puzzle_status("return_ticket", "hidden")
     assert store.seed_puzzles(HALL_PUZZLES) == 0
     assert store.get_puzzle("return_ticket")["status"] == "hidden"

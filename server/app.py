@@ -58,7 +58,7 @@ GUEST_RECONNECT_TIMEOUT = 180
 GUEST_ACTIONS = {
     "ask", "talk", "room_talk", "judge_talk", "guess", "group_answer", "group_answer_reply", "hint", "reveal", "give_up",
     "vote_soup", "next_suggest", "next_vote", "review_answer", "clue_follow", "table_presence",
-    "theory_submit", "conclude", "answer_fit",
+    "theory_submit", "conclude", "answer_fit", "inspect_film",
     "table_flip", "table_flip_recover",
     "causal_chain", "watch", "unwatch", "leave", "resync", "ping", "table_slap", "prank_throw", "prank_wash", "prank_reflect",
     "mechanism_role", "mechanism_inspect", "mechanism_share", "mechanism_timeline", "mechanism_talk",
@@ -255,6 +255,7 @@ class DraftPuzzle(BaseModel):
     twist: str = ""
     hidden_info: str = ""
     preserve_text: bool = False
+    target_difficulty: Literal["", "浅", "中", "深"] = ""
 
 
 class CustomPuzzle(BaseModel):
@@ -383,7 +384,7 @@ async def api_room_puzzles(code: str, req: Request):
 async def api_analyze_puzzle(body: DraftPuzzle, req: Request):
     """按作者选定的方向整理混合草稿，也支持沿用已分开的汤面和汤底。
 
-    草稿有歧义时返回 ready=false + questions，前端让作者补一句再来。
+    有歧义返回 questions，未通过试推返回 feedback。trial 只供本次创作核对。
     """
     user = cur_user(req)
     surface = (body.surface or "").strip()
@@ -403,7 +404,7 @@ async def api_analyze_puzzle(body: DraftPuzzle, req: Request):
             surface, truth, body.title[:60],
             inspiration=inspiration, direction=direction,
             twist=body.twist.strip(), hidden_info=body.hidden_info.strip(),
-            preserve_text=body.preserve_text,
+            preserve_text=body.preserve_text, target_difficulty=body.target_difficulty,
         )
     except Exception:  # noqa: BLE001
         log.exception("analyze puzzle failed")
@@ -412,11 +413,13 @@ async def api_analyze_puzzle(body: DraftPuzzle, req: Request):
     usage = result.pop("_usage", {})
     store.log_usage(
         user["id"], user["username"], "-", "analyze",
-        body.title[:60] or (inspiration or truth)[:40], "补全" if result.get("ready") else "追问",
+        "（创作草稿已隐藏）", "补全" if result.get("ready") else ("退稿" if result.get("feedback") else "追问"),
         usage.get("ptok", 0), usage.get("ctok", 0),
     )
 
     if not result.get("ready"):
+        if result.get("feedback"):
+            return {"ready": False, "feedback": result["feedback"]}
         return {
             "ready": False,
             "questions": result.get("questions") or [],
@@ -425,7 +428,10 @@ async def api_analyze_puzzle(body: DraftPuzzle, req: Request):
     draft = result["draft"]
     if body.preserve_text:
         draft.update(surface=surface, truth=truth)
-    return {"ready": True, "draft": {**draft, "direction": direction}}
+    response = {"ready": True, "draft": {**draft, "direction": direction}}
+    if not body.preserve_text and result.get("trial"):
+        response["trial"] = result["trial"]
+    return response
 
 
 def _puzzle_author_notes(body: CustomPuzzle) -> dict:
@@ -719,8 +725,9 @@ async def api_update_puzzle(pid: str, body: CustomPuzzle, req: Request):
         keys = body.keystones or []
         ids = {fact.get("id") for fact in facts if isinstance(fact.get("id"), str)
                and isinstance(fact.get("text"), str) and fact["text"].strip()}
-        if len(ids) != len(facts) or not 1 <= len(set(keys)) == len(keys) <= 2 or not set(keys) <= ids:
-            raise HTTPException(400, "事实需有不同编号，并选择 1–2 个已列出的必解点")
+        limit = 3 if body.difficulty == "深" else 2
+        if len(ids) != len(facts) or not 1 <= len(set(keys)) == len(keys) <= limit or not set(keys) <= ids:
+            raise HTTPException(400, f"事实需有不同编号，并选择 1–{limit} 个已列出的必解点")
     try:
         updated = store.update_puzzle(
             pid,
@@ -2006,6 +2013,9 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                         raise ValueError("请选择进入或离开推理桌")
                     room.set_table_presence(pid, msg.get("round_id"), msg["present"])
                     await broadcast(room)
+                elif kind == "inspect_film":
+                    if room.inspect_film(pid, msg):
+                        await broadcast(room)
                 elif kind == "causal_chain":
                     if room.edit_causal_chain(pid, msg):
                         await broadcast(room)

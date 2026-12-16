@@ -9,7 +9,7 @@
 - forbidden 泄底禁词：点评/引导里出现即视为事故，代码会过滤
 - openers   开场假设板（对应降负模式 3）
 
-难度只决定每人问数预算：浅 5 / 中 8 / 深 10。
+内置题单人基准问数：浅 8 / 中 12 / 深 18。
 """
 
 PUZZLES = [
@@ -305,6 +305,8 @@ def public_card(p: dict, *, for_admin: bool = False) -> dict:
     内容提示只公开「题材偏重」这个布尔值，不在接口里点名死亡或超自然——
     那本身就是谜底的一部分。管理员接口用 for_admin=True 拿完整标记。
     """
+    from .film import available
+
     flavor = p.get("flavor") or ""
     tone = next((tone for tone in ("黑汤", "红汤", "清汤") if tone in flavor), "清汤")
     series = series_of(p)
@@ -317,6 +319,7 @@ def public_card(p: dict, *, for_admin: bool = False) -> dict:
         "per_player": p["per_player"],
         "surface": p["surface"],
         "cover_url": public_cover(p),
+        "has_film": available(p),
         "series": series,
         "tone": tone,
         "tradition": "变格" if series == "变格推理" else ("本格" if p.get("source", "builtin") == "builtin" else None),
