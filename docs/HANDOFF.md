@@ -9,7 +9,7 @@
 
 ## 一、一句话现状
 
-新增 4 碗强烈内容，沿用原有题目的 ID。启动按原规则刷新未被管理员改稿的内置题。七碗深汤使用全屏现场，另五碗保留四格回放。题文或判分关键内容与种子不符时停用对应交互。现场由 `server/scene.py`、`Investigation.vue` 和 `sceneAudio.ts` 负责。回放服务端见 `server/film.py`，新版交互见 `FilmViewer.vue`，画面与音效见 `frontend/src/lib/` 中的 `nightScenes.ts`、`etching.ts`、`filmSound.ts`。[实机截图](UI-V2-HANDOFF.md#新版实机截图)
+新增 4 碗强烈内容，沿用原有题目的 ID。启动按原规则刷新未被管理员改稿的内置题。七碗深汤使用全屏现场，另五碗保留四格回放。题文或判分关键内容与种子不符时停用对应交互。现场由 `server/scene.py` 分派。固定视角使用 `Investigation.vue` 或 `Afterdark.vue`。《空床费》使用 `server/ward.py`、`Ward.vue` 和 `frontend/src/lib/ward/`。前端增加 Three.js，按锁文件安装并重建即可，无新增数据库迁移或外部素材服务。回放服务端见 `server/film.py`，新版交互见 `FilmViewer.vue`，画面与音效见 `frontend/src/lib/` 中的 `nightScenes.ts`、`etching.ts`、`filmSound.ts`。[实机截图](UI-V2-HANDOFF.md#新版实机截图)
 
 经典创作页的试推由 `server/host.py` 和 `server/draft_review.py` 处理。[仓库技能](../skills/haiguitang/SKILL.md)供创作者使用，在线补全不依赖开发机的个人技能。真实模型的通过率、时延和陌生玩家盲测仍待记录。
 

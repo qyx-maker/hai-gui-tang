@@ -212,6 +212,12 @@ function onMessage(msg: any) {
       if (msg.can_author) window.setTimeout(loadGuestInvite, 300)
       break
 
+    case 'ward_pose':
+      if (S.state?.round_id === msg.round_id && S.state.scene?.ward) {
+        window.dispatchEvent(new CustomEvent('ward-pose', { detail:msg }))
+      }
+      break
+
     case 'state':
       S.online = true
       if (S.state?.round_id !== msg.state.round_id || msg.state.phase !== 'playing') {

@@ -3,11 +3,12 @@ from dataclasses import dataclass, field
 import re
 
 from .library import HALL_PUZZLES
+from .ward import Ward
 
 MIRROR, GONG, WELL = "slow_reflection", "the_fourth_beat", "sealed_well"
 INITIAL = {
     "negative": {"mask": "none", "tilt": False},
-    "ward": {"curtain": True, "glass": False},
+    "ward": {"door": False, "curtain": 0, "glass": False, "lamp": True},
     "lift": {"floor": 3, "side": False},
     "thread": {"inch": 0, "lamp": False},
     MIRROR: {"minute": 0, "lit": True, "seated": False, "offered": False},
@@ -32,21 +33,30 @@ class Scene:
     last: dict = field(default_factory=dict)
     objects: dict = field(init=False)
 
+    ward: Ward | None = field(default=None, init=False)
+
     def __post_init__(self):
+        if self.puzzle_id == "ward":
+            self.ward = Ward()
         self.objects = INITIAL[self.puzzle_id].copy()
 
     def public(self) -> dict:
         return {"revision": self.revision, "objects": self.objects.copy(),
                 "last": self.last.copy(), "found": list(self.found.values())}
 
-    def act(self, name: str, msg: dict):
+    def act(self, name: str, msg: dict, pid: str = ""):
         if type(msg.get("revision")) is not int or msg["revision"] != self.revision:
             raise ValueError("现场已经变化，请按当前状态再试")
         action = msg.get("action")
         if not isinstance(action, str):
             raise ValueError("请指定现场动作")
         run = {MIRROR: self.mirror, GONG: self.gong, WELL: self.well}.get(self.puzzle_id, self.afterdark)
-        note, key = run(action)
+        if self.ward:
+            note, key = self.ward.inspect(pid, action, self.objects, self.found)
+            if key in self.found:
+                return
+        else:
+            note, key = run(action)
         self.revision += 1
         self.last = dict(name=name, action=action, note=note)
         if key:
@@ -65,18 +75,6 @@ class Scene:
                 return "水往低处走。红线紧贴着相纸，没跟着水动。", "tilt"
             if action == "clips":
                 return "历年的取件小样叠在一起。右边始终是父亲。左边有两层眼睛，上面那双和我一样。", "clips"
-        elif self.puzzle_id == "ward":
-            if action == "palm":
-                return "右手掌印的小指只到第二节。哥哥小时候缺的正是这一截。", "palm"
-            if action == "tube":
-                return "玻璃管里一滴也没少。床单上渗血的地方，与我昨晚受伤的位置相同。", "tube"
-            if action in ("curtain", "glass"):
-                s[action] = not s[action]
-                if s["curtain"] and not s["glass"]:
-                    return "视线又断了。墙上的指印一点点扣紧，床单重新洇湿。", "hidden"
-                if s["curtain"]:
-                    return "帘子没动。玻璃里刚照出病床，掌印就松了。我胸前的旧疤开始渗血。", "reflected"
-                return "从隔床望过来。墙上的手松开，血往床单里缩。我的胸口开始疼。", "open"
         elif self.puzzle_id == "lift":
             if action == "feet":
                 return "脚印深得压出了布纹。左脚两趾连在一起，和父亲一样。只有这一双赤脚。", "feet"

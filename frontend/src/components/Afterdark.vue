@@ -25,8 +25,6 @@ type Spot = [string, string, number, number, string]
 const locations: Record<string, Spot[]> = {
   negative: [['clips','取件小样',49,26,'对光看'], ['woman','左边的人像',45,54,'遮住左脸'],
     ['man','右边的人像',58,50,'遮住右脸'], ['tilt','盘中血迹',61,73,'倾斜显影盘']],
-  ward: [['palm','墙面掌印',58,31,'比对指节'], ['tube','输液管',78,43,'检查血流'],
-    ['glass','窗玻璃',29,30,'转动玻璃'], ['curtain','床帘',15,59,'拉开床帘']],
   lift: [['feet','血脚印',49,78,'量脚印'], ['side','门槛',68,69,'打侧光'],
     ['up','轿厢',85,28,'上一层'], ['down','轿厢',85,42,'下一层']],
   thread: [['hand','手指上的线',36,70,'顺线摸索'], ['lamp','衣襟血迹',29,47,'移灯斜照'],
@@ -35,7 +33,6 @@ const locations: Record<string, Spot[]> = {
 function label([key, , , , title]: Spot) {
   const s = obj.value
   if (s.mask === key) return '撤下遮片'
-  if (key === 'curtain' && !s.curtain) return '拉回床帘'
   if (key === 'side' && s.side) return '熄灭侧灯'
   if (key === 'tilt' && s.tilt) return '放平显影盘'
   return title
@@ -63,15 +60,11 @@ onBeforeUnmount(() => {sound?.close(); controller.abort(); if (artwork.value) UR
 <template>
   <section class="darkroom" aria-label="共享现场">
     <div v-if="artwork" class="plate" :class="[id,{show}]">
-      <div class="print" :class="{ close:lens, pale:obj.glass || obj.curtain===false, tilted:obj.tilt }"
+      <div class="print" :class="{ close:lens, tilted:obj.tilt }"
         :style="{backgroundImage:'url('+artwork+')',transformOrigin:lens}">
         <template v-if="id==='negative'">
           <i v-if="obj.mask!=='none'" class="mask" :class="String(obj.mask)"></i>
           <i v-else class="seep"></i>
-        </template>
-        <template v-if="id==='ward'">
-          <i class="fabric" :class="{ drawn:!obj.curtain }"></i>
-          <i v-if="obj.glass" class="reflection" :style="{backgroundImage:'url('+artwork+')'}"></i>
         </template>
         <template v-if="id==='lift'">
           <i class="shadow" :style="{height:(Number(obj.floor)-1)*4+'%'}"></i>
@@ -112,10 +105,6 @@ onBeforeUnmount(() => {sound?.close(); controller.abort(); if (artwork.value) UR
 .mask.man { left:53%; top:46% }
 .seep { background:#a00b0b80; top:77%; left:53%; width:.34%; height:8%; border-radius:50%; transform-origin:top; animation:drip 5s infinite }
 @keyframes drip { from{transform:scaleY(0)} to{transform:scaleY(1.8);opacity:.1} }
-.fabric { left:0; top:13%; height:73%; width:16%; background:repeating-linear-gradient(92deg,#12435166,#02161b9c 13%,#14505e55 22%); box-shadow:8px 0 21px #00131670 }
-.drawn { transform:translateX(-90%) }
-.pale { filter:saturate(.26) brightness(1.18) }
-.reflection { inset:4% 63% 56% 17%; background-size:210%; background-position:58% 32%; transform:scaleX(-1); opacity:.64; mix-blend-mode:screen }
 .shadow { top:75%; left:39%; width:25%; background:#23180e; filter:blur(12px) }
 .grazing,.glow { inset:0; background:radial-gradient(ellipse 33% 9% at 53% 81%,#ffc47d75,transparent) }
 .grazing::after { content:''; position:absolute; top:82%; left:51%; width:1%; height:1.2%; border-radius:50%; border:3px solid #1d0f0c; box-shadow:0 0 9px #eba }

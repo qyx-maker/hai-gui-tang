@@ -41,9 +41,11 @@
 
 状态：✅ 已接 / ⚠ 接了但参数不对 / ❌ 未接。
 
-选单中 `adult=true` 的题只显示强烈内容与可展开的 `tags`，汤面留空。房内用 `state.consent` 提示，中途进房用 `adult_join.proposal`。客户端回传 `adult_reply`、确认编号 `id`、布尔 `adult` 和 `visual`。仅已确认现场的玩家可带 Bearer 凭据读取 `GET /api/scenes/{round_id}`。仅文字玩家收到 `state.findings`。强烈内容不进入跨局复盘。
+选单中 `adult=true` 的题只显示强烈内容与可展开的 `tags`，汤面留空。房内用 `state.consent` 提示，中途进房用 `adult_join.proposal`。客户端回传 `adult_reply`、确认编号 `id`、布尔 `adult` 和 `visual`。仅暗房、电梯、裁缝铺三关已确认现场的玩家可带 Bearer 凭据读取 `GET /api/scenes/{round_id}`。仅文字玩家收到 `state.findings`。强烈内容不进入跨局复盘。
 
 全屏现场读 `card.has_scene` 与 `state.scene`。后者包含 `revision`、`objects`、`last`、`found`。近看、井口或堂屋视角、音量留在本机。公开问答按顺序合并 `state.earlier_answers` 与 `state.history` 的公开回答，`aside` 仅展示，不影响 `a` 和计分。
+
+病区的 `state.scene.ward` 包含出生点、碰撞体、交互范围、纸面内容和现场玩家姿态。仅文字席不接收该对象、姿态事件或底图。客户端本地预测移动，服务端校验移动距离、沿途碰撞、操作距离、视线、照明和持续观察。门、帘、镜、床头灯等操作仍走 `inspect_scene`。位置包不增加现场版本，也不扣问数。
 
 四格回放选汤读 `card.has_film`，局内读 `state.film`。只返回当前任务、可选行动、本步误选和已解锁发现，完成后才返回建议问题。提交时用 `found.length` 作步骤，过期提交不能推进。经典创作页的 `POST /api/puzzles/analyze` 试推约定见 [AI 指南](AI-GUIDE.md)。
 
@@ -56,6 +58,7 @@
 | 投票选汤 | `vote_soup` | `_cast_room_vote` | ✅ |
 | 提问 | `ask` | `Room.begin_question` | ✅ |
 | 全屏现场 | `inspect_scene` | `Room.inspect_scene` | ✅ 携带 `round_id`、当前整数 `revision` 和动作 `action`。服务端校验座位、轮次、版本和物件状态，过期提交不执行。 |
+| 病区走动 | `ward_pose` | `relay_ward_pose` | ✅ 带 `round_id`、米制 `x,z`、弧度 `yaw,pitch` 和布尔 `low,torch`。同局现场同伴收到 `pid,pose`，越界时本人收到 `correction`。 |
 | 现场回放 | `inspect_film` | `Room.inspect_film` | ✅ 带 `round_id`、`step`、`picks`。步骤 0、1 传两个不同的底片下标（0–3），步骤 2 传一个行动下标（0–2），均为数组。 |
 | 发言 | `talk` | `Room.talk` | ✅ |
 | 选汤聊天 | `room_talk` | `Room.talk_in_lobby` | ✅（仅大厅，使用 `state.room_chat`） |

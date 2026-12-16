@@ -469,8 +469,13 @@ class Room:
             self._push("system", f"{reason}「{new.name}」现在是房主")
         return new.id
 
+    def _leave_ward(self, pid: str) -> None:
+        if self.scene and self.scene.ward:
+            self.scene.ward.visitors.pop(pid, None)
+
     def leave(self, pid: str, hard: bool = False) -> None:
         """hard=False 只是掉线（保留座位等重连）；hard=True 是主动退出，彻底移除。"""
+        self._leave_ward(pid)
         self.table_members.discard(pid)
         self.ready.discard(pid)
         p = self.players.get(pid)
@@ -879,6 +884,7 @@ class Room:
         efficiency = round(left / max(1, self.budget) * EFFICIENCY_MAX)
         for player in players:
             self._cancel_questions(player)
+            self._leave_ward(player.id)
             player.solved = True
             player.play_finished = time.time()
             if not self.team_exploration:
@@ -1267,7 +1273,7 @@ class Room:
             raise ValueError("本局没有这个现场")
         player = self.active_player(pid)
         self._require_clean_input(player)
-        self.scene.act(player.name, message)
+        self.scene.act(player.name, message, pid)
 
     def _observations(self):
         if self.scene:
@@ -1823,6 +1829,7 @@ class Room:
         store.record_puzzle_reveals(self.puzzle["id"], [player.user_id], self.round_id)
         if theory is not None:
             player.theories.append(theory)
+        self._leave_ward(player.id)
         player.gave_up = True
         player.play_finished = time.time()
         self._cancel_questions(player)

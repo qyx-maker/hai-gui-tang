@@ -344,7 +344,7 @@ class FilmTest(unittest.TestCase):
         with patch.object(app, "CONSENT_SECONDS", .001):
             asyncio.run(expiry())
         for pid, sequence in {"negative":"clips tilt man man", "lift":"feet side down down up",
-                              "ward":"palm tube glass curtain", "thread":"hand lamp loosen loosen rewind"}.items():
+                              "thread":"hand lamp loosen loosen rewind"}.items():
             with self.assertRaises(ValueError):
                 self.room(pid)
             site = scene.Scene(pid)
@@ -353,6 +353,51 @@ class FilmTest(unittest.TestCase):
             self.assertGreaterEqual(len(site.found), 3)
             with self.assertRaises(ValueError):
                 site.act("甲", dict(action=action, revision=0))
+
+    def test_ward_visual_only_pose_relay_and_direct_guess(self):
+        from server.ward import START
+        token = self.client.post("/api/login", json={"username": config.ADMIN_USER, "password": config.ADMIN_PASSWORD}).json()["token"]
+        auth = {"Authorization": f"Bearer {token}"}
+        code = self.client.post("/api/rooms", headers=auth, json={"name": "试映"}).json()["room"]["code"]
+        invite = self.client.put(f"/api/rooms/{code}/guest-invite", headers=auth, json={"enabled": True}).json()["invite"]
+        def guest(name):
+            return self.client.post(f"/api/invites/{code}/join", json={"invite": invite, "nickname": name}).json()["token"]
+
+        def socket(bearer):
+            return self.enterContext(self.client.websocket_connect(f"/ws?token={bearer}"))
+
+        def last(ws, msg=None):
+            return self.packets(ws, msg)[-1]["state"]
+
+        enter = {"type": "enter", "room": code}
+        one = socket(token)
+        last(one, enter)
+        second = guest("文字席")
+        two = socket(second)
+        last(two, enter)
+        three = socket(guest("现场席"))
+        last(three, enter)
+        proposal = last(one, dict(type="start", puzzle_id="ward"))["consent"]
+        yes = dict(type="adult_reply", adult=True, visual=True, id=proposal["id"])
+        last(one, yes)
+        last(two, dict(yes, visual=False))
+        view = last(three, yes)
+        rid = view["round_id"]
+        self.assertIn("ward", view["scene"])
+        self.assertNotIn("scene", last(two))
+        self.assertIn("ward", last(one)["scene"])
+        self.assertEqual(self.client.get(f"/api/scenes/{rid}", headers=auth).status_code, 404)
+        msg = dict(type="ward_pose", round_id=rid, **START)
+        self.assertEqual(self.packets(one, msg), [])
+        self.assertEqual(three.receive_json()["pose"], START)
+        two.send_json({"type": "ping"})
+        self.assertEqual(two.receive_json()["type"], "pong")
+        inspect = dict(type="inspect_scene", action="sheet", round_id=rid, revision=0)
+        self.packets(one, inspect, error=True)
+        self.packets(two, inspect, error=True)
+        keys = store.get_puzzle("ward")["keystones"]
+        with patch.object(host, "judge_guess", AsyncMock(return_value={"matched": keys})):
+            self.assertTrue(self.packets(two, dict(type="guess", text="隔帘两边的推断"))[-1]["private"]["reveal"])
 
     def packets(self, ws, message=None, *, error=False):
         # 同一连接按顺序处理消息。pong 是本次动作广播结束的边界，重复点选也无需等待快照。
