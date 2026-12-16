@@ -45,7 +45,9 @@ const isHost = computed(() => props.state?.host === props.me.id);
 const seats = computed(() => props.state?.players ?? []);
 const ownSeat = computed(() => seats.value.find(player => player.id === props.me.id));
 const card = computed(() => picked.value ?? props.state?.card ?? null);
-const voteCards = computed(() => S.puzzles.filter(item => item.votable)
+const filmOnly = ref(false);
+const voteTitleFor = (id?: string) => S.puzzles.find(item => item.id === id)?.title;
+const voteCards = computed(() => S.puzzles.filter(item => item.votable && (!filmOnly.value || item.has_film))
   .sort((a, b) => (b.quality_score ?? 0) - (a.quality_score ?? 0)));
 const mine = computed(() => S.puzzles.filter(item => item.source === "custom" && item.mine));
 const coverId = ref("");
@@ -74,7 +76,7 @@ async function updateCover(event?: Event) {
     coverBusy.value = false;
   }
 }
-const voteTitle = computed(() => voteCards.value.find(item => item.id === props.votedFor)?.title);
+const voteTitle = computed(() => voteTitleFor(props.votedFor ?? undefined));
 const capacity = 10;
 const filled = computed(() => seats.value.length);
 
@@ -378,6 +380,8 @@ async function invite() {
       <div class="modal-card wide">
         <header>
           <h3>选一碗汤</h3>
+          <button type="button" class="btn film-only" :aria-pressed="filmOnly"
+            @click="filmOnly = !filmOnly; hovering = null">只看现场回放</button>
           <span class="pick-count">{{ voteCards.length }} 碗可投</span>
           <button class="close" @click="pickerOpen = false"><Icon name="x" :size="16" /></button>
         </header>
@@ -394,9 +398,10 @@ async function invite() {
               @keydown.enter.prevent="choose(item)"
               @keydown.space.prevent="choose(item)"
             >
-              <PuzzleCover class="pick-thumb" :card="item" />
+              <PuzzleCover class="pick-thumb" :card="item" :resolution="144" />
               <div class="pick-main">
                 <b>{{ item.title }}</b>
+                <span v-if="item.has_film" class="tag wine">现场回放</span>
                 <span v-if="item.quality_score" class="tag ok">好汤推荐</span>
                 <span v-if="state.vote" class="tag">{{ state.vote.counts[item.id] ?? 0 }} 票</span>
                 <span v-if="item.series" class="tag">{{ item.series }}</span>
@@ -736,6 +741,8 @@ legend { font-size: 11px; color: var(--text-mute); display: flex; align-items: c
 .modal-card .close { margin-left: auto; color: var(--text-mute); }
 .pick-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 336px minmax(0, 1fr); }
 .picklist { overflow: auto; padding: 8px; border-right: 1px solid var(--line); }
+.film-only { margin-left: 10px; padding: 6px 9px; font-size: 12px; }
+.film-only[aria-pressed="true"] { background: var(--c-wine); border-color: var(--c-amber); }
 .pick-thumb { float: left; width: 46px !important; height: 39px !important; margin-inline-end: 8px; border-radius: 3px; }
 .picklist li { display: flow-root; padding: 11px 12px; border-radius: 9px; cursor: pointer; border: 1px solid transparent; outline: none; }
 .picklist li:hover, .picklist li.hover { background: rgba(197,181,154,.07); border-color: var(--line); }
@@ -764,7 +771,13 @@ legend { font-size: 11px; color: var(--text-mute); display: flex; align-items: c
 .d-surface p + p { margin-top: 8px; }
 .pick-detail .btn.wide { margin: 0; padding: 10px; font-size: 12.5px; }
 @media (max-width: 680px) {
-  .pick-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(110px, 1fr) minmax(0, 1fr); }
+  .pick-body { display: block; overflow: auto; }
+  .pick-detail { display: none; }
+  .picklist p { color: var(--text-dim); }
+  .modal-card header { padding: 10px; }
+  .pick-count { color: var(--text-dim); }
+  .modal-card .close { min-height: 44px; min-width: 36px; }
+  .film-only { min-height: 44px; }
   .picklist { border-right: 0; border-bottom: 1px solid var(--line); }
 }
 </style>

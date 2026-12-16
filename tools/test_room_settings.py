@@ -176,6 +176,9 @@ async def main():
         c2 = Client(token)
         try:
             await c2.open(code2)
+            # 新建房默认团队探索，对照组必须明确切到经典排位。
+            await c2.act(type="settings", rounds=3, hints_per_round=3, ruleset="ranked")
+            assert c2.state["settings"]["ruleset"] == "ranked"
             await c2.act(type="start", puzzle_id=pz["id"])
             deltas2 = []
             for i in range(4):
@@ -201,4 +204,5 @@ async def main():
     print(f"\n共 {len(ok)} 项通过")
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

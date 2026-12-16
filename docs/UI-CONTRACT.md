@@ -41,6 +41,8 @@
 
 状态：✅ 已接 / ⚠ 接了但参数不对 / ❌ 未接。
 
+选汤读 `card.has_film`，局内读 `state.film`。只返回当前任务、可选行动、本步误选和已解锁发现，完成后才返回建议问题。提交时用 `found.length` 作步骤，过期提交不能推进。经典创作页的 `POST /api/puzzles/analyze` 试推约定见 [AI 指南](AI-GUIDE.md)。
+
 | 界面动作 | 消息 | 后端入口 | 状态 |
 | --- | --- | --- | --- |
 | 进房间 / 练习 | `enter` / `tutorial` | `ws_endpoint` | ✅ / ❌（v2 还没有教程入口） |
@@ -49,6 +51,7 @@
 | 选汤开局 | `start` | `Room.start` | ✅ |
 | 投票选汤 | `vote_soup` | `_cast_room_vote` | ✅ |
 | 提问 | `ask` | `Room.begin_question` | ✅ |
+| 现场回放 | `inspect_film` | `Room.inspect_film` | ✅ 带 `round_id`、`step`、`picks`。步骤 0、1 传两个不同的底片下标（0–3），步骤 2 传一个行动下标（0–2），均为数组。 |
 | 发言 | `talk` | `Room.talk` | ✅ |
 | 选汤聊天 | `room_talk` | `Room.talk_in_lobby` | ✅（仅大厅，使用 `state.room_chat`） |
 | 尝试完整通关 | `guess` | `Room.guess` | ✅ |

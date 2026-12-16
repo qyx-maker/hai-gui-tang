@@ -390,7 +390,7 @@ uvicorn.run("server.app:app", port=int(sys.argv[1]), log_level="warning")
             if st["state"]["phase"] == "playing":
                 break
         assert st["state"]["card"]["id"] == "three_dry_alarms", st["state"]
-        assert st["state"]["budget"] == 28 and st["state"]["board"]["total"] == 6
+        assert st["state"]["budget"] == 28 and st["state"]["board"]["total"] == 7
         assert st["state"]["settings"]["ruleset"] == "explore"
         assert st["state"]["ranking"] == []
         assert st["state"]["room_chat"] == [] and "选汤时先聊聊" not in str(st["state"]["history"])

@@ -191,24 +191,38 @@
       <label for="pzTitle">标题</label>
       <input id="pzTitle" maxlength="20" placeholder="比如「多盛的一碗饭」">
       <div id="pzInspireFields" hidden>
+        <label for="pzTarget">想让玩家推到哪一步？</label>
+        <select id="pzTarget">
+          <option value="">由故事决定难度</option>
+          <option value="浅">浅汤 · 识破一个误认</option>
+          <option value="中">中汤 · 用发现追查下一件事</option>
+          <option value="深">深汤 · 两路线索推翻同一个误判</option>
+        </select>
         <label for="pzDirection">发展方向 · 可选</label>
         <input id="pzDirection" maxlength="300" placeholder="比如：走身份反转，保留温情结尾">
         <label for="pzInspiration">灵感或补充草稿</label>
         <textarea id="pzInspiration" rows="5" maxlength="4000"
           placeholder="可以一起写异常现象、真正原因、想埋的线索，或你想调整的设定。"></textarea>
-        <button id="pzAnalyze" class="primary">让主持人整理草稿</button>
+        <p class="hint">写下一个反常瞬间就够了。出稿后由 AI 换个角度试推，遇到断点会自动改写一次。</p>
+        <button id="pzAnalyze" class="primary">补全故事并试推</button>
         <p class="msg" id="pzMsg" role="status"></p>
       </div>
     </section>
 
     <section class="panel" id="pzParams">
       <h3 id="pzParamsTitle">完整出题稿</h3>
+      <details id="pzTrial" class="facts" hidden>
+        <summary id="pzTrialSummary"></summary>
+        <div id="pzTrialPaths"></div>
+        <p class="hint">仅供你本次核对。AI 试推读过汤底，保存时不附带这份记录。</p>
+      </details>
+      <p class="hint" id="pzTrialChanged" hidden>稿件已修改，原试推不再适用。可重新试推或手动核对通关点。</p>
       <label for="pzSurface">汤面 · 玩家开局看到</label>
       <textarea id="pzSurface" rows="4" maxlength="600"></textarea>
       <label for="pzTruth">汤底 · 玩家通关或结束个人推理后可见</label>
       <textarea id="pzTruth" rows="5" maxlength="4000"></textarea>
       <div id="pzImportKeys">
-        <label for="pzKeyText">通关点 · 一到两条，每行一条</label>
+        <label for="pzKeyText">通关点 · 每行一条，深汤最多三条，其他最多两条</label>
         <textarea id="pzKeyText" rows="2" placeholder="写下玩家必须猜中的关键事实"></textarea>
         <button id="pzExtract" class="ghost">请主持人提取通关点</button>
         <p class="msg" id="pzExtractMsg" role="status"></p>
@@ -260,14 +274,14 @@
       </div>
 
       <div class="field">
-        <label>每人提问次数 · <b id="ppVal">6</b> 问</label>
-        <input id="ppRange" type="range" min="4" max="15" step="1" value="6">
+        <label>单人基准问数 · <b id="ppVal">6</b> 问</label>
+        <input id="ppRange" type="range" min="4" max="20" step="1" value="6">
         <p class="hint">调高更容易通关，调低更烧脑。别人看不出你调过。</p>
       </div>
 
       <details class="facts" id="factsBox">
         <summary>关键事实 <span id="factsCount" class="dim"></span></summary>
-        <p class="hint">主持人靠这几条判分和算进度。写错了可以不管，保存后也能重来。</p>
+        <p class="hint">主持人按这些事实判分。带「必解」的几条要能共同解释整个故事。</p>
         <ol id="factsList"></ol>
       </details>
 

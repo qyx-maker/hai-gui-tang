@@ -9,7 +9,7 @@ from collections import Counter
 from uuid import uuid4
 from dataclasses import dataclass, field
 
-from . import host, puzzle_quality, puzzles, store
+from . import film, host, puzzle_quality, puzzles, store
 from .awards import RoundAwards, award_events
 from .banter import BanterRound
 from .causal_chain import CausalChain
@@ -362,6 +362,7 @@ class Room:
         self.previous_round: PreviousRound | None = None
         self.group_answer: GroupAnswer | None = None
         self.table_members: set[str] = set()
+        self.playback: film.Playback | None = None
         self.causal_chain: CausalChain | None = None
         self.causal_review: dict | None = None
         self.exploration_review: dict | None = None
@@ -557,6 +558,7 @@ class Room:
             self.archive_round_review(self.puzzle["title"])
         self.archive_causal_chain()
         self.puzzle = puzzle
+        self.playback = film.Playback(film.REELS[puzzle_id]) if film.available(puzzle) and not self.practice else None
         self.round_id = uuid4().hex
         if not self.practice:
             self.causal_chain = CausalChain(puzzle["title"])
@@ -1001,6 +1003,7 @@ class Room:
         known_at_submit = self.confirmed.copy()
         ctx = {
             "confirmed_facts": sorted(known_at_submit),
+            "film_notes": [row["note"] for row in self.playback.found] if self.playback else [],
             "recent": [
                 {"name": h["name"], "q": h["q"], "a": h["a"], "own": h["pid"] == player.id}
                 for h in self.history if h["kind"] == "answer"
@@ -1120,7 +1123,8 @@ class Room:
 
     async def _recheck(self, item: dict) -> dict:
         prior = [h for h in self.history if h["kind"] == "answer" and h["seq"] < item["seq"]][-8:]
-        context = {"asker": item["name"], "recent": prior, "reply": item.get("reply"),
+        context = {"asker": item["name"], "recent": prior,
+                   "film_notes": [row["note"] for row in self.playback.found] if self.playback else [], "reply": item.get("reply"),
                    "discussion_refs": item.get("discussion_refs"),
                    "surface_quote": item.get("surface_quote"), "budget": self.budget}
         return await host.judge_answer(self.puzzle, context, item["q"])
@@ -1225,6 +1229,13 @@ class Room:
             for clue in self._public_clues()
             if clue["a"] == "是" and clue["label"] and not clue["repeat"]
         }
+
+    def inspect_film(self, pid: str, message: dict) -> bool:
+        if not self.playback or message.get("round_id") != self.round_id:
+            raise ValueError("本局没有这段回放")
+        player = self.active_player(pid)
+        self._require_clean_input(player)
+        return self.playback.act(player.name, message)
 
     def edit_causal_chain(self, pid: str, message: dict) -> bool:
         if self.causal_chain is None or message.get("round_id") != self.round_id:
@@ -1795,6 +1806,7 @@ class Room:
         self.updated_answers.clear()
         # 保留 self.puzzle：回到大厅仍显示上一碗，房主可以原样再开或换汤
         self.round_id = None
+        self.playback = None
         self.group_answer = None
         self.table_members.clear()
         self.departed.clear()
@@ -1946,6 +1958,7 @@ class Room:
             "round_index": self.round_index,
             "ready": sorted(pid for pid in self.ready if pid in self.players),
             "board": board,
+            "film": self.playback.public() if self.playback else None,
             "table": {"members": [pid for pid in self.order if pid in self.table_members],
                       "cards": self.table_cards()} if self.table_members else None,
             "history": self.history[-40:],

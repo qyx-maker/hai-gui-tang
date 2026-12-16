@@ -8,6 +8,8 @@ import SoupRating from "../components/SoupRating.vue";
 import CausalReview from "../components/CausalReview.vue";
 import ExplorationReview from "../components/ExplorationReview.vue";
 import DeductionTable from "./DeductionTable.vue";
+import FilmViewer from "../components/FilmViewer.vue";
+import { hasCover } from "../lib/puzzleCovers";
 import PuzzleCover from "../components/PuzzleCover.vue";
 import TheoryPanel from "../components/TheoryPanel.vue";
 import HostBanter from "../components/HostBanter.vue";
@@ -148,6 +150,7 @@ const peers = computed(() =>
   )
 );
 
+const nocturne = computed(() => props.state.card?.tone !== "清汤" && hasCover(props.state.card?.id));
 const canPlay = computed(() => !revealed.value && !myseat.value.watching && !myseat.value.solved && !myseat.value.gave_up
   && flipRemaining.value === 0);
 const recentFlip = computed(() => props.state.history.filter(item => item.action === "flip" && item.pid !== props.me.id).at(-1));
@@ -195,6 +198,15 @@ function submit() {
   if (mode.value === "guess") mode.value = "ask";
 }
 
+function useFinding(question: string) {
+  if (!canInput.value || draft.value.trim()) return;
+  mode.value = "ask";
+  replyTo.value = null;
+  surfaceQuote.value = null;
+  draft.value = question;
+  nextTick(() => input.value?.focus());
+}
+
 function quoteAnswer(item: any) {
   if (!canInput.value || props.practice) return;
   replyTo.value = replyTo.value?.seq === item.seq ? null : { seq: item.seq, name: item.name || "玩家", q: item.q };
@@ -234,7 +246,7 @@ const reviewLabel = (r?: string | null) => {
 </script>
 
 <template>
-  <div class="scene">
+  <div class="scene" :class="{ nocturne }">
     <div class="vignette"></div>
 
     <div class="stage">
@@ -274,7 +286,7 @@ const reviewLabel = (r?: string | null) => {
         </div>
       </header>
 
-      <div class="grid">
+      <div class="grid" :class="{ composing: canPlay }">
         <aside class="col-left">
           <section class="panel roomcard">
             <div class="rc-head"><span>推理对局 · 房间 #{{ state.room }}</span></div>
@@ -326,17 +338,23 @@ const reviewLabel = (r?: string | null) => {
         </aside>
 
         <main class="mid">
-          <PrankTable :visible="!practice && !revealed" :enabled="pranksOn" :open="tableOpen" :manage="isHost && !state.guided" :players="state.players"
+          <PrankTable :visible="!practice && !revealed && (!nocturne || tableOpen || pranksOn)" :enabled="pranksOn" :open="tableOpen" :manage="isHost && !state.guided" :players="state.players"
             :flights="state.prank_flights ?? []" :cues="prankCues ?? []" :defense="prankDefense" :me="me.id"
             :can-play="canPlay" :can-defend="canPlay && !!pranks && !pranks.shell_used" :online="online !== false"
             :throw-cost="pranks?.throw_cost" :asks-left="asksLeft" :flip="tableFlip" :flip-remaining="flipRemaining" :flip-notice="flipNotice"
             @throw="(id, cost, power) => emit('throw', id, cost, power)"
             @reflect="id => emit('reflect', id)" @slap="cue => emit('slap', cue)"
             @toggle="value => emit('pranks', value)" @flip="emit('flip')" @recover="picked => emit('recover', picked)">
+            <FilmViewer v-if="state.film && state.card && !tableOpen" :card="state.card" :film="state.film"
+              :round="state.round_id" :can-play="canInput" :can-ask="canInput && !draft.trim() && asksLeft !== 0"
+              @ask="useFinding" />
+            <div v-else-if="state.card && !tableOpen && hasCover(state.card.id)" class="engraving">
+              <PuzzleCover :card="state.card" :resolution="960" />
+            </div>
             <article class="sheet" :class="{ compact: tableOpen && !surfaceExpanded }">
               <span class="clip"></span>
               <div class="sheet-inner">
-                <figure class="polaroid"><PuzzleCover :card="state.card" /></figure>
+                <figure v-if="tableOpen || !hasCover(state.card?.id)" class="polaroid"><PuzzleCover :card="state.card" /></figure>
                 <span class="kicker">汤面</span>
                 <h1>{{ state.card?.title }}</h1>
                 <button v-if="tableOpen" class="surface-toggle" :aria-expanded="surfaceExpanded"
@@ -409,6 +427,8 @@ const reviewLabel = (r?: string | null) => {
           <button v-if="!revealed && banterMuted && state.settings.banter_enabled && !practice && !state.guided"
             class="banter-restore" type="button" @click="setBanterMuted(false)">恢复主持人插话</button>
 
+        </main>
+
           <footer v-if="canPlay" class="ask-bar" :class="{ stained: uncovered }">
             <div v-if="uncovered" class="prank-cover">
               <span class="stain-label">输入框被糊住了</span>
@@ -440,7 +460,7 @@ const reviewLabel = (r?: string | null) => {
                 ref="input"
                 v-model="draft"
                 :disabled="!canInput"
-                :placeholder="mode === 'guess' ? '可选挑战：写出完整推理，覆盖全部关键事实即可通关' : mode === 'talk' ? '和同桌说点什么' : '请输入你的问题（建议使用是 / 否问句，简洁明确）'"
+                :placeholder="mode === 'guess' ? '写下你的完整推理…' : mode === 'talk' ? '和同桌说点什么' : '从一个反常细节问起…'"
                 :maxlength="mode === 'talk' ? 200 : mode === 'ask' ? 400 : 1000"
                 @keydown.enter="!$event.isComposing && ($event.preventDefault(), submit())"
               />
@@ -453,7 +473,7 @@ const reviewLabel = (r?: string | null) => {
                   :key="option[0]" type="button" class="btn" :aria-pressed="mode === option[0]"
                   @click="mode = option[0]; input?.focus()">{{ option[1] }}</button>
               </div>
-              <button class="btn primary" :disabled="!canInput || !draft.trim() || (mode === 'ask' && asksLeft === 0)" @click="submit">
+              <button class="btn btn-primary" :disabled="!canInput || !draft.trim() || (mode === 'ask' && asksLeft === 0)" @click="submit">
                 {{ mode === "guess" ? "提交完整答案" : mode === "talk" ? "发送发言" : "发送问题" }}
               </button>
               <button class="btn" :disabled="hinting || hintExhausted || online === false || (asksLeft !== null && asksLeft < state.hint_cost)" @click="hint">
@@ -465,7 +485,6 @@ const reviewLabel = (r?: string | null) => {
               <button v-if="!myseat.watching && !myseat.solved && !myseat.gave_up" class="mini-act" @click="emit('watch')">先旁观</button>
             </div>
           </footer>
-        </main>
 
         <aside class="col-right">
           <section class="panel qa">
@@ -543,6 +562,11 @@ const reviewLabel = (r?: string | null) => {
   overflow: hidden;
 }
 /* 台灯暖光：浮在最上层但不挡交互，给整屏一点"桌面被照亮"的温度 */
+.scene.nocturne { background: radial-gradient(ellipse at 51% -20%, var(--c-stone), var(--c-ink) 78%); }
+.scene.nocturne::after { display: none; }
+.nocturne .sheet:not(.compact) { padding: 20px 26px; }
+.nocturne .sheet:not(.compact) h1 { font-size: 29px; margin-bottom: 12px; }
+.nocturne .sheet:not(.compact) .body-text { line-height: 1.9; }
 .scene::after {
   content: "";
   position: absolute; inset: 0;
@@ -682,6 +706,7 @@ const reviewLabel = (r?: string | null) => {
 .body-text { font-size: 14.5px; line-height: 2.15; color: #2e2517; letter-spacing: .02em; white-space: pre-line; }
 .goal { margin-top: 22px; padding-top: 14px; border-top: 1px dashed rgba(90,70,40,.35); font-size: 12.5px; line-height: 1.9; color: #5a4630; }
 .goal b { color: #8c2f28; }
+.engraving { height: clamp(156px, 25vh, 280px); border: 1px solid var(--line-strong); }
 .polaroid {
   position: relative; float: right; margin: 4px 0 12px 18px;
   width: clamp(76px, 20%, 156px); aspect-ratio: 4/4;
@@ -692,12 +717,19 @@ const reviewLabel = (r?: string | null) => {
   z-index: 2;
 }
 
-/* 底部提问条 */
+/* 阅读和书写分区，打开推理桌时输入区也不随之滚走。 */
+@media (min-width: 821px) {
+  .grid.composing { grid-template-rows: minmax(0,1fr) auto; }
+  .composing .col-left, .composing .col-right { grid-row: 1 / span 2; }
+  .composing .col-right { grid-column: 3; }
+  .ask-bar { grid-column: 2; grid-row: 2; min-width: 0; }
+}
+
 .ask-bar { flex: none; display: flex; flex-direction: column; gap: 10px; }
 .field.big { padding: 11px 14px; }
 .counter { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-mute); }
-.ask-actions { display: flex; gap: 10px; }
-.ask-actions .btn { flex: 1; padding: 10px 10px; font-size: 12.5px; white-space: nowrap; }
+.ask-actions { display: flex; gap: 6px; }
+.ask-actions .btn { flex: 1; justify-content: center; min-height: 42px; padding: 8px; font-size: 12.5px; white-space: nowrap; }
 .ask-actions kbd {
   font-family: var(--font-mono); font-size: 9.5px; padding: 1px 5px;
   border-radius: 3px; border: 1px solid rgba(255,255,255,.18); opacity: .7;
@@ -786,6 +818,22 @@ const reviewLabel = (r?: string | null) => {
   .grid { display: flex; flex: none; flex-direction: column; }
   .mid, .col-left, .col-right { overflow: visible; }
   .mid { order: -2; }
+  .grid.composing { padding-bottom: calc(166px + env(safe-area-inset-bottom)); }
+  .ask-bar {
+    position: fixed; inset: auto 0 0; z-index: 5; padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
+    background: var(--bg-panel-solid); border-top: 1px solid var(--line-strong); gap: 6px;
+    max-height: 48dvh; overflow-y: auto;
+  }
+  .ask-bar .side-actions { position: absolute; right: 10px; top: 9px; margin: 0; }
+  .ask-bar .field.big { padding-right: 78px; }
+  .ask-bar:has(.team-chip, .draft-chip, .prank-cover) .side-actions { position: static; }
+  .compose-modes { flex: 1 0 100%; }
+  .ask-bar .btn { font-size: 12px; }
+  .ask-bar input { font-size: 16px; }
+  .nocturne .sheet:not(.compact) { padding: 20px; }
+  .scene:has(.ask-bar) { scroll-padding-bottom: 170px; }
+  .stage :is(button, summary, input, #theory-panel) { scroll-margin-bottom: 170px; }
+  .topbar .nav button { padding: 6px; }
   .sheet h1 { font-size: 28px; }
   .col-right { order: -1; }
   .qa { min-height: 180px; max-height: 420px; }

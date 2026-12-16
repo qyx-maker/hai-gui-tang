@@ -4165,7 +4165,7 @@
     }
     $("#pzInspireFields").hidden = importing;
     $("#pzParams").hidden = !importing && !C.draftReady && !C.editingId;
-    $("#pzImportKeys").hidden = !importing || !!S.creatorRoom?.builtin;
+    $("#pzImportKeys").hidden = !!S.creatorRoom?.builtin;
     $("#pzParamsTitle").textContent = importing ? "完整出题稿" : "确认出题稿";
   }
 
@@ -4182,6 +4182,7 @@
     document.querySelectorAll(`#${id} button`).forEach((b) => {
       b.onclick = () => {
         C[key] = b.dataset.v;
+        invalidateTrial();
         segSet(id, b.dataset.v);
         if (onChange) onChange(b.dataset.v);
       };
@@ -4193,7 +4194,8 @@
   });
   segBind("segFlavor", "flavor");
   segBind("segDiff", "diff", (v) => {
-    const d = { 浅: 5, 中: 8, 深: 10 }[v];
+    const d = { 浅: 8, 中: 12, 深: 18 }[v];
+    $("#pzTarget").value = v;
     if (d) {
       C.pp = d;
       $("#ppRange").value = d;
@@ -4237,7 +4239,40 @@
     }
   };
 
-  function applyDraft(d) {
+  function invalidateTrial() {
+    if ($("#pzTrial").hidden) return;
+    $("#pzTrial").hidden = true;
+    $("#pzTrialChanged").hidden = false;
+  }
+
+  $("#creator").addEventListener("input", invalidateTrial);
+
+  function showTrial(trial, draft) {
+    const box = $("#pzTrialPaths");
+    box.replaceChildren();
+    $("#pzTrial").hidden = !trial;
+    $("#pzTrial").open = false;
+    $("#pzTrialChanged").hidden = true;
+    if (!trial) return;
+    const facts = new Map(draft.facts.map((f) => [f.id, f.text]));
+    const keys = new Set(draft.keystones);
+    for (const path of trial.paths) {
+      const steps = el("ol");
+      for (const step of path.steps) {
+        const row = el("li", "", step.question + "　" + step.answer);
+        row.append(el("small", "", (keys.has(step.fact_id) ? "必解 · " : "") + facts.get(step.fact_id)));
+        steps.append(row);
+      }
+      box.append(el("blockquote", "", path.quote), steps);
+    }
+    box.append(el("p", "", "另一种解释　" + trial.alternative),
+      el("p", "", "反证　" + facts.get(trial.refuted_by)), el("p", "", trial.turn));
+    const label = trial.revised ? "改稿后试推" : "试推记录";
+    $("#pzTrialSummary").textContent = label + " · " + trial.paths.length + " 处切入，" + keys.size + " 个必解点";
+  }
+
+  function applyDraft(d, trial) {
+    showTrial(trial, d);
     if (d.title && !$("#pzTitle").value.trim()) $("#pzTitle").value = d.title;
     $("#pzSurface").value = Array.isArray(d.surface) ? d.surface.join("\n") : d.surface || "";
     $("#pzTruth").value = d.truth || "";
@@ -4277,7 +4312,7 @@
     $("#factsList").innerHTML = "";
     C.facts.forEach((f) => {
       const li = document.createElement("li");
-      li.textContent = f.text;
+      li.textContent = (C.keystones.includes(f.id) ? "必解 · " : "") + f.text;
       $("#factsList").appendChild(li);
     });
     $("#factsCount").textContent = `· ${C.facts.length} 条`;
@@ -4291,6 +4326,7 @@
     return {
       title: $("#pzTitle").value.trim(),
       inspiration: $("#pzInspiration").value.trim(),
+      target_difficulty: C.mode === "import" ? C.diff : $("#pzTarget").value,
       direction: $("#pzDirection").value.trim(),
       surface: $("#pzSurface").value.trim(),
       truth: $("#pzTruth").value.trim(),
@@ -4304,8 +4340,10 @@
     if (preserveText) {
       body.inspiration = "";
       body.direction = "";
+      body.target_difficulty = C.diff;
     }
-    const input = JSON.stringify(puzzleDraftInput());
+    const snapshot = () => JSON.stringify([puzzleDraftInput(), C.diff, C.type, C.flavor, C.pp]);
+    const input = snapshot();
     const keyText = $("#pzKeyText").value;
     const revision = C.revision;
     const code = S.creatorRoom?.code;
@@ -4317,8 +4355,8 @@
     }
     const btn = $(preserveText ? "#pzExtract" : "#pzAnalyze");
     const buttonLabel = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = "主持人正在读…";
+    $("#pzAnalyze").disabled = $("#pzExtract").disabled = true;
+    btn.textContent = preserveText ? "正在提取判分依据…" : "正在写稿、试推和核对反证…";
     msg.className = "msg";
     msg.textContent = "";
     try {
@@ -4328,23 +4366,29 @@
       });
 
       if (code !== S.creatorRoom?.code || revision !== C.revision) return;
-      if (input !== JSON.stringify(puzzleDraftInput()) || keyText !== $("#pzKeyText").value) {
+      if (input !== snapshot() || keyText !== $("#pzKeyText").value) {
         toast("草稿已有新改动，请重新整理");
         return;
       }
       if (!r.ready) {
         msg.className = "msg bad";
         msg.innerHTML = "";
+        if (r.feedback) {
+          msg.append(el("div", "", (preserveText ? "未能提取通关点。" : "试推未通过，保留原稿。") + r.feedback));
+          return;
+        }
         msg.appendChild(el("div", "", "还有一处需要你决定："));
         (r.questions || []).forEach((q) =>
           msg.appendChild(el("div", "", "· " + q))
         );
-        msg.appendChild(el("div", "dim small", preserveText ? "补清汤底的原因，或手动填写通关点。" : "把你的选择补到草稿或发展方向里，再点一次整理。"));
+        msg.appendChild(el("div", "dim small", preserveText ? "补清汤底的原因，或手动填写通关点。" : "把你的选择补到草稿或发展方向里，再点一次补全。"));
         return;
       }
 
-      if (preserveText) applyJudgingCriteria(r.draft);
-      else applyDraft(r.draft);
+      if (preserveText) {
+        invalidateTrial();
+        applyJudgingCriteria(r.draft);
+      } else applyDraft(r.draft, r.trial);
       msg.className = "msg ok";
       msg.textContent =
         (preserveText ? "已提取通关点，可以核对后保存。" : "出题稿已整理，可以修改后保存。") +
@@ -4356,7 +4400,7 @@
       msg.className = "msg bad";
       msg.textContent = e.message;
     } finally {
-      btn.disabled = false;
+      $("#pzAnalyze").disabled = $("#pzExtract").disabled = false;
       btn.textContent = buttonLabel;
     }
   }
@@ -4384,6 +4428,8 @@
     C.accepted = [];
     C.reject = [];
     $("#pzTitle").value = "";
+    $("#pzTarget").value = "";
+    showTrial(null);
     $("#pzDirection").value = "";
     $("#pzInspiration").value = "";
     $("#pzSurface").value = "";
@@ -4439,6 +4485,7 @@
       accepted: C.accepted || [],
       reject: C.reject || [],
     };
+    const keyLimit = body.difficulty === "深" ? 3 : 2;
     if (S.creatorRoom.builtin) {
       if (!C.editingId) return;
       body.series = $("#editorSeries").value;
@@ -4447,8 +4494,8 @@
       const keys = $("#builtinKeys").value.split(/[,，\s]+/).filter(Boolean);
       const ids = new Set(facts.map((fact) => fact?.[1]));
       if (!facts.length || facts.some((fact) => !fact) || ids.size !== facts.length ||
-          !keys.length || keys.length > 2 || new Set(keys).size !== keys.length || keys.some((key) => !ids.has(key))) {
-        msg.textContent = "事实需有不同编号，并选 1–2 个已列出的必解点。";
+          !keys.length || keys.length > keyLimit || new Set(keys).size !== keys.length || keys.some((key) => !ids.has(key))) {
+        msg.textContent = `事实需有不同编号，并选 1–${keyLimit} 个已列出的必解点。`;
         return;
       }
       body.facts = facts.map((fact) => ({id: fact[1], text: fact[2].trim()}));
@@ -4460,11 +4507,11 @@
       msg.textContent = "汤面和汤底各自至少写 10 个字";
       return;
     }
-    if (C.mode === "import" && !S.creatorRoom.builtin) {
+    if (!S.creatorRoom.builtin) {
       const keys = $("#pzKeyText").value.split("\n").map((line) => line.trim()).filter(Boolean);
-      if (!keys.length || keys.length > 2 || new Set(keys).size !== keys.length) {
+      if (!keys.length || keys.length > keyLimit || new Set(keys).size !== keys.length) {
         msg.className = "msg bad";
-        msg.textContent = "填写一到两条不同的通关点，或请主持人提取。";
+        msg.textContent = `填写 1–${keyLimit} 条不同的通关点，或请主持人提取。`;
         return;
       }
       if (keys.join("\n") !== keyTexts().join("\n")) {
