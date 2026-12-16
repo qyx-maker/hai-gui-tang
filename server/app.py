@@ -58,7 +58,7 @@ GUEST_RECONNECT_TIMEOUT = 180
 GUEST_ACTIONS = {
     "ask", "talk", "room_talk", "judge_talk", "guess", "group_answer", "group_answer_reply", "hint", "reveal", "give_up",
     "vote_soup", "next_suggest", "next_vote", "review_answer", "clue_follow", "table_presence",
-    "theory_submit", "conclude", "answer_fit", "inspect_film",
+    "theory_submit", "conclude", "answer_fit", "inspect_film", "inspect_scene",
     "table_flip", "table_flip_recover",
     "causal_chain", "watch", "unwatch", "leave", "resync", "ping", "table_slap", "prank_throw", "prank_wash", "prank_reflect",
     "mechanism_role", "mechanism_inspect", "mechanism_share", "mechanism_timeline", "mechanism_talk",
@@ -2012,6 +2012,9 @@ async def ws_endpoint(ws: WebSocket, token: str = ""):
                     if not isinstance(msg.get("present"), bool):
                         raise ValueError("请选择进入或离开推理桌")
                     room.set_table_presence(pid, msg.get("round_id"), msg["present"])
+                    await broadcast(room)
+                elif kind == "inspect_scene":
+                    room.inspect_scene(pid, msg)
                     await broadcast(room)
                 elif kind == "inspect_film":
                     if room.inspect_film(pid, msg):

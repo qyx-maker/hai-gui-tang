@@ -85,7 +85,9 @@ class TeamExplorationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(draft["relays"][0]["question_text"], "先验证它是否反光")
         self.assertEqual({p["name"]: p["counts"]["found"] for p in draft["people"]}, {"甲": 1, "乙": 1})
         self.assertTrue(all(p["counts"]["relays"] == 1 for p in draft["people"]))
-        self.assertNotIn("f1", str(draft))
+        # 随机轮次 UUID 本身也会包含 f1，单独检查它，其余字段仍逐字查泄漏。
+        self.assertEqual(draft["round_id"], round_id)
+        self.assertNotIn("f1", str({k: v for k, v in draft.items() if k != "round_id"}))
         self.room.conclude(self.a.id, round_id)
         self.assertIsNone(self.room.private_state(b.id)["reveal"])
         self.assertFalse(self.recap()["closed"])

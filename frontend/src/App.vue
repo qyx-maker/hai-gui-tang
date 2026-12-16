@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import {
-  S, boot, phase, leaveRoom, talk, ask, guess, useHint, endRound, followClue,
+  S, boot, phase, leaveRoom, talk, ask, guess, useHint, endRound,
   setReady, setSettings, setGuestsAllowed, reviewAnswer, groupAnswer, submitTheory, concludeTheory, watchRound, unwatch,
-  throwPrank, reflectPrank, washPrank, slapTable, flipTable, recoverTable, togglePranks, send, replyGroupAnswer, setDeductionTable,
+  washPrank, send, replyGroupAnswer,
 } from './store'
 import LoginView from './LoginView.vue'
 import Lobby from './views/Lobby.vue'
@@ -16,9 +16,8 @@ const qualityOpen = ref(false)
 onMounted(boot)
 
 const qa = computed(() =>
-  (S.state?.history ?? [])
-    .filter((m: any) => m.kind === 'answer')
-    .slice(-40)
+  [...(S.state?.earlier_answers ?? []),
+    ...(S.state?.history ?? []).filter((m: any) => m.kind === 'answer' && !m.to)]
     .map((m: any) => ({
       seq: m.seq,
       pid: m.pid,
@@ -27,6 +26,9 @@ const qa = computed(() =>
       chat_color: m.chat_color,
       q: m.q || '',
       a: m.a === '一半对' ? '一半对。' : (m.a || '无关') + '。',
+      split: m.split,
+      aside: m.aside,
+      comment: m.comment,
       review: m.review ?? null,
       corrected: !!m.original_answer,
       original: m.original_answer,
@@ -73,7 +75,6 @@ function vote(puzzleId: string) {
       @ready="setReady"
       @settings="setSettings"
       @private="setGuestsAllowed"
-      @pranks="togglePranks"
       @guided="guided('advance')"
     />
     <QuizDesk
@@ -85,10 +86,6 @@ function vote(puzzleId: string) {
       :key="S.state.round_id"
       :online="S.online"
       :practice="S.room?.practice"
-      :prank-cues="S.prankCues"
-      :prank-defense="S.prankDefense"
-      @table="setDeductionTable"
-      @follow="followClue"
       @group-reply="replyGroupAnswer"
       @guided="guided"
       @ask="(text: string, extra?: any) => ask(text, extra || {})"
@@ -101,13 +98,7 @@ function vote(puzzleId: string) {
       @review="reviewAnswer"
       @submit-theory="submitTheory"
       @conclude-theory="concludeTheory"
-      @throw="(id: string, cost: number, power: number) => throwPrank(id, cost, power)"
-      @reflect="reflectPrank"
       @wash="washPrank"
-      @pranks="togglePranks"
-      @slap="slapTable"
-      @flip="flipTable"
-      @recover="recoverTable"
       @watch="watchRound"
       @unwatch="unwatch"
     />

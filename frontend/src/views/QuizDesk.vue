@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from "vue";
 import PlayerAvatar from "../components/PlayerAvatar.vue";
 import Icon from "../components/Icon.vue";
 import BrandMark from "../components/BrandMark.vue";
@@ -7,19 +7,19 @@ import SoupVote from "../components/SoupVote.vue";
 import SoupRating from "../components/SoupRating.vue";
 import CausalReview from "../components/CausalReview.vue";
 import ExplorationReview from "../components/ExplorationReview.vue";
-import DeductionTable from "./DeductionTable.vue";
+import Investigation from "../components/Investigation.vue";
 import FilmViewer from "../components/FilmViewer.vue";
 import { hasCover } from "../lib/puzzleCovers";
 import PuzzleCover from "../components/PuzzleCover.vue";
 import TheoryPanel from "../components/TheoryPanel.vue";
 import HostBanter from "../components/HostBanter.vue";
-import PrankTable from "../components/PrankTable.vue";
+
 import AnswerFitReview from "../components/AnswerFitReview.vue";
 import RoundAwardsReview from "../components/RoundAwardsReview.vue";
 import PreviousRoundReview from "../components/PreviousRoundReview.vue";
 import { requestAnswerFit } from "../store";
-import { DEFAULT_PERSONA } from "../components/hostPersonas";
-import type { GameState, Me, PlayerPublic, PrankCue, PrankDefense, TableFlip, TableSlap } from "../types/game";
+import { DEFAULT_PERSONA, personaById } from "../components/hostPersonas";
+import type { GameState, Me, PlayerPublic, TableFlip } from "../types/game";
 import { surfaceLines } from "../lib/format";
 import { chatColor } from "../lib/chatColor";
 
@@ -29,9 +29,7 @@ const props = defineProps<{
   online?: boolean;
   priv: any;
   me: Me;
-  prankCues?: PrankCue[];
-  prankDefense?: PrankDefense | null;
-  qa: Array<{ seq: number; pid?: string; name: string; self: boolean; chat_color?: number; q: string; a: string; review?: string | null; corrected?: boolean; original?: string }>;
+  qa: Array<{ seq: number; pid?: string; name: string; self: boolean; chat_color?: number; q: string; a: string; split?: string; aside?: string; comment?: string; review?: string | null; corrected?: boolean; original?: string }>;
 }>();
 
 const emit = defineEmits<{
@@ -45,17 +43,9 @@ const emit = defineEmits<{
   (e: "review", seq: number): void;
   (e: "submit-theory", text: string, isPublic: boolean, revises?: number): void;
   (e: "conclude-theory", text: string, isPublic: boolean, revises?: number): void;
-  (e: "throw", targetId: string, cost: number, power: number): void;
-  (e: "reflect", flightId: string): void;
   (e: "wash"): void;
-  (e: "pranks", enabled: boolean): void;
-  (e: "slap", cue: TableSlap): void;
-  (e: "flip"): void;
-  (e: "recover", pickUp: boolean): void;
   (e: "watch"): void;
   (e: "unwatch"): void;
-  (e: "table", present: boolean): void;
-  (e: "follow", seq: number, following: boolean): void;
   (e: "group-reply", id: string, accept: boolean): void;
   (e: "guided", action: "advance" | "reveal" | "continue", puzzleId?: string): void;
 }>();
@@ -65,8 +55,6 @@ const draft = ref("");
 const hinting = ref(false);
 const replyTo = ref<{ seq: number; name: string; q: string } | null>(null);
 const surfaceQuote = ref<{ line: number; text: string } | null>(null);
-const tableOpen = ref(false);
-const surfaceExpanded = ref(false);
 const activity = ref<"qa" | "talk">("qa");
 const banterMuteKey = "hgt.banterMuted";
 const banterMuted = ref(localStorage.getItem(banterMuteKey) === "1");
@@ -89,20 +77,13 @@ watch(() => props.priv?.group_answer?.expires_at, (expiresAt, _, onCleanup) => {
   onCleanup(() => window.clearTimeout(timer));
 }, { immediate: true });
 
-watch(() => props.state.table?.members.includes(props.me.id) ?? false, (present) => {
-  tableOpen.value = present;
-}, { immediate: true });
-
-function toggleTable() {
-  emit("table", !tableOpen.value);
-}
-
 function jumpTheory() {
-  document.getElementById("theory-panel")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  tab.value = "story";
+  nextTick(() => document.getElementById("theory-panel")?.scrollIntoView({ behavior: "smooth", block: "start" }));
 }
 
 function startSolve() {
-  mode.value = "guess";
+  openWriter("guess");
   nextTick(() => input.value?.focus({ preventScroll: true }));
 }
 const teammates = ref<Set<string>>(new Set());
@@ -132,7 +113,7 @@ const asksLeft = computed(() => props.priv?.asks_available ?? null);
 const lines = computed(() => surfaceLines(props.state?.card));
 const hints = computed(() => props.state.board?.openers.filter(Boolean) ?? []);
 const discussions = computed(() => props.state.history.filter(item =>
-  item.kind === "talk" || item.kind === "system" || (item.kind === "prank" && item.action === "slap")
+  item.kind === "talk" || item.kind === "system"
   || (item.kind === "banter" && !banterMuted.value)));
 const latestBanter = computed(() => discussions.value.filter(item => item.kind === "banter").slice(-1)[0]);
 const hintLimit = computed(() => Math.min(props.state.settings?.hints_per_round ?? 3, props.state.board?.openers.length ?? 0));
@@ -141,8 +122,6 @@ const hintExhausted = computed(() => hints.value.length >= hintLimit.value);
 const seats = computed(() => new Map(props.state.players.map(player => [player.id, player])));
 const myseat = computed(() => seats.value.get(props.me.id) ?? { name: props.me.name, id: props.me.id, watching: false, solved: false, gave_up: false, avatar_url: null, guest: props.me.id.startsWith("u-") });
 const pranks = computed(() => props.priv?.pranks ?? null);
-const pranksOn = computed(() => !!(props.state as any)?.pranks_enabled);
-const splats = computed(() => pranks.value?.splats ?? 0);
 const uncovered = computed(() => !!pranks.value && (pranks.value.unlock_ms ?? 0) > 0);
 const peers = computed(() =>
   (props.state?.players ?? []).filter(
@@ -153,15 +132,6 @@ const peers = computed(() =>
 const nocturne = computed(() => props.state.card?.tone !== "清汤" && hasCover(props.state.card?.id));
 const canPlay = computed(() => !revealed.value && !myseat.value.watching && !myseat.value.solved && !myseat.value.gave_up
   && flipRemaining.value === 0);
-const recentFlip = computed(() => props.state.history.filter(item => item.action === "flip" && item.pid !== props.me.id).at(-1));
-const flipNotice = ref("");
-watch(recentFlip, (item, _, onCleanup) => {
-  const remaining = (item?.created_at ?? 0) * 1000 + 6000 - Date.now();
-  flipNotice.value = remaining > 0 ? item?.text ?? "" : "";
-  if (!flipNotice.value) return;
-  const timer = window.setTimeout(() => (flipNotice.value = ""), remaining);
-  onCleanup(() => window.clearTimeout(timer));
-}, { immediate: true });
 const theoryCount = computed(() => props.priv?.theories?.length ?? 0);
 const canInput = computed(() => canPlay.value && !uncovered.value && props.online !== false);
 const groupProposal = computed(() => canPlay.value && !groupExpired.value ? props.priv?.group_answer : null);
@@ -192,15 +162,18 @@ function submit() {
     activity.value = "qa";
     emit("ask", text, extra);
   }
+  message.value = "";
   draft.value = "";
   replyTo.value = null;
   surfaceQuote.value = null;
   if (mode.value === "guess") mode.value = "ask";
+  writing.value = false;
+  input.value?.blur();
 }
 
 function useFinding(question: string) {
   if (!canInput.value || draft.value.trim()) return;
-  mode.value = "ask";
+  openWriter("ask");
   replyTo.value = null;
   surfaceQuote.value = null;
   draft.value = question;
@@ -210,14 +183,14 @@ function useFinding(question: string) {
 function quoteAnswer(item: any) {
   if (!canInput.value || props.practice) return;
   replyTo.value = replyTo.value?.seq === item.seq ? null : { seq: item.seq, name: item.name || "玩家", q: item.q };
-  mode.value = "ask";
+  openWriter("ask");
   nextTick(() => input.value?.focus({ preventScroll: true }));
 }
 
 function quoteLine(index: number, text: string) {
   const same = surfaceQuote.value?.line === index;
   surfaceQuote.value = same ? null : { line: index, text };
-  mode.value = "ask";
+  openWriter("ask");
 }
 
 function toggleTeammate(id: string) {
@@ -234,7 +207,7 @@ function hint() {
 }
 
 const verdictClass = (a: string) =>
-  a === "是" || a === "是。" ? "yes" : a === "否" || a === "否。" || a === "不是。" ? "no" : "mid";
+  a === "是" || a === "是。" ? "yes" : a === "否" || a === "否。" || a === "不是。" ? "no" : "neutral";
 
 const reviewLabel = (r?: string | null) => {
   if (r === "pending") return "复核中…";
@@ -243,10 +216,103 @@ const reviewLabel = (r?: string | null) => {
   if (r === "failed") return "复核失败";
   return "";
 };
+type Tab = "story" | "notes" | "people";
+const live = computed(() => !revealed.value && !props.practice && !props.priv?.reveal);
+const tab = ref<Tab | null>(props.state.scene ? "story" : null);
+const writing = ref(false);
+const selected = ref("");
+const hostName = computed(() => personaById(props.state.settings.persona).name);
+const findings = computed(() => props.state.scene?.found ?? props.state.film?.found ?? []);
+const message = ref("");
+const replyText = (item: (typeof props.qa)[number]) => {
+  const details = [item.split, item.aside || item.comment].filter(Boolean).join(" ");
+  if (details || props.practice || props.state.guided || item.corrected || item.a !== "无关。") return details;
+  // 有明确判断就直答。无关时按口吻提醒换方向，绝不额外解释剧情。
+  const lines: Record<string, string> = {
+    relaxed: "这条先放一放吧。",
+    archivist: "标为无关，不作反证。",
+    storyteller: "这一笔，暂且略过。",
+    roaster: "这条岔路，咱就别逛了。",
+    whale: "唔，这里捞不到东西。",
+    doubao: "这事儿挨不着，换个问法。",
+  };
+  return lines[props.state.settings.persona || DEFAULT_PERSONA] || "";
+};
+let timer = 0;
+function flash(text: string) {
+  clearTimeout(timer);
+  message.value = text;
+  timer = window.setTimeout(() => message.value = "", 6800);
+}
+watch(() => props.state.scene?.revision, () => {
+  const event = props.state.scene?.last;
+  if (event?.note) flash(event.name + "　" + event.note);
+});
+watch(() => props.qa.at(-1)?.seq, () => {
+  const a = props.qa.at(-1);
+  if (a) flash(a.name + "　" + a.q + "\n" + hostName.value + "　" + a.a + replyText(a));
+});
+watch(() => discussions.value.at(-1)?.seq, () => {
+  const d = discussions.value.at(-1);
+  if (d?.text) flash((d.name ?? "系统") + "　" + d.text);
+});
+watch(() => props.priv?.guess_feedback, text => { if (text) flash(text); });
+watch(() => props.priv?.ask_error, text => { if (text) flash(text); });
+watch(() => hints.value.length, () => { if (hints.value.length) tab.value = "notes"; });
+watch(() => groupProposal.value?.id, async id => {
+  if (!id) return;
+  tab.value = "story";
+  await nextTick();
+  document.getElementById("proposal")?.scrollIntoView({block:"center"});
+}, { immediate: true });
+function pointTo(label: string) {
+  selected.value = label;
+  if (props.state.scene && tab.value !== "notes") tab.value = null;
+}
+function toggle(next: Tab) {
+  if (next === "story") document.querySelector(".mid")?.scrollTo({ top: 0 });
+  if (!props.state.scene && next === "story") tab.value = null;
+  else tab.value = tab.value === next ? null : next;
+}
+function openWriter(next: typeof mode.value) {
+  if (!canInput.value) return;
+  writing.value = true;
+  mode.value = next;
+  nextTick(() => input.value?.focus({preventScroll: true}));
+}
+let tabbing = false;
+function pointer() { tabbing = false; }
+function shortcut(e: KeyboardEvent) {
+  if (e.key === "Tab") tabbing = true;
+  if (!live.value || e.isComposing || e.ctrlKey || e.altKey || e.metaKey || e.repeat || document.querySelector("dialog[open]")) return;
+  if (e.key === "Escape") {
+    if (writing.value) writing.value = false;
+    else tab.value = null;
+    return;
+  }
+  if ((e.target as HTMLElement)?.closest("input,textarea,select,[contenteditable=true]")) return;
+  if (e.key.toLowerCase() === "j") toggle("notes");
+  if (e.key === "Enter" && !(tabbing && (e.target as HTMLElement)?.closest("button"))) {
+    e.preventDefault();
+    openWriter("ask");
+  }
+}
+onMounted(() => {
+  window.addEventListener("keydown", shortcut);
+  window.addEventListener("pointerdown", pointer);
+});
+onBeforeUnmount(() => {
+  clearTimeout(timer);
+  window.removeEventListener("pointerdown", pointer);
+  window.removeEventListener("keydown", shortcut);
+});
+
 </script>
 
 <template>
-  <div class="scene" :class="{ nocturne }">
+  <div class="scene" :class="{ nocturne, playing: live, immersive: live && state.scene }">
+    <Investigation v-if="live && state.scene && state.card" :scene="state.scene" :id="state.card.id"
+      :round="state.round_id" :can-play="canInput" @select="pointTo" />
     <div class="vignette"></div>
 
     <div class="stage">
@@ -254,12 +320,13 @@ const reviewLabel = (r?: string | null) => {
         <BrandMark />
         <nav class="nav">
           <button @click="emit('leave')"><Icon name="door" :size="15" /> 退出房间</button>
-          <button v-if="!practice" :class="{ on: tableOpen }" :aria-pressed="tableOpen"
-            :disabled="online === false" @click="toggleTable">
-            <Icon name="table" :size="15" /> {{ tableOpen ? "收起推理桌" : "推理桌" }}
-          </button>
-          <button v-if="state.theories" type="button" @click="jumpTheory">
-            <Icon name="book" :size="15" /> 推理记录
+          <template v-if="live">
+            <button :class="{on:tab==='story'}" @click="toggle('story')">{{ state.card?.title }} · 汤面</button>
+            <button :class="{on:tab==='notes'}" @click="toggle('notes')">调查记录　J</button>
+            <button :class="{on:tab==='people'}" @click="toggle('people')">{{ state.players.length }} 人</button>
+          </template>
+          <button v-if="state.theories && !live" type="button" @click="jumpTheory">
+            <Icon name="book" :size="15" /> 我的猜想
             <span v-if="theoryCount" class="nav-badge">{{ theoryCount }}</span>
           </button>
         </nav>
@@ -268,7 +335,7 @@ const reviewLabel = (r?: string | null) => {
           <span class="tag mute">第 {{ state.guided?.step ?? roundIndex }}<template v-if="state.guided">/{{ state.guided.total }}</template> 碗</span>
           <span class="tag mute">{{ asksUsed }} 问{{ budget ? ` / ${budget}` : "" }}</span>
           <button v-if="isHost && !state.guided" class="end-round" :disabled="!!state.vote" @click="emit('end')">
-            <Icon name="door" :size="13" /> {{ revealed ? "收桌回房间" : "结束本轮" }}
+            <Icon name="door" :size="13" /> {{ revealed ? "回到房间" : "结束本轮" }}
           </button>
           <button v-if="isHost && state.guided && !revealed" class="end-round"
             @click="emit('guided', 'reveal')">全桌揭底</button>
@@ -287,14 +354,14 @@ const reviewLabel = (r?: string | null) => {
       </header>
 
       <div class="grid" :class="{ composing: canPlay }">
-        <aside class="col-left">
+        <aside class="col-left" v-show="!live || tab==='people'">
           <section class="panel roomcard">
             <div class="rc-head"><span>推理对局 · 房间 #{{ state.room }}</span></div>
             <h2>{{ state.players?.length || 0 }} 人局</h2>
             <div class="badges">
               <span class="tag wine"><i class="live"></i> {{ revealed ? "已揭底" : "进行中" }}</span>
               <span v-if="asksLeft !== null" class="tag mute">我可问 {{ asksLeft }} 次</span>
-              <span v-if="pranksOn" class="tag warn">丢大便已开</span>
+
             </div>
           </section>
 
@@ -324,42 +391,30 @@ const reviewLabel = (r?: string | null) => {
               <div><dt>{{ state.exploration ? "全桌确认" : "已钉事实" }}</dt>
                 <dd>{{ state.exploration ? `${state.exploration.totals.found} 条` : `${confirmed} / ${totalFacts}` }}</dd></div>
             </dl>
-            <div v-if="pranksOn && pranks" class="prank-stat">
-              <span>💩 命中 {{ splats }} 次</span>
-              <span v-if="pranks.shell_used" class="dim">本局已缩壳</span>
-            </div>
           </section>
 
           <section class="panel watchbox" v-if="!revealed && myseat.watching && !myseat.solved && !myseat.gave_up">
             <div class="panel-head"><Icon name="eye" :size="13" /> 你在旁观</div>
-            <p>可以继续看别人推理，随时回到牌桌。</p>
-            <button class="btn wide" @click="emit('unwatch')">回到牌桌</button>
+            <p>可以继续看别人推理，随时回到现场。</p>
+            <button class="btn wide" @click="emit('unwatch')">回到现场</button>
           </section>
         </aside>
 
-        <main class="mid">
-          <PrankTable :visible="!practice && !revealed && (!nocturne || tableOpen || pranksOn)" :enabled="pranksOn" :open="tableOpen" :manage="isHost && !state.guided" :players="state.players"
-            :flights="state.prank_flights ?? []" :cues="prankCues ?? []" :defense="prankDefense" :me="me.id"
-            :can-play="canPlay" :can-defend="canPlay && !!pranks && !pranks.shell_used" :online="online !== false"
-            :throw-cost="pranks?.throw_cost" :asks-left="asksLeft" :flip="tableFlip" :flip-remaining="flipRemaining" :flip-notice="flipNotice"
-            @throw="(id, cost, power) => emit('throw', id, cost, power)"
-            @reflect="id => emit('reflect', id)" @slap="cue => emit('slap', cue)"
-            @toggle="value => emit('pranks', value)" @flip="emit('flip')" @recover="picked => emit('recover', picked)">
-            <FilmViewer v-if="state.film && state.card && !tableOpen" :card="state.card" :film="state.film"
+        <main class="mid" v-show="!live || tab==='story' || !state.scene">
+            <button v-if="live && state.scene" class="dismiss" @click="tab=null">收起汤面　×</button>
+            <FilmViewer v-if="state.film && state.card" :card="state.card" :film="state.film"
               :round="state.round_id" :can-play="canInput" :can-ask="canInput && !draft.trim() && asksLeft !== 0"
               @ask="useFinding" />
-            <div v-else-if="state.card && !tableOpen && hasCover(state.card.id)" class="engraving">
+            <div v-else-if="state.card && hasCover(state.card.id)" class="engraving">
               <PuzzleCover :card="state.card" :resolution="960" />
             </div>
-            <article class="sheet" :class="{ compact: tableOpen && !surfaceExpanded }">
+            <article class="sheet">
               <span class="clip"></span>
               <div class="sheet-inner">
-                <figure v-if="tableOpen || !hasCover(state.card?.id)" class="polaroid"><PuzzleCover :card="state.card" /></figure>
+                <figure v-if="!hasCover(state.card?.id)" class="polaroid"><PuzzleCover :card="state.card" /></figure>
                 <span class="kicker">汤面</span>
                 <h1>{{ state.card?.title }}</h1>
-                <button v-if="tableOpen" class="surface-toggle" :aria-expanded="surfaceExpanded"
-                  @click="surfaceExpanded = !surfaceExpanded">{{ surfaceExpanded ? "收起汤面" : "展开汤面" }}</button>
-                <div v-show="!tableOpen || surfaceExpanded" class="body-text">
+                <div class="body-text">
                   <p
                     v-for="(line, i) in lines" :key="i"
                     class="q-line" :class="{ quoted: surfaceQuote?.line === i }"
@@ -370,19 +425,16 @@ const reviewLabel = (r?: string | null) => {
               <div class="stains"></div>
             </article>
 
-            <DeductionTable v-if="tableOpen" embedded :me="me.id" :state="state" :followed="priv?.followed_clues"
-              :can-quote="canInput" :can-follow="canPlay && online !== false" @quote="quoteAnswer"
-              @follow="(seq, following) => emit('follow', seq, following)" />
-          </PrankTable>
+          <button v-if="live && state.scene" class="enter btn btn-primary" @click="tab=null">进入现场</button>
 
           <PreviousRoundReview v-if="state.previous_round" :previous="state.previous_round"
             :mine="priv?.previous_round" :online="online" />
           <SoupVote v-if="revealed && !practice && !state.guided" :state="state" :online="online" :voted-for="priv.voted_for" next />
           <SoupRating v-if="revealed && priv.can_rate" :round="state.round_id" />
 
-          <ExplorationReview v-if="state.exploration && !tableOpen"
+          <ExplorationReview v-if="revealed && state.exploration"
             :summary="state.exploration" :chain="state.causal_chain" />
-          <CausalReview v-else-if="revealed && !tableOpen" :chain="state.causal_chain" :tone="state.card?.tone" />
+          <CausalReview v-else-if="revealed" :chain="state.causal_chain" :tone="state.card?.tone" />
 
           <section v-if="priv?.reveal" class="panel reveal">
             <h2>{{ revealed ? "汤底" : "汤底 · 仅自己可见" }}</h2>
@@ -393,7 +445,7 @@ const reviewLabel = (r?: string | null) => {
             :round-id="state.round_id" :online="online" @analyze="version => requestAnswerFit(state.round_id, version)" />
           <RoundAwardsReview v-if="revealed && state.round_awards" :awards="state.round_awards" />
 
-          <section v-if="groupProposal" class="panel reveal">
+          <section id="proposal" v-if="groupProposal" class="panel reveal">
             <h2>{{ groupProposal.author }} 发起共同交答</h2>
             <p>{{ groupProposal.text }}</p>
             <p class="dim">{{ groupProposal.members.join("、") }} · {{ groupProposal.confirmed }}/{{ groupProposal.members.length }} 人已确认</p>
@@ -420,7 +472,7 @@ const reviewLabel = (r?: string | null) => {
             @solve="startSolve"
           />
 
-          <HostBanter v-if="!revealed && activity === 'qa' && latestBanter"
+          <HostBanter v-if="!live && !revealed && activity === 'qa' && latestBanter"
             :key="latestBanter.seq" :persona="latestBanter.persona ?? DEFAULT_PERSONA"
             :text="latestBanter.text ?? ''" :at="banterTime(latestBanter.created_at)"
             @mute="setBanterMuted(true)" />
@@ -429,12 +481,27 @@ const reviewLabel = (r?: string | null) => {
 
         </main>
 
-          <footer v-if="canPlay" class="ask-bar" :class="{ stained: uncovered }">
+          <div v-if="live && !writing && !uncovered" class="dock">
+            <div aria-live="polite" class="subtitle" v-if="tab!=='notes' && (message || priv.pending_asks)">
+              {{ message || '主持人正在判答…' }}
+            </div>
+            <div class="tools" v-if="canPlay">
+              <button class="primary-action" @click="openWriter('ask')">问{{ hostName }}　↵</button>
+              <button @click="openWriter('talk')">发言</button>
+              <button @click="openWriter('guess')">还原真相</button>
+              <button v-if="state.theories" @click="jumpTheory">记下猜想</button>
+              <small v-if="asksLeft!==null">余 {{ asksLeft }} 问</small>
+            </div>
+            <button v-else-if="myseat.watching && !myseat.solved && !myseat.gave_up" class="btn" @click="emit('unwatch')">回到现场</button>
+          </div>
+          <footer v-if="canPlay && (!live || writing || uncovered)" class="ask-bar" :class="{ stained: uncovered }">
+            <button v-if="live" class="dismiss" @click="writing=false">收起　Esc</button>
             <div v-if="uncovered" class="prank-cover">
               <span class="stain-label">输入框被糊住了</span>
               <button class="btn" @click="emit('wash')">清水清洗（{{ pranks.wash_cost }} 问）</button>
             </div>
 
+            <button v-if="selected && mode==='ask' && !draft.startsWith(selected)" class="btn" @click="draft=selected+'，'+draft; input?.focus()">带入物件 · {{ selected }}</button>
             <div v-if="replyTo && mode !== 'guess'" class="draft-chip">
               <Icon name="chat" :size="12" />
               引用 {{ replyTo.name }}「{{ replyTo.q.slice(0, 22) }}…」
@@ -486,18 +553,23 @@ const reviewLabel = (r?: string | null) => {
             </div>
           </footer>
 
-        <aside class="col-right">
+        <aside class="col-right" v-show="!live || tab==='notes'">
+          <button v-if="live" class="dismiss" @click="tab=null">收起记录　J</button>
+          <section class="findings" v-if="findings.length">
+            <h3>现场发现</h3>
+            <p v-for="item of findings" :key="item.note"><b>{{ item.name }}</b>　{{ item.note }}</p>
+          </section>
           <section class="panel qa">
             <div class="tabs">
               <button :class="{ on: activity === 'qa' }" :aria-pressed="activity === 'qa'" @click="activity = 'qa'">
                 <Icon name="help" :size="13" /> 问答记录
               </button>
               <button :class="{ on: activity === 'talk' }" :aria-pressed="activity === 'talk'" @click="activity = 'talk'">
-                <Icon name="chat" :size="13" /> 桌上讨论
+                <Icon name="chat" :size="13" /> 队友发言
               </button>
             </div>
             <ul v-if="activity === 'qa'" class="qalist">
-              <li v-for="item in qa" :key="item.seq" :class="{ quoted: replyTo?.seq === item.seq }">
+              <li v-for="item in [...qa].reverse()" :key="item.seq" :class="{ quoted: replyTo?.seq === item.seq }">
                 <PlayerAvatar :name="item.name" :url="seats.get(item.pid ?? '')?.avatar_url" :guest="item.pid?.startsWith('u-')" />
                 <div class="q-body chat-bubble" :class="{ own: item.self }" :style="chatColor(item.chat_color)">
                   <div class="q-head">
@@ -513,9 +585,10 @@ const reviewLabel = (r?: string | null) => {
                   </div>
                   <p class="q">{{ item.q }}</p>
                   <div class="a-row">
-                    <span class="judge"><Icon name="crown" :size="10" /> 主持人（AI 裁决）</span>
+                    <span class="judge"><Icon name="crown" :size="10" /> {{ hostName }} · 主持人</span>
                   </div>
                   <span class="verdict" :class="verdictClass(item.a)">{{ item.a }}</span>
+                  <span class="reply-text">{{ replyText(item) }}</span>
                   <span v-if="item.review" class="review-flag" :class="item.review">{{ reviewLabel(item.review) }}</span>
                   <span v-if="item.corrected && item.original" class="review-note">原判「{{ item.original }}」</span>
                 </div>
@@ -523,7 +596,7 @@ const reviewLabel = (r?: string | null) => {
               <li v-if="!qa.length" class="qa-empty">还没有人提问。可以从汤面的反常细节问起。</li>
             </ul>
             <ul v-else class="qalist">
-              <li v-for="message in discussions" :key="message.seq" class="discussion">
+              <li v-for="message in [...discussions].reverse()" :key="message.seq" class="discussion">
                 <HostBanter v-if="message.kind === 'banter'" :persona="message.persona ?? DEFAULT_PERSONA"
                   :text="message.text ?? ''" :at="banterTime(message.created_at)" @mute="setBanterMuted(true)" />
                 <div v-else class="q-body" :class="{ 'chat-bubble': message.kind === 'talk', own: message.pid === me.id }"
@@ -717,7 +790,7 @@ const reviewLabel = (r?: string | null) => {
   z-index: 2;
 }
 
-/* 阅读和书写分区，打开推理桌时输入区也不随之滚走。 */
+/* 阅读和书写分区，输入区不随正文滚走。 */
 @media (min-width: 821px) {
   .grid.composing { grid-template-rows: minmax(0,1fr) auto; }
   .composing .col-left, .composing .col-right { grid-row: 1 / span 2; }
@@ -926,12 +999,48 @@ const reviewLabel = (r?: string | null) => {
 .stain-label { display: inline-flex; align-items: center; gap: 9px; }
 .stain-label::before { content: ""; width: 16px; height: 10px; border-radius: 46% 56% 44% 52%;
   background: radial-gradient(at 35% 23%, #a67850, #684127 65%, #422b1e); transform: rotate(-12deg); }
-.prank-stat {
-  display: flex; gap: 12px; padding: 8px 16px 12px;
-  font-size: 11px; color: var(--text-mute);
-  border-top: 1px dashed rgba(197, 181, 154, .12);
-}
+
 .watchbox p { padding: 8px 16px 10px; font-size: 11.5px; color: var(--text-mute); line-height: 1.7; }
 .watchbox .btn { margin: 0 16px 12px; padding: 9px; font-size: 12px; }
+
+.immersive .vignette { opacity:.36; }
+.playing .stage { pointer-events:none; max-width:none; }
+.playing :is(.topbar,.mid,.col-right,.col-left,.tools,.ask-bar,.dock>button) { pointer-events:auto; }
+.playing .topbar { padding:0 1vw; background:linear-gradient(#05080ad9,transparent); }
+.playing .grid { display:block; position:relative; }
+.playing .mid,.playing .col-right,.playing .col-left,.playing .ask-bar,.tools {
+  background:#0d1012f2; border:1px solid #bba8824d; box-shadow:0 10px 44px #0008; backdrop-filter:blur(16px);
+}
+.playing .mid { position:absolute; inset:1vh 0 82px; margin:auto; width:min(730px,70vw); padding:18px; }
+.immersive .mid { width:min(542px,47vw); height:fit-content; max-height:calc(100dvh - 170px); }
+.immersive .mid .sheet { background:none; box-shadow:none; color:#dbcfbc; padding:8px 20px; transform:none; }
+.immersive .mid :is(.clip,.stains,.engraving,.kicker) {display:none}
+.immersive .mid :is(h1,.q-line,.q-line button,.body-text) { color:#eddfc8; }
+.immersive .mid h1 { letter-spacing:.2em; }
+.playing .col-right,.playing .col-left { position:absolute; top:10px; right:0; bottom:80px; padding:12px; width:min(425px,44vw); z-index:3; }
+.playing .col-left { left:0; right:auto; height:fit-content; max-height:75vh; }
+.playing .qa { min-height:250px; }
+.playing .q,.playing .verdict {font-size:14px;}
+.playing .verdict { margin-right:6px; }
+.playing .findings {max-height:30vh;overflow-y:auto;flex-shrink:0;}
+.findings p,.reply-text { font-size:14px; color:#d5c7ae; line-height:1.65; overflow-wrap:anywhere; }
+.findings p { margin:10px 0; }
+.findings b,.findings h3 { color:var(--c-amber); font-size:13px; }
+.dismiss { margin-left:auto; color:var(--text-dim); font-size:13px; padding:6px 12px; }
+.dismiss:hover { color:white; }
+.dock,.playing .ask-bar { position:absolute; bottom:10px; left:50%; transform:translateX(-50%); z-index:5; }
+.dock { display:flex; flex-direction:column; align-items:center; gap:16px; width:min(720px,80vw); }
+.tools { display:flex; align-items:center; color:#e7d8c1; }
+.tools button,.tools small { padding:14px 20px; font-size:14px; letter-spacing:.06em; }
+.tools .primary-action { background:#661d1b; }
+.tools button:hover { background:#70352c; color:#fff; }
+.tools small { color:#bdae96; font-size:12px; }
+.subtitle { white-space:pre-line; overflow-wrap:anywhere; max-height:25vh; overflow:auto; pointer-events:auto; font:17px/1.85 var(--font-display); color:#fff2d7; text-align:center; padding:10px 22px; text-shadow:0 1px 4px black; background:#080907e6; border-bottom:1px solid #a57e4a; }
+.playing .ask-bar { padding:12px 18px; width:min(785px,90vw); max-height:60vh; overflow:auto; }
+.playing .ask-actions { flex-wrap:wrap; }
+.playing .ask-bar .dismiss { align-self:flex-end; }
+.playing .nav { white-space:nowrap; }
+.playing .nav button { color:#dacfb9; }
+@media(max-width:1100px){ .playing .meta .tag,.playing .me {display:none;} }
 
 </style>

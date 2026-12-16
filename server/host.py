@@ -125,7 +125,11 @@ def _build_user_prompt(puzzle: dict, ctx: dict, question: str) -> str:
         reference = "\n## 引用\n" + "\n".join(references)
         reference += "\n引用可用于理解当前问题的指代。只判定当前问题，不给引用本身加分。\n"
 
-    return f"""## 汤面（玩家看到的）
+    voice = PERSONAS.get(ctx.get("persona"))
+    tone = (f"你是{voice[0]}。{voice[1]} 仅在问法点评、拆问和纠偏时使用这个口吻。"
+            "不可改变判答、编造现场、刻意误导或替玩家推理。") if voice else ""
+    return f"""{tone}
+## 汤面（玩家看到的）
 {chr(10).join(_as_lines(puzzle["surface"]))}
 
 ## 汤底（只有你知道）
