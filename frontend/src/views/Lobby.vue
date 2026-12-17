@@ -115,6 +115,7 @@ function logout() {
           <h2>房间大厅</h2>
           <p>加入一间推理室，或回到上次的桌子</p>
         </div>
+        <a class="btn" v-if="S.me && !S.guest" href="/preview/?game=night">夜班总机　18+</a>
         <div class="me">
           <PlayerAvatar :name="S.me?.name ?? '?'" :url="S.me?.avatar_url" :guest="!!S.guest" />
           <span>{{ S.me?.name }}</span>

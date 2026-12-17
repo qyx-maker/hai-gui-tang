@@ -53,7 +53,25 @@ const emit = defineEmits<{
 }>();
 
 const mode = ref<"ask" | "talk" | "guess">("ask");
-const draft = ref("");
+const drafts = {ask:ref(""), talk:ref(""), guess:ref("")};
+const draft = computed({ get:()=>drafts[mode.value].value, set:(value:string)=>{drafts[mode.value].value=value} });
+const chatDraft = drafts.talk;
+const plain = computed(()=>live.value && !props.state.scene);
+const folded = ref(false), hiddenRoster = ref(false);
+const chatInput = ref<HTMLInputElement>(), feed = ref<HTMLUListElement>();
+const corner = ref<(typeof discussions.value)[number]>();
+let cornerTimer = 0;
+function sendChat(){
+  if(!canInput.value || !chatDraft.value.trim())return;
+  emit("talk", chatDraft.value.trim());
+  chatDraft.value="";
+}
+function focusTalk(){
+  if(!canInput.value)return;
+  if(!plain.value){tab.value="notes";activity.value="talk";writing.value=false;nextTick(()=>feed.value?.scrollTo(0,feed.value.scrollHeight))}
+  nextTick(()=>chatInput.value?.focus());
+}
+
 const hinting = ref(false);
 const replyTo = ref<{ seq: number; name: string; q: string } | null>(null);
 const surfaceQuote = ref<{ line: number; text: string } | null>(null);
@@ -80,6 +98,7 @@ watch(() => props.priv?.group_answer?.expires_at, (expiresAt, _, onCleanup) => {
 }, { immediate: true });
 
 function jumpTheory() {
+  folded.value=false;
   tab.value = "story";
   nextTick(() => document.getElementById("theory-panel")?.scrollIntoView({ behavior: "smooth", block: "start" }));
 }
@@ -256,13 +275,19 @@ watch(() => props.qa.at(-1)?.seq, () => {
 });
 watch(() => discussions.value.at(-1)?.seq, () => {
   const d = discussions.value.at(-1);
-  if (d?.text) flash((d.name ?? "系统") + "　" + d.text);
+  const list=feed.value
+  if(!list || list.scrollHeight-list.clientHeight-list.scrollTop<35 || d?.pid===props.me.id)
+    nextTick(()=>{if(feed.value)feed.value.scrollTop=feed.value.scrollHeight})
+  if (d?.text && d.kind==="talk" && !plain.value) {
+    corner.value=d;clearTimeout(cornerTimer);cornerTimer=window.setTimeout(()=>corner.value=undefined,5000)
+  }
 });
 watch(() => props.priv?.guess_feedback, text => { if (text) flash(text); });
 watch(() => props.priv?.ask_error, text => { if (text) flash(text); });
 watch(() => hints.value.length, () => { if (hints.value.length) tab.value = "notes"; });
 watch(() => groupProposal.value?.id, async id => {
   if (!id) return;
+  folded.value=false;
   tab.value = "story";
   await nextTick();
   document.getElementById("proposal")?.scrollIntoView({block:"center"});
@@ -272,12 +297,18 @@ function pointTo(label: string) {
   if (props.state.scene && tab.value !== "notes") tab.value = null;
 }
 function toggle(next: Tab) {
+  if (plain.value) {
+    if(next==="people")hiddenRoster.value=!hiddenRoster.value
+    if(next==="story" || next==="notes")folded.value=!folded.value
+    return
+  }
   if (next === "story") document.querySelector(".mid")?.scrollTo({ top: 0 });
   if (!props.state.scene && next === "story") tab.value = null;
   else tab.value = tab.value === next ? null : next;
 }
 function openWriter(next: typeof mode.value) {
   if (!canInput.value) return;
+  if(!plain.value)tab.value=null;
   writing.value = true;
   mode.value = next;
   nextTick(() => input.value?.focus({preventScroll: true}));
@@ -288,23 +319,27 @@ function shortcut(e: KeyboardEvent) {
   if (e.key === "Tab") tabbing = true;
   if (e.defaultPrevented || !live.value || e.isComposing || e.ctrlKey || e.altKey || e.metaKey || e.repeat || document.querySelector("dialog[open]")) return;
   if (e.key === "Escape") {
-    if (writing.value) writing.value = false;
+    if(plain.value && mode.value==="guess"){mode.value="ask";return}
+    if (tab.value==="notes" && !plain.value)tab.value=null
+    else if (writing.value) writing.value = false;
     else tab.value = null;
     return;
   }
   if ((e.target as HTMLElement)?.closest("input,textarea,select,[contenteditable=true]")) return;
-  if (e.key.toLowerCase() === "j") toggle("notes");
+  if(e.key.toLowerCase()==="t"){e.preventDefault();focusTalk();return}
+  if (e.key.toLowerCase() === "j") {activity.value="qa";toggle("notes");}
   if (e.key === "Enter" && !(tabbing && (e.target as HTMLElement)?.closest("button"))) {
     e.preventDefault();
     openWriter("ask");
   }
 }
 onMounted(() => {
+  if(feed.value)feed.value.scrollTop=feed.value.scrollHeight;
   window.addEventListener("keydown", shortcut);
   window.addEventListener("pointerdown", pointer);
 });
 onBeforeUnmount(() => {
-  clearTimeout(timer);
+  clearTimeout(timer);clearTimeout(cornerTimer);
   window.removeEventListener("pointerdown", pointer);
   window.removeEventListener("keydown", shortcut);
 });
@@ -312,7 +347,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="scene" :class="{ nocturne, playing: live, immersive: live && state.scene }">
+  <div class="scene" :class="{ nocturne, plain, folded:plain && folded, narrow:plain && hiddenRoster, playing: live && !plain, immersive: live && state.scene }">
     <Ward v-if="live && state.scene?.ward" :key="state.round_id" :scene="state.scene"
       :round="state.round_id" :me="me.id" :active="!tab && !writing && !uncovered && online!==false"
       :can-play="canInput" @select="pointTo" />
@@ -327,10 +362,10 @@ onBeforeUnmount(() => {
           <button @click="emit('leave')"><Icon name="door" :size="15" /> 退出房间</button>
           <template v-if="live">
             <button :class="{on:tab==='story'}" @click="toggle('story')">{{ state.card?.title }} · 汤面</button>
-            <button :class="{on:tab==='notes'}" @click="toggle('notes')">调查记录　J</button>
-            <button :class="{on:tab==='people'}" @click="toggle('people')">{{ state.players.length }} 人</button>
+            <button v-if="!plain" :class="{on:tab==='notes'}" @click="toggle('notes')">调查记录　J</button>
+            <button :class="{on:tab==='people'}" @click="toggle('people')">{{ state.players.length }} 人{{ plain ? hiddenRoster?" · 展开":" · 收起" : "" }}</button>
           </template>
-          <button v-if="state.theories && !live" type="button" @click="jumpTheory">
+          <button v-if="state.theories && (!live || plain)" type="button" @click="jumpTheory">
             <Icon name="book" :size="15" /> 我的猜想
             <span v-if="theoryCount" class="nav-badge">{{ theoryCount }}</span>
           </button>
@@ -359,12 +394,13 @@ onBeforeUnmount(() => {
       </header>
 
       <div class="grid" :class="{ composing: canPlay }">
-        <aside class="col-left" v-show="!live || tab==='people'">
+        <aside class="col-left" v-show="!live || (plain ? !hiddenRoster : tab==='people')">
           <section class="panel roomcard">
             <div class="rc-head"><span>推理对局 · 房间 #{{ state.room }}</span></div>
             <h2>{{ state.players?.length || 0 }} 人局</h2>
             <div class="badges">
               <span class="tag wine"><i class="live"></i> {{ revealed ? "已揭底" : "进行中" }}</span>
+              <span v-if="plain && budget" class="tag mute">全队余 {{ Math.max(0,budget-asksUsed) }} 问</span>
               <span v-if="asksLeft !== null" class="tag mute">我可问 {{ asksLeft }} 次</span>
 
             </div>
@@ -405,7 +441,9 @@ onBeforeUnmount(() => {
           </section>
         </aside>
 
-        <main class="mid" v-show="!live || tab==='story' || !state.scene">
+        <button class="reopen panel" v-if="plain && folded" @click="folded=false">{{state.card?.title}}　·　展开汤面 ↓</button>
+        <main class="mid" v-show="!live || (plain ? !folded : tab==='story')">
+            <button v-if="plain" class="btn fold-action" @click="folded=true">收起汤面 ↑</button>
             <button v-if="live && state.scene" class="dismiss" @click="tab=null">收起汤面　×</button>
             <FilmViewer v-if="state.film && state.card" :card="state.card" :film="state.film"
               :round="state.round_id" :can-play="canInput" :can-ask="canInput && !draft.trim() && asksLeft !== 0"
@@ -486,21 +524,23 @@ onBeforeUnmount(() => {
 
         </main>
 
-          <div v-if="live && !writing && !uncovered" class="dock">
+          <div v-if="!plain && live && corner && tab!=='notes'" :style="chatColor(corner.chat_color)" class="corner chat-bubble">{{corner.name}}　{{corner.text}}　[T]</div>
+          <div v-if="live && !plain && !writing && !uncovered" class="dock">
             <div aria-live="polite" class="subtitle" v-if="tab!=='notes' && (message || priv.pending_asks)">
               {{ message || '主持人正在判答…' }}
             </div>
             <div class="tools" v-if="canPlay">
               <button class="primary-action" @click="openWriter('ask')">问{{ hostName }}　↵</button>
-              <button @click="openWriter('talk')">发言</button>
+              <button @click="focusTalk">发言 T</button>
               <button @click="openWriter('guess')">还原真相</button>
               <button v-if="state.theories" @click="jumpTheory">记下猜想</button>
               <small v-if="asksLeft!==null">余 {{ asksLeft }} 问</small>
             </div>
             <button v-else-if="myseat.watching && !myseat.solved && !myseat.gave_up" class="btn" @click="emit('unwatch')">回到现场</button>
           </div>
-          <footer v-if="canPlay && (!live || writing || uncovered)" class="ask-bar" :class="{ stained: uncovered }">
-            <button v-if="live" class="dismiss" @click="writing=false">收起　Esc</button>
+          <footer v-if="canPlay && (!live || writing || uncovered || plain)" class="ask-bar" :class="{ stained: uncovered }">
+            <p class="dim" v-if="plain && (priv.ask_error || priv.pending_asks)">{{priv.ask_error || '主持人正在判答…'}}</p>
+            <button v-if="live && !plain" class="dismiss" @click="writing=false">收起　Esc</button>
             <div v-if="uncovered" class="prank-cover">
               <span class="stain-label">输入框被糊住了</span>
               <button class="btn" @click="emit('wash')">清水清洗（{{ pranks.wash_cost }} 问）</button>
@@ -542,7 +582,7 @@ onBeforeUnmount(() => {
             <div class="ask-actions">
               <div class="compose-modes" role="group" aria-label="输入方式">
                 <button v-for="option in ([['ask', '提问'], ['talk', '发言'], ['guess', '尝试完整通关']] as const)"
-                  :key="option[0]" type="button" class="btn" :aria-pressed="mode === option[0]"
+                  v-show="!live || option[0]!=='talk'" :key="option[0]" type="button" class="btn" :aria-pressed="mode === option[0]"
                   @click="mode = option[0]; input?.focus()">{{ option[1] }}</button>
               </div>
               <button class="btn btn-primary" :disabled="!canInput || !draft.trim() || (mode === 'ask' && asksLeft === 0)" @click="submit">
@@ -558,14 +598,14 @@ onBeforeUnmount(() => {
             </div>
           </footer>
 
-        <aside class="col-right" v-show="!live || tab==='notes'">
-          <button v-if="live" class="dismiss" @click="tab=null">收起记录　J</button>
-          <section class="findings" v-if="findings.length">
+        <aside class="col-right" v-show="!live || plain || tab==='notes'">
+          <button v-if="live && !plain" class="dismiss" @click="tab=null">收起记录　J</button>
+          <section class="findings" v-if="!plain && findings.length">
             <h3>现场发现</h3>
             <p v-for="item of findings" :key="item.note"><b>{{ item.name }}</b>　{{ item.note }}</p>
           </section>
           <section class="panel qa">
-            <div class="tabs">
+            <div class="tabs" v-if="!plain">
               <button :class="{ on: activity === 'qa' }" :aria-pressed="activity === 'qa'" @click="activity = 'qa'">
                 <Icon name="help" :size="13" /> 问答记录
               </button>
@@ -573,7 +613,10 @@ onBeforeUnmount(() => {
                 <Icon name="chat" :size="13" /> 队友发言
               </button>
             </div>
-            <ul v-if="activity === 'qa'" class="qalist">
+            <div class="panel-head" v-if="plain">问答记录</div>
+            <ul v-show="plain || activity === 'qa'" class="qalist">
+              <li v-if="plain && findings.length" class="findings"><details open><summary>现场发现</summary><p v-for="item in findings" :key="item.note">{{item.name}}　{{item.note}}</p></details></li>
+              <li v-if="plain && hints.length" class="dim">方向　{{hints.join(' / ')}}</li>
               <li v-for="item in [...qa].reverse()" :key="item.seq" :class="{ quoted: replyTo?.seq === item.seq }">
                 <PlayerAvatar :name="item.name" :url="seats.get(item.pid ?? '')?.avatar_url" :guest="item.pid?.startsWith('u-')" />
                 <div class="q-body chat-bubble" :class="{ own: item.self }" :style="chatColor(item.chat_color)">
@@ -600,13 +643,16 @@ onBeforeUnmount(() => {
               </li>
               <li v-if="!qa.length" class="qa-empty">还没有人提问。可以从汤面的反常细节问起。</li>
             </ul>
-            <ul v-else class="qalist">
-              <li v-for="message in [...discussions].reverse()" :key="message.seq" class="discussion">
+            </section>
+          <section class="panel qa chatter" v-show="plain || activity==='talk'">
+            <div v-if="plain" class="panel-head">队友聊天　T</div>
+            <ul ref="feed" class="qalist">
+              <li v-for="message in discussions" :key="message.seq" class="discussion">
                 <HostBanter v-if="message.kind === 'banter'" :persona="message.persona ?? DEFAULT_PERSONA"
                   :text="message.text ?? ''" :at="banterTime(message.created_at)" @mute="setBanterMuted(true)" />
                 <div v-else class="q-body" :class="{ 'chat-bubble': message.kind === 'talk', own: message.pid === me.id }"
                   :style="chatColor(message.chat_color)">
-                  <div class="q-head"><b>{{ message.name || "系统" }}</b></div>
+                  <div class="q-head"><b>{{ message.name || "系统" }}</b><small v-if="message.pid===me.id">我</small></div>
                   <p class="q">{{ message.phrase ?? message.text }}</p>
                   <button v-if="canInput && !practice && message.kind === 'talk'" class="re"
                     @click="quoteAnswer({ ...message, q: message.text })">接着这条思路提问</button>
@@ -616,9 +662,13 @@ onBeforeUnmount(() => {
               </li>
               <li v-if="!discussions.length" class="qa-empty">暂无讨论。</li>
             </ul>
+            <form class="chat-entry" v-if="live && canPlay" @submit.prevent="sendChat">
+              <input class="field" ref="chatInput" v-model="chatDraft" :disabled="!canInput" maxlength="200" placeholder="给队友发消息" aria-label="队友聊天" />
+              <button class="btn" :disabled="!canInput || !chatDraft.trim()">发送</button>
+            </form>
           </section>
 
-          <section class="panel hints" v-if="hints.length">
+          <section class="panel hints" v-if="!plain && hints.length">
             <div class="panel-head"><Icon name="bulb" :size="13" /> 本轮方向</div>
             <ul><li v-for="(h, i) in hints" :key="i">{{ h }}</li></ul>
           </section>
@@ -916,6 +966,36 @@ onBeforeUnmount(() => {
   .col-right { order: -1; }
   .qa { min-height: 180px; max-height: 420px; }
 }
+
+.plain .topbar {background:linear-gradient(#070c10de,#070c1040)}
+.plain .ask-bar {background:#0c1216ed;border:1px solid #bead8a44;padding:10px;border-radius:10px}
+.plain .ask-bar input,.chat-entry input {color:#f3e7d6}
+.plain .ask-bar input::placeholder,.chat-entry input::placeholder {color:#a9a398}
+.plain .engraving {max-height:16vh}
+.plain .grid {grid-template-columns:clamp(185px,17vw,250px) minmax(0,1fr) clamp(310px,29vw,480px);grid-template-rows:auto minmax(0,1fr) minmax(0,.5fr) auto;gap:10px 16px}
+.plain.narrow .grid {grid-template-columns:0 minmax(0,1fr) clamp(310px,33vw,520px)}
+.plain .col-left {grid-area:1/1/5/2}
+.plain .col-right {display:contents}
+.plain .mid {grid-area:1/2/4/3;overflow:auto}
+.plain .ask-bar {grid-area:4/2/5/3;position:static;max-height:36vh;overflow:auto}
+.plain .qa {grid-area:1/3/3/4;min-height:0}
+.plain .qa.chatter {grid-area:3/3/5/4}
+.plain.folded .qa {grid-area:2/2/4/3}
+.plain.folded .chatter {grid-area:1/3/5/4}
+.reopen {grid-area:1/2/2/3;padding:12px;color:var(--c-paper)}
+.fold-action {align-self:flex-end}
+.plain .qalist li {flex:none}
+.plain .q {font-size:14px;color:#e3d9cb}
+.plain .chat-bubble.own,.playing .chat-bubble.own {--bubble-hue:var(--speaker-hue);border-left-width:3px}
+.playing .qa:has(.tabs)+.chatter {min-height:180px}
+.playing .qa:has(.qalist[style*="display: none"]){flex:none; min-height:0}
+.chat-entry {display:flex;gap:6px;padding:10px}
+.chat-entry input {min-width:0;flex:1;color:var(--text)}
+.corner {position:fixed;bottom:19%;left:3%;width:min(26vw,350px);padding:10px;backdrop-filter:blur(15px);color:white;pointer-events:none}
+.plain .topbar {gap:12px}
+.plain .nav button {padding:6px}
+.plain .meta {gap:8px}
+@media(max-width:1200px){.plain .meta .tag,.plain .me {display:none}}
 </style>
 
 <style scoped>

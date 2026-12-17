@@ -4,6 +4,28 @@ Vue 入口为 `/preview/`，经典界面为 `/`。两个入口均支持注册和
 
 ## 新版实机截图
 
+### 夜班总机
+
+隔离环境的电脑端 Chrome 实机。拍摄时隐藏临时班次码和房间号。人物选角采用用户提供的三视图。局内角色使用分层截面网格，仍有贴图接缝。第一章部分镜头使用临时场景进度，隐藏班次码和调查字幕。当前开放范围见[章节设计](NIGHT-SHIFT.md)。
+
+![夜班总机入口与内容声明](shot-night-gate.jpg)
+![四个可选岗位](shot-night-cast.jpg)
+![从北楼看雨棚、院心和住院楼](shot-night-yard.jpg)
+![手电照到近处队友，显示昵称](shot-night-peer.jpg)
+
+<details><summary>第一章现场实拍，包含反派造型和惊悚画面</summary>
+
+![缝帘人守在南楼](shot-night-seam.jpg)
+
+</details>
+
+### 普通汤双输入
+
+仅验收时注入独立样例《闭馆后的灯》，采用模拟判答。右侧问答与讨论独立，收起汤面不卸载消息列表。
+
+![汤面展开与两个常驻输入框](shot-night-soup.jpg)
+![收起汤面后放大的问答记录](shot-night-folded.jpg)
+
 ### 按题分级
 
 `ContentConsent.vue` 在全员确认和中途加入时展示。下图是本地隔离样例《闭馆后的灯》临时标记强烈内容后的演示，仅拍摄确认步骤。
@@ -84,7 +106,7 @@ Vue 入口为 `/preview/`，经典界面为 `/`。两个入口均支持注册和
 - `frontend/src/components/TheoryPanel.vue` 提供想法编辑、二次确认、本局版本时间线及全桌公开记录，由 `QuizDesk.vue` 接入。
 - `frontend/src/components/ExplorationReview.vue` 在揭底后和收桌后的房间大厅展示公开成果。布局按维度记录，玩家顺序沿用座次。
 - `HostPersonaPicker.vue` 接入普通房设置，`HostBanter.vue` 接入问答侧的最近一条插话和讨论历史。静音保存在浏览器。
-- `RoomChat.vue` 提供选汤讨论，普通房和机制房大厅共用。同一套颜色用于房间消息与局内发言，自己视角的绿底由客户端判定。
+- `RoomChat.vue` 提供选汤讨论，普通房和机制房大厅共用。局内问答和聊天按玩家统一着色，显示本人标识，房间讨论保留本人绿底。
 - `frontend/src/components/SoupVote.vue` 显示投票状态；`frontend/src/views/QualityDesk.vue` 对接验收 API。
 - `server/causal_chain.py` 校验连线与版本；`server/puzzle_quality.py` 提供质量校验与内容指纹；题目版本和游玩统计由 `server/store.py` 持久化。
 

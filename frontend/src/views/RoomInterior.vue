@@ -44,9 +44,12 @@ const isHost = computed(() => props.state?.host === props.me.id);
 const seats = computed(() => props.state?.players ?? []);
 const ownSeat = computed(() => seats.value.find(player => player.id === props.me.id));
 const card = computed(() => picked.value ?? props.state?.card ?? null);
-const filter = ref<"all" | "scene" | "film">("all");
+const initial = new URLSearchParams(location.search).get('game') || 'all'
+const filter = ref(['清汤','黑汤','adult'].includes(initial) ? initial : 'all')
+const filters = {all:'全部', 清汤:'清汤', 红汤:'红汤', 黑汤:'黑汤', adult:'18+ 现场', scene:'全屏现场', film:'只看现场回放'}
 const voteTitleFor = (id?: string) => S.puzzles.find(item => item.id === id)?.title;
-const voteCards = computed(() => S.puzzles.filter(item => item.votable && (filter.value === "all" || (filter.value === "scene" ? item.has_scene : item.has_film)))
+const voteCards = computed(() => S.puzzles.filter(item => item.votable && (filter.value === "all" || (filter.value === "scene" ? item.has_scene : filter.value === 'film' ? item.has_film :
+    filter.value === 'adult' ? item.adult && item.has_scene : !item.adult && item.tone === filter.value)))
   .sort((a, b) => (b.quality_score ?? 0) - (a.quality_score ?? 0)));
 const mine = computed(() => S.puzzles.filter(item => item.source === "custom" && item.mine));
 const coverId = ref("");
@@ -367,8 +370,8 @@ async function invite() {
       <div class="modal-card wide">
         <header>
           <h3>选一碗汤</h3>
-          <button v-for="f in (['scene','film'] as const)" :key="f" type="button" class="btn film-only" :aria-pressed="filter===f"
-            @click="filter = filter===f ? 'all' : f; hovering=null">{{ f==='scene' ? '全屏现场' : '只看现场回放' }}</button>
+          <button v-for="(label,f) in filters" :key="f" type="button" class="btn film-only" :aria-pressed="filter===f"
+            @click="filter=f; hovering=null">{{ label }}</button>
           <span class="pick-count">{{ voteCards.length }} 碗可投</span>
           <button class="close" @click="pickerOpen = false"><Icon name="x" :size="16" /></button>
         </header>

@@ -4,6 +4,15 @@
 > 字段和消息以 `server/` 代码为准，类型以 `frontend/src/types/game.ts` 为准。
 > 机器可跑的漂移检查见 `tools/ui_contract.py`。
 
+## 医院独立班次
+
+`/ws/night` 和普通房隔离。登录后明确声明成年才发起连接。首帧 JSON 携带登录 token 和布尔值 adult，拒绝访客和同账号重复连接。ready 仅返回本人可续玩的存档摘要。create 可带 save 分支号，join 带 code。choose 认领角色，start 由领班触发。类型见 [night/types.ts](../frontend/src/night/types.ts)。
+
+- shift 按接收人生成，含个人 notes、tools、自己的 hurt、队友可见状态及全队共用的进度、通信和地图。move 同步姿态，correct 校正违规位移。act 携带 station、option 和 revision，服务器验证位置、朝向、阶段、道具和版本。note 仅发给操作者。
+- 第一章 shift 增加 clock 和 objective。state 包括证物、照明实验、帘子、装置占用、分支和追踪位置。move 可附带缝帘人坐标 seam，追上玩家时服务器广播带新 revision 的 shift。录音机截取使用整数秒 option，其他操作用字符串。旧存档进入时补齐新字段。脚步位置用于实时同步，关键剧情动作写入存档。
+- talk 和 ask 分开记录。询问仅在收到正式判答时入历史，失败返回 error。ping 对应 pong。断线释放岗位，末人离开销毁临时班次。night_saves 按账号和分支保存共享剧情进度，注销账号删除个人副本。普通房按原有协议运行。
+- `python -m unittest tools.test_night` 使用临时 SQLite 覆盖多人动作、角色、观察与存档。`python tools/ui_contract.py` 分开检查两类连接的静态动作。
+
 ## 1. 两个人的分工
 
 | 角色 | 范围 | 落点 |

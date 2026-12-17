@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { defineAsyncComponent, computed, onMounted, ref } from 'vue'
 import {
   S, boot, phase, leaveRoom, talk, ask, guess, useHint, endRound,
   setReady, setSettings, setGuestsAllowed, reviewAnswer, groupAnswer, submitTheory, concludeTheory, watchRound, unwatch,
@@ -13,6 +13,8 @@ import RoomInterior from './views/RoomInterior.vue'
 import MechanismRoom from './views/MechanismRoom.vue'
 import QuizDesk from './views/QuizDesk.vue'
 
+const Night = defineAsyncComponent(() => import('./night/Night.vue'))
+const hospital = new URLSearchParams(location.search).get('game') === 'night'
 const qualityOpen = ref(false)
 onMounted(boot)
 
@@ -55,6 +57,7 @@ function vote(puzzleId: string) {
 
   <LoginView v-else-if="S.view === 'login'" />
 
+  <Night v-else-if="hospital && S.me && !S.guest && S.view === 'lobby'" :token="S.token" />
   <QualityDesk v-else-if="S.view === 'lobby' && qualityOpen && !S.guest" @close="qualityOpen = false" />
   <Lobby v-else-if="S.view === 'lobby' || !S.state" @quality="qualityOpen = true" />
 
