@@ -1,4 +1,5 @@
 import * as T from 'three'
+import {zhouActor,zhouHand} from './zhou'
 import type {Role,Pose} from './types'
 
 // Reference-sheet UVs and silhouettes. The game controller only needs tick/dispose,
@@ -169,7 +170,8 @@ export function actor(role:Role, pose:Pose){
     light.position.set(.27,1.28-.56*low,.42)
     light.target.position.set(.2,1.28-.56*low+Math.sin(p.pitch)*3,.42+Math.cos(p.pitch)*3)
   }
-  return {root,tick,dispose}
+  const rig={root,tick,dispose}
+  return role==='family'?zhouActor(rig):rig
 }
 
 export function hands(camera:T.Camera,role:Role){
@@ -190,9 +192,11 @@ export function hands(camera:T.Camera,role:Role){
     piece(root,skin,-.012,-.02,.014-i*.021,.037,.024,.012)
   }
   piece(root,wrap?0xd3bc98:skin,.022,.026,-.023,.022,.016,.046)
+  const grip=wrap?zhouHand(root):undefined
   function tick(t:number,walking:boolean,on:boolean,use:number){
+    grip?.tick(on)
     root.position.set(.259,-.207+(walking?.009*Math.sin(t*10):0)+use*.06,-.422-use*.13)
     root.rotation.set((on?0:-.42)+use*.31,.23,-.16)
   }
-  return {tick,dispose}
+  return {tick,dispose(){grip?.release();dispose()}}
 }
