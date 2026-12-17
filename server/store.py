@@ -94,6 +94,29 @@ users = Table(
     Column("bio_rounds", Integer, default=0),  # 生成画像时的场次，用来限频
 )
 
+night_saves = Table(
+    "night_saves", metadata,
+    Column("user_id", ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    Column("branch", String(32), primary_key=True),
+    Column("updated", Float, nullable=False),
+    Column("progress", JSON, nullable=False),
+)
+
+
+def save_night(ids, branch, progress):
+    # Each member owns an independent checkpoint. A fork never writes to its parent.
+    with engine().begin() as c:
+        for uid in ids:
+            c.execute(delete(night_saves).where(night_saves.c.user_id == uid, night_saves.c.branch == branch))
+            c.execute(insert(night_saves).values(user_id=uid, branch=branch, updated=time.time(), progress=progress))
+
+
+def read_nights(uid):
+    with engine().connect() as c:
+        return [dict(r) for r in c.execute(select(night_saves).where(night_saves.c.user_id == uid)
+                .order_by(night_saves.c.updated.desc())).mappings()]
+
+
 player_avatars = Table(
     "player_avatars", metadata,
     Column("user_id", ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
@@ -1083,7 +1106,7 @@ def delete_user(user_id: int) -> None:
         for code in c.scalars(select(rooms.c.code).where(rooms.c.host_id == user_id)).all():
             _erase_room(c, code)
         _remove_projects(c, puzzles.c.owner_id == user_id)
-        for table in (sessions, puzzle_reveals, player_avatars, feedback):
+        for table in (sessions, puzzle_reveals, player_avatars, feedback, night_saves):
             c.execute(delete(table).where(table.c.user_id == user_id))
         c.execute(delete(trials).where(trials.c.user_id == user_id, trials.c.fair.is_(None)))
         c.execute(update(trials).where(trials.c.user_id == user_id).values(qa=[]))

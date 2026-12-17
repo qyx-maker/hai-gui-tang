@@ -74,6 +74,10 @@ export async function boot() {
     S.view = 'login'
     return
   }
+  if (!room && new URLSearchParams(location.search).get('game') === 'night') {
+    S.view = 'lobby'
+    return
+  }
   const remembered = readLastRoom()
   if (room) {
     S.view = 'lobby'

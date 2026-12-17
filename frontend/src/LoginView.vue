@@ -6,10 +6,11 @@ import { classicHref, readInvitation, request, RequestError, type InvitationDeta
 type Mode = 'login' | 'register' | 'guest'
 type Notice = { kind: 'error' | 'success', message: string }
 
+const choice = ref(new URLSearchParams(location.search).get('game') || 'all')
 const invitation = readInvitation()
 const legacy = classicHref(invitation)
 const previewHref = (inv: { code: string } | null) =>
-  '/preview/' + (inv ? `?room=${inv.code}` : '')
+  '/preview/' + (inv ? `?room=${inv.code}` : '?game=' + encodeURIComponent(choice.value))
 const mode = ref<Mode>('login')
 const registrationOpen = ref(false)
 const invitedRoom = ref<InvitationDetails | null>(null)
@@ -103,9 +104,10 @@ onMounted(async () => {
 </script>
 
 <template>
-  <main class="entry">
+  <main class="entry" :class="{hospital:choice==='night'}">
     <div class="entry-scene" aria-hidden="true">
-      <img class="entry-scene-image" :src="investigationRoom" alt="" fetchpriority="high">
+      <img v-if="choice==='night'" class="night-poster" src="./night/art/rain.png" alt="">
+      <img v-else class="entry-scene-image" :src="investigationRoom" alt="" fetchpriority="high">
     </div>
 
     <div class="entry-content">
@@ -113,8 +115,12 @@ onMounted(async () => {
 
       <section class="entry-panel" aria-labelledby="entry-title">
         <header class="identity">
-          <div class="wordmark">海龟汤</div>
-          <p>好友推理派对</p>
+          <div class="wordmark">{{choice==='night'?'夜班总机':'海龟汤'}}</div>
+          <p>{{choice==='night'?'第一人称合作调查 · 1–4 人':'好友推理派对'}}</p>
+          <nav v-if="!invitation" class="dest" aria-label="选择游戏">
+            <button v-for="(label,id) in {all:'全部汤题',清汤:'清汤',黑汤:'黑汤',adult:'18+ 现场',night:'夜班总机 18+'}" :key="id"
+              :aria-pressed="choice===id" @click="choice=id">{{label}}</button>
+          </nav>
         </header>
 
         <div class="entry-body">
@@ -128,6 +134,7 @@ onMounted(async () => {
             <p v-if="mode === 'guest'">用临时昵称入座，本桌按休闲局计分。</p>
             <p v-else-if="mode === 'register'">注册后即可登录。</p>
             <p v-else-if="invitation">登录后继续进入朋友邀请的房间。</p>
+            <p v-else-if="choice==='night'">登录后独立组队。含血迹、死亡与身体异变，须确认已满 18 岁。</p>
             <p v-else>和朋友坐到同一桌，问出故事背后的真相。</p>
           </div>
 
@@ -135,7 +142,7 @@ onMounted(async () => {
 
           <div v-if="savedUser && mode === 'login'" class="saved-account">
             <span>已登录 · {{ savedUser }}</span>
-            <a class="secondary" :href="legacy">{{ invitation ? '继续入房' : '进入大厅' }}</a>
+            <a class="secondary" :href="previewHref(invitation)">{{ invitation ? '继续入房' : '进入大厅' }}</a>
           </div>
 
           <form class="entry-form" :aria-busy="pending" @submit.prevent="submit">
@@ -180,3 +187,12 @@ onMounted(async () => {
     </div>
   </main>
 </template>
+
+<style scoped>
+.dest {display:flex;justify-content:center;flex-wrap:wrap;gap:6px 10px;margin:18px -14px 0}
+.dest button {color:#bbafa0;font:13px var(--sans);padding:6px 1px;border-bottom:1px solid transparent}
+.dest button[aria-pressed=true],.dest button:hover {color:#ffc688;border-color:currentColor}
+.night-poster{position:absolute;width:205%;height:205%;max-width:none;object-fit:cover;object-position:12% top;left:0;top:0}
+.entry .identity{padding:20px 15px 12px}
+.entry .wordmark{font-size:48px}
+</style>

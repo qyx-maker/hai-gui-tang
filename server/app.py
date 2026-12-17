@@ -27,6 +27,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.exc import IntegrityError
 
+from . import night
 from . import auth, avatars, banter, config, host, puzzle_quality, puzzles, store
 from .awards import RoundAwards, validate_awards
 from .game import AnswerFit, GuidedRoom, MAX_PLAYERS, Player, PrankFlight, Question, Room, SoupVote, TableFlip, registry
@@ -156,6 +157,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="海龟汤 · 联机版", version="0.16.0", lifespan=lifespan)
+app.add_api_websocket_route("/ws/night", night.endpoint)
 app.mount("/static", StaticFiles(directory=str(WEB)), name="static")
 if (PREVIEW / "index.html").is_file():
     app.mount("/preview", StaticFiles(directory=PREVIEW, html=True), name="preview")
@@ -896,6 +898,7 @@ async def api_logout(req: Request):
     user = cur_user(req)
     token = bearer(req)
     auth.logout(token, user["id"])
+    await night.disconnect(user["id"], token)
     await close_web_presence(user["id"], token=token)
     return {"ok": True}
 
@@ -1455,6 +1458,7 @@ async def api_list_feedback(req: Request, before: int | None = Query(default=Non
 
 
 async def kick_user(uid: int, reason: str) -> None:
+    await night.disconnect(uid)
     rid = USER_ROOM.get(uid)
     if rid:
         live = registry.get(rid)

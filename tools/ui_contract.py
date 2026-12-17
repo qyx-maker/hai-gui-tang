@@ -29,8 +29,8 @@ EXPECTED_UNUSED = {
 }
 
 
-def backend_kinds() -> set[str]:
-    tree = ast.parse((ROOT / "server" / "app.py").read_text(encoding="utf-8"))
+def backend_kinds(module="app.py") -> set[str]:
+    tree = ast.parse((ROOT / "server" / module).read_text(encoding="utf-8"))
     kinds: set[str] = set()
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Compare) and isinstance(node.left, ast.Name) and node.left.id == "kind"):
@@ -104,7 +104,13 @@ def frontend_paths(sources: dict[Path, str]) -> set[str]:
 def main() -> int:
     sources = frontend_sources()
     b_kinds = backend_kinds()
-    f_kinds, f_dynamic = frontend_kinds(sources)
+    night = {path: text for path, text in sources.items() if path.parent == TS / "night"}
+    f_kinds, f_dynamic = frontend_kinds({p: text for p, text in sources.items() if p not in night})
+    hospital, _ = frontend_kinds(night)
+    missing_night = hospital - backend_kinds("night.py")
+    print(f"== 医院独立 WS == 已识别 {len(hospital)} 种静态动作")
+    if missing_night:
+        print("  [FAIL] 医院端未识别：", ", ".join(sorted(missing_night)))
     sent = f_kinds | f_dynamic
     unknown = sorted(sent - b_kinds)
     skipped = sorted((b_kinds - sent) & EXPECTED_UNUSED.keys())
@@ -139,7 +145,7 @@ def main() -> int:
     if unmatched:
         print("  [INFO] 前端调用了未匹配的路径：", ", ".join(unmatched))
 
-    return 1 if unknown else 0
+    return 1 if unknown or missing_night else 0
 
 
 if __name__ == "__main__":
