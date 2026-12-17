@@ -55,9 +55,11 @@ export function zhouActor(fallback:Rig,role:Role='family'):Rig{
     model.traverse(n=>{if(n instanceof T.Bone)bones[n.name]=n})
     const injury=model.getObjectByName('injury')!, glow=lamp(model)
     const light=new T.SpotLight(0xffeacc,0,6,.42,.72)
-    light.position.set(-.02,-.51,0)
-    light.target.position.set(-.02,-3,0)
-    bones.foreL.add(light,light.target)
+    const torchSide=role==='family'?'R':'L'
+    const offset=torchSide==='R'?.02:-.02
+    light.position.set(offset,-.51,0)
+    light.target.position.set(offset,-3,0)
+    bones['fore'+torchSide].add(light,light.target)
     let low=0,raise=0,wince=0,shock=0,previous=0
     root.position.copy(fallback.root.position)
     root.rotation.copy(fallback.root.rotation)
@@ -92,7 +94,7 @@ export function zhouActor(fallback:Rig,role:Role='family'):Rig{
         bones['foot'+s].rotation.x-=1.08*low
         const arm=bones['arm'+s]
         arm.rotation.z=(s==='L'?1:-1)*(.14+.2*shock)
-        const lift=s==='L'?raise:wince
+        const lift=s===torchSide?raise:wince
         arm.rotation.x=T.MathUtils.lerp(arm.rotation.x-lean,-lean-.52-p.pitch*.58,lift)
         bones['fore'+s].rotation.x=-.09-lift*(.96+p.pitch*.42)
       }
@@ -114,7 +116,7 @@ export function zhouHand(root:T.Group,role:Role='family'){
     for(const k of ['body','sleeve','injury'])model.getObjectByName(k)!.visible=false
     // The grip is a separate skinned mesh. Aim its -Y barrel down camera -Z.
     model.rotation.x=Math.PI/2
-    model.position.set(-.25*({family:1,nurse:.84,doctor:.85,orderly:1.1}[role]),0,-.81)
+    model.position.set(-.25*({family:-1,nurse:.84,doctor:.85,orderly:1.1}[role]),0,-.81)
     glow=lamp(model)
     root.add(model)
     backup.forEach(n=>n.visible=false)

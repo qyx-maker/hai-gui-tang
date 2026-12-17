@@ -42,12 +42,12 @@
 
 |资产|内容|
 |---|---|
-|[zhou_mingshan.glb](../frontend/public/night/zhou_mingshan.glb)|1.78 米，脚底中心原点。13 根骨骼、13 种 PBR 材质、12,036 三角面、565,916 字节。使用原创材质常量与顶点遮蔽，无外部贴图、解码器或原图投影。|
-|body / grip / sleeve / injury|7,800 / 2,768 / 1,352 / 116 三角面。第一人称只显示握灯前臂。受伤时显示血迹。|
+|[zhou_mingshan.glb](../frontend/public/night/zhou_mingshan.glb)|1.78 米，脚底中心原点。13 根骨骼、8 种 PBR 材质、23,208 三角面、1,008,376 字节。使用原创材质常量与顶点遮蔽，无外部贴图、解码器或原图投影。|
+|body / grip / sleeve / injury|18,188 / 2,244 / 2,660 / 116 三角面。第一人称只显示握灯前臂。受伤时显示血迹。|
 |[生成脚本](../tools/blender/zhou_mingshan.py)|Blender 4.5.18，1 单位为 1 米。截面尺寸以厘米录入，转换成米，Z 向上，导出 GLB 时 Y 向上。内置一秒循环 walk。|
 |[运行时](../frontend/src/night/zhou.ts)|GLTFLoader 加载，AnimationMixer 按实际移动距离推进步幅。蹲姿、抬头、举灯、受击后缩和失联弯腰在行走采样后叠加。未采用 Mixamo。|
 
-在仓库根目录执行以下命令。第一行会重建同名模型。若手工重做资产，保留脚本里的骨名、静止轴、四个网格名、glass 材质与首个行走片段。调整骨架时同步修改运行时与测试。
+周明山使用独立的[造型脚本](../tools/blender/zhou_sculpt.py)，由公共脚本载入。左手缠布，右手握灯，举灯和镜头跟随 foreR。其他岗位仍使用 foreL。在仓库根目录执行以下命令。第一行会重建同名模型。若手工重做资产，保留脚本里的骨名、静止轴、四个网格名、glass 材质与首个行走片段。调整骨架时同步修改运行时与测试。
 
 ```sh
 blender -b --factory-startup -P tools/blender/zhou_mingshan.py
