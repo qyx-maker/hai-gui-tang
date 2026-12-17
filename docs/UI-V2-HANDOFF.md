@@ -19,6 +19,14 @@ Chrome 临时库的留底样例，从旧档新开班次，护士出生点朝北�
 
 ![护士站接线板](shot-night-switchboard.jpg)
 
+#### 周明山贴图验收
+
+左为原始三视图，右为导出 GLB 回读后的 Blender MCP Cycles 静止骨架。近景可见眼睑、发际线和下颌仍偏硬。实机沿用下方旧样板的 02:17 北楼医生视角，临时队友「接线员」在 1.5 米处举灯。
+
+![原图与贴图版三视图](shot-night-zhou-texture.jpg)
+![贴图版脸部近景](shot-night-zhou-face.jpg)
+![贴图版雨夜双手电](shot-night-zhou-texture-game.jpg)
+
 #### 周明山 MCP 样板
 
 同一台 Blender 4.5.18 的 MCP look 视图，按静止骨架正面、右侧、背面排版。上排为原文件，下排为本次样板。下方两图为临时库 Chrome 实机，医生站在北楼，家属从 1.5 米处举灯，再退至 2 米处蹲下。昵称为临时测试名。

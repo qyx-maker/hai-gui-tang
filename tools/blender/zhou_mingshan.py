@@ -238,6 +238,11 @@ for obj in rig.children:
         else:
             attr.data[v.index].color = (shade,shade,shade,1)
 
+if role=='family':
+    import runpy
+    atlas=runpy.run_path(str(Path(__file__).with_name('zhou_atlas.py')))
+    atlas['apply_atlas'](rig,Path(__file__).resolve().parents[2]/'frontend/src/night/art/family.png')
+
 # Loop in place. X rotation is local to a +Z rest bone, toward the viewer.
 for f in range(0,25,3):
     for side,sign in [('L',1),('R',-1)]:
@@ -253,6 +258,7 @@ scene.frame_start, scene.frame_end = 0,24
 scene.frame_set(0)
 def export_asset():
     bpy.ops.export_scene.gltf(filepath=str(out), export_format="GLB", export_yup=True,
+                              export_image_format='JPEG' if role=='family' else 'AUTO', export_jpeg_quality=96,
                               export_vertex_color='ACTIVE', export_animations=True, export_animation_mode='ACTIVE_ACTIONS',
                               export_force_sampling=True, export_frame_range=True)
 
