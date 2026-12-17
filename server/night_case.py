@@ -122,6 +122,8 @@ def objective(s):
 
 
 def handover(s):
+    if s.get("tape")=="desk":
+        return "窗后一盏接一盏的灯亮了。录音留在总机。打印机吐出半张纸。夜间呼叫未处理，请下一班继续跟进。"
     return ENDING.get(s["ending"], INTRO[s["stage"]])
 
 
@@ -159,6 +161,9 @@ def operate(progress, player, station, option):
     s, role = progress, player.role
     stage = s["stage"]
     if stage == 7 and station == "family":
+        if option=="archive" and not s["erased"]:
+            s.update(stage=8, ending="record")
+            return "你把原带接回总机。307 的红灯没有被人按灭。", False
         if option=="open":
             s.update(stage=8, ending="witness")
             return "你把铜环往怀里一拉。门第一次向你敞开。", False

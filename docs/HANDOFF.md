@@ -9,7 +9,7 @@
 
 ## 一、一句话现状
 
-独立入口 `/preview/?game=night`，第一章《别让她听见》及存档说明见[夜班总机](NIGHT-SHIFT.md)。服务器逻辑在 `server/night.py` 和 `server/night_case.py`，客户端在 `frontend/src/night/`。岗位模型为三视图贴图关节代理。原病房不参与新班次。普通汤恢复双输入、可折叠汤面和左栏，[截图](UI-V2-HANDOFF.md#普通汤双输入)。
+独立入口 `/preview/?game=night`，第一章《别让她听见》、第二章《空号》及存档说明见[夜班总机](NIGHT-SHIFT.md)。服务器逻辑在 `server/night.py` 和 `server/night_case.py`，客户端在 `frontend/src/night/`。四个玩家岗位共用基础骨架，加载失败用旧模型。第二章规则在 server/night_case2.py，场景在 frontend/src/night/switchboard.ts。第一章完结通过 create.save 派生新班次，chapter=2 复用 act 与原姿态。延时回拨在 Shift 独立任务内执行，跨班取消计时并归还手中听筒。见[协议](UI-CONTRACT.md#医院独立班次)与[完整原稿，含剧透](NIGHT-STORY.md)。原病房不参与新班次。普通汤恢复双输入、可折叠汤面和左栏，[截图](UI-V2-HANDOFF.md#普通汤双输入)。
 
 新增 4 碗强烈内容，沿用原有题目的 ID。启动按原规则刷新未被管理员改稿的内置题。七碗深汤使用全屏现场，另五碗保留四格回放。题文或判分关键内容与种子不符时停用对应交互。现场由 `server/scene.py` 分派。固定视角使用 `Investigation.vue` 或 `Afterdark.vue`。《空床费》使用 `server/ward.py`、`Ward.vue` 和 `frontend/src/lib/ward/`。前端增加 Three.js，按锁文件安装并重建即可，无新增数据库迁移或外部素材服务。回放服务端见 `server/film.py`，新版交互见 `FilmViewer.vue`，画面与音效见 `frontend/src/lib/` 中的 `nightScenes.ts`、`etching.ts`、`filmSound.ts`。[实机截图](UI-V2-HANDOFF.md#新版实机截图)
 

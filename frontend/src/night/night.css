@@ -72,3 +72,7 @@ canvas{outline:0;cursor:crosshair}
 .wave{display:flex;align-items:center;justify-content:space-between;margin:8px 0;height:34px}
 .wave i{width:4px;background:#b3aa8b88}
 .wave i.now{background:#ed7458;box-shadow:0 0 9px #ce4228;min-height:35px}
+.lineStatus{font-size:13px;color:#f0c785;margin-top:8px}
+
+.extension .hint{top:8%;width:max-content;max-width:40vw}
+.extension .stamp{max-width:24vw}

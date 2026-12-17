@@ -8,7 +8,7 @@ import time
 
 from fastapi import WebSocket, WebSocketDisconnect
 
-from . import auth, host, night_case as case, store
+from . import auth, host, night_case as case, night_case2 as second, store
 
 log = logging.getLogger(__name__)
 rooms = {}
@@ -38,7 +38,7 @@ class Player:
         self.pose = case.spawn(role)
         self.at = time.monotonic()
 
-    def move(self, msg):
+    def move(self, msg, clear=case.clear):
         now = time.monotonic()
         if now-self.at < .035:
             # Accept the last turn before a click without spending movement credit.
@@ -56,7 +56,7 @@ class Player:
         x, z = self.pose["x"], self.pose["z"]
         dx, dz = pos["x"]-x, pos["z"]-z
         distance = math.hypot(dx, dz)
-        if distance > self.credit or any(not case.clear(x+dx*i/24, z+dz*i/24) for i in range(1,25)):
+        if distance > self.credit or any(not clear(x+dx*i/24, z+dz*i/24) for i in range(1,25)):
             return False
         self.credit -= distance
         self.pose = pos
@@ -82,6 +82,21 @@ class Shift:
     task: asyncio.Task | None = None
     outbound: asyncio.Lock = field(default_factory=asyncio.Lock)
 
+    timer: asyncio.Task | None = None
+
+    @property
+    def chapter2(self):
+        return self.progress.get("chapter")==2
+
+    def walkable(self, p, x, z):
+        if not self.chapter2:
+            return case.clear(x,z)
+        if self.progress["trapped"]==p.role and x<8:
+            return False
+        layout=second.layout(self.progress)
+        return (abs(x)<layout["bounds"][0] and abs(z)<layout["bounds"][1]
+                and all(abs(x-bx)>w/2+.3 for bx,_,w,_ in layout["blocks"]))
+
     def join(self, p):
         if len(self.members) >= 4:
             raise ValueError("本班已满")
@@ -94,12 +109,13 @@ class Shift:
 
     def view(self, p):
         stage = self.progress["stage"]
+        module = second if self.chapter2 else case
         people = [dict(id=q.uid, name=q.name, role=q.role, pose=q.pose,
                        injury=q.injury if q != p or q.injury == 2 else 0) for q in self.members.values()]
         return dict(type="shift", code=self.code, host=next(iter(self.members)), me=p.uid, live=self.live,
-                    members=people, history=list(self.history), state=self.progress.copy(), map=case.MAP,
-                    title=case.TITLES[stage], intro=case.handover(self.progress),
-                    clock=case.CLOCK[stage], objective=case.objective(self.progress),
+                    members=people, history=list(self.history), state=self.progress.copy(), map=second.layout(self.progress) if self.chapter2 else case.MAP,
+                    title=module.TITLES[stage], intro=module.handover(self.progress),
+                    clock=module.CLOCK[stage], objective=module.objective(self.progress),
                     notes=list(p.notes), tools=sorted(p.tools), hurt=bool(p.injury), busy=bool(self.task))
 
     async def publish(self):
@@ -111,10 +127,41 @@ class Shift:
     def checkpoint(self):
         store.save_night([p.uid for p in self.members.values() if p.role], self.branch, self.progress)
 
+    def commit_second(self, old):
+        if self.progress==old:
+            return
+        self.progress["revision"]+=1
+        try:
+            self.checkpoint()
+        except Exception:
+            self.progress=old
+            raise
+        if self.progress["stage"]!=old["stage"]:
+            for member in self.members.values():
+                line=second.observation(self.progress,member.role)
+                if line:
+                    member.notes=(member.notes+[line])[-32:]
+
+    async def ring(self, deadline):
+        await asyncio.sleep(max(0,deadline-time.time()))
+        if self.progress["deadline"]!=deadline or not self.members:
+            return
+        old=self.progress.copy()
+        second.callback(self.progress,self.members.values())
+        try:
+            self.commit_second(old)
+        except Exception:
+            self.progress["deadline"]=0
+            log.exception("delayed call failed")
+            await asyncio.gather(*(q.send(dict(type="error",message="回拨未保存，请重拨")) for q in self.members.values()))
+        await self.publish()
+
     def act(self, p, msg):
         if type(msg.get("revision")) is not int or msg.get("revision") != self.progress["revision"]:
             raise ValueError("现场已变化，请再看一眼")
-        key = case.target(p.pose)
+        key = second.target(p.pose) if self.chapter2 else case.target(p.pose)
+        if self.chapter2 and msg.get("station")=="portable":
+            key="portable"
         if not key or key != msg.get("station"):
             raise ValueError("走近并正对设备")
         now = time.monotonic()
@@ -122,6 +169,16 @@ class Shift:
             raise ValueError("稍候再试")
         p.last_action = now
         old = self.progress.copy()
+        if self.chapter2:
+            note=second.operate(self.progress,p,key,msg.get("option"),self.members.values())
+            self.commit_second(old)
+            due=self.progress["deadline"]
+            if due!=old["deadline"]:
+                if self.timer:
+                    self.timer.cancel()
+                self.timer=asyncio.create_task(self.ring(due)) if due else None
+            p.notes=(p.notes+[note])[-32:]
+            return note
         injuries = {q.uid:q.injury for q in self.members.values()}
         if p.injury == 2:
             if key != "tree":
@@ -154,6 +211,9 @@ class Shift:
                 for q in self.members.values():
                     if q.injury == 1:
                         q.injury = 0
+        if self.progress["ending"]:
+            _,tape,cup,_=second.BRANCH[self.progress["ending"]]
+            self.progress.update(tape="blank" if self.progress["erased"] else tape,cup=cup)
         if old["stage"] != self.progress["stage"] or self.progress["guard"]:
             case.place(self.progress)
         if old != self.progress:
@@ -189,6 +249,12 @@ class Shift:
             if role not in case.ROLES or any(q.role == role and q != p for q in self.members.values()):
                 raise ValueError("该岗位不可选")
             p.choose(role)
+            if self.chapter2:
+                p.pose=second.spawn(role)
+                p.notes=[second.MEMORY[role]]
+                line=second.observation(self.progress,role)
+                if line:
+                    p.notes.append(line)
             if self.live:
                 try:
                     self.checkpoint()
@@ -209,11 +275,11 @@ class Shift:
             raise ValueError("当前不在调查中")
         elif kind == "move":
             prev = p.pose
-            ok = p.move(msg)
+            ok = p.move(msg, lambda x,z:self.walkable(p,x,z))
             if ok:
                 d = math.hypot(prev["x"]-p.pose["x"], prev["z"]-p.pose["z"])
                 before = self.progress.copy()
-                if p.injury<2 and case.pursue(self.progress,p.pose,d):
+                if not self.chapter2 and p.injury<2 and case.pursue(self.progress,p.pose,d):
                     case.repel(self.progress)
                     self.progress["revision"] += 1
                     try:
@@ -243,7 +309,10 @@ class Shift:
             if self.task or time.monotonic()-p.last_ask < 5:
                 raise ValueError("总机占线，请稍后再拨")
             p.last_ask = time.monotonic()
-            self.task = asyncio.create_task(self.judge(p, question))
+            if self.chapter2:
+                self.line(p,"ask",question,second.answer(self.progress,question))
+            else:
+                self.task = asyncio.create_task(self.judge(p, question))
         else:
             raise ValueError("此操作现在不可用")
         await self.publish()
@@ -264,6 +333,14 @@ async def disconnect(uid, token=None):
             await p.ws.close(code=4401)
         except (WebSocketDisconnect, RuntimeError, OSError):
             pass
+
+
+def save_title(s):
+    if s.get("chapter")==2:
+        return "" if s["ending"] else "空号 · "+second.TITLES[s["stage"]]
+    if s["ending"] in second.BRANCH:
+        return "第二章《空号》 · "+second.BRANCH[s["ending"]][0]
+    return "" if s["ending"] else case.TITLES[s["stage"]]
 
 
 async def endpoint(ws: WebSocket):
@@ -287,7 +364,7 @@ async def endpoint(ws: WebSocket):
         clients[uid] = p
         saves = store.read_nights(uid)
         await p.send(dict(type="ready", saves=[dict(id=r["branch"], time=r["updated"],
-                          title=case.TITLES[r["progress"]["stage"]]) for r in saves if not r["progress"]["ending"]]))
+                          title=save_title(r["progress"])) for r in saves if save_title(r["progress"])]))
         checked = time.monotonic()
         while clients.get(uid) is p:
             # Browser timers can be throttled when chat or the game is in the background.
@@ -314,9 +391,15 @@ async def endpoint(ws: WebSocket):
                         progress = case.fresh()
                         if msg.get("save"):
                             record = next((r for r in saves if r["branch"] == msg["save"]), None)
-                            if not record or record["progress"]["ending"]:
+                            if not record or not save_title(record["progress"]):
                                 raise ValueError("找不到可续玩的交接记录")
-                            progress = case.restore(record["progress"])
+                            source=record["progress"]
+                            if source.get("chapter")==2:
+                                progress=second.restore(source)
+                            elif source["ending"]:
+                                progress=second.fresh(source)
+                            else:
+                                progress=case.restore(source)
                         code = secrets.token_hex(4).upper()
                         while code in rooms:
                             code = secrets.token_hex(4).upper()
@@ -346,8 +429,15 @@ async def endpoint(ws: WebSocket):
         if shift and shift.members.get(p.uid) is p:
             shift.members.pop(p.uid)
             if shift.members:
+                if shift.chapter2 and p.role and p.role in (shift.progress["carrier"],shift.progress["trapped"]):
+                    for field_name in ("carrier","trapped"):
+                        if shift.progress[field_name]==p.role:
+                            shift.progress[field_name]=""
+                    shift.progress["revision"]+=1
                 await shift.publish()
             else:
                 rooms.pop(shift.code, None)
+                if shift.timer:
+                    shift.timer.cancel()
                 if shift.task:
                     shift.task.cancel()

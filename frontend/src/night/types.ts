@@ -13,6 +13,6 @@ export type Layout={blocks:number[][];stations:Record<string,[number,number,stri
 export type Shift={
   clock:string;objective:string;code:string;me:number;host:number;members:Member[];map:Layout;live:boolean;title:string;intro:string;
   history:Line[];notes:string[];tools:Role[];hurt:boolean;busy:boolean;
-  state:{dark:boolean;seen:string;evidence:string;erased:boolean;route:string;guard:string;seam:number[];catches:number;revision:number;stage:number;traced:boolean;released:boolean;beats:string;ending:string}
+  state:{chapter:number;cup:string;tape:string;carrier:Role|'';trapped:Role|'';lamp:string;door:string;serial:number;source:number[];sample:string;deadline:number;warned:boolean;teeth:number;card:boolean;collected:boolean;placed:boolean;dropped:number[];calls:string[];dark:boolean;seen:string;evidence:string;erased:boolean;route:string;guard:string;seam:number[];catches:number;revision:number;stage:number;traced:boolean;released:boolean;beats:string;ending:string}
 }
 export type Packet=Record<string,unknown>
