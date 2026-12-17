@@ -13,7 +13,8 @@ const vite = await createServer({
 const original = GLTFLoader.prototype.loadAsync
 try {
   const {zhouActor,zhouHand} = await vite.ssrLoadModule('/src/night/zhou.ts')
-  const data=await readFile(new URL('public/night/zhou_mingshan.glb',import.meta.url))
+  for(const [role,file] of Object.entries({doctor:'fang_jingyi',nurse:'lin_xiujuan',family:'zhou_mingshan',orderly:'zheng_fusheng'})){
+  const data=await readFile(new URL('public/night/'+file+'.glb',import.meta.url))
   const model=await new GLTFLoader().parseAsync(Uint8Array.from(data).buffer,'')
   let faces=0
   model.scene.traverse(n=>{if(n.isSkinnedMesh)faces+=n.geometry.index.count/3})
@@ -23,7 +24,7 @@ try {
   let released=0
   const backup=()=>({root:new Group(),tick(){},dispose(){released++;this.root.removeFromParent()}})
   GLTFLoader.prototype.loadAsync=async()=>model
-  const rig=zhouActor(backup())
+  const rig=zhouActor(backup(),role)
   await new Promise(setImmediate)
   assert.equal(released,1)
   const part=name=>rig.root.getObjectByName(name)
@@ -50,7 +51,8 @@ try {
   grip.release()
   await new Promise(setImmediate)
   assert.equal(hand.children.length,0)
-  console.log('OK',faces,'triangles, walking, crouch, pitch, torch, injuries, recovery, disposal')
+  console.log('OK',role,faces,'triangles, walking, crouch, pitch, torch, injuries, recovery, disposal')
+  }
 } finally {
   GLTFLoader.prototype.loadAsync=original
   await vite.close()

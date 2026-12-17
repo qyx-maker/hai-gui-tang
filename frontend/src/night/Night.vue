@@ -8,6 +8,8 @@ const props=defineProps<{token:string}>()
 const images=import.meta.glob('./art/*.png',{eager:true,import:'default'}) as Record<string,string>
 const image=(id:string)=>images['./art/'+id+'.png']
 const shift=ref<Shift>()
+const second=computed(()=>shift.value?.state.chapter===2)
+const posts={doctor:'307 · 核对压印与时间',nurse:'接线板 · 比对灯格与铃声',family:'登记窗 · 认领陪护证与搪瓷杯',orderly:'走廊 · 追查移动的线路'}
 const me=computed(()=>shift.value?.members.find(m=>m.id===shift.value?.me))
 const reel=ref(-1),heading=ref('')
 const track=computed(()=>{
@@ -96,7 +98,11 @@ function connect(){
         nextTick(()=>records.value?.scrollTo(0,records.value.scrollHeight))
     }
     if(before && before.state.stage!==next.state.stage)guiding.value=false
-    if(next.state.ending)tell(next.state.ending!=='repeat'?'电话安静下来。雨还在下。':'听筒已放回去，红灯却一直亮着。')
+    if(next.state.chapter===2){
+      if(next.state.serial!==before?.state.serial&&next.state.sample)tell(next.state.sample)
+      else if(next.live&&(!before?.live||next.state.stage!==before.state.stage))tell(next.intro)
+    }
+    else if(next.state.ending)tell(next.state.ending!=='repeat'?'电话安静下来。雨还在下。':'听筒已放回去，红灯却一直亮着。')
     else if(before && before.state.catches!==next.state.catches)tell('她循着脚步追回来了。镜面又被缝住。')
     else if(before && next.state.guard==='' && before.state.guard && next.state.stage===before.state.stage)tell('拖布声远了。按 C 蹲下再动。')
     else if(next.live && (!before?.live || next.state.stage!==before.state.stage))
@@ -165,13 +171,13 @@ onBeforeUnmount(()=>{
 })
 </script>
 <template>
-<main class="night" :class="{ fieldMode:playing }">
+<main class="night" :class="{ fieldMode:playing,extension:second }">
   <div class="back" v-if="!playing" :style="{backgroundImage:'url('+image('rain')+')'}"></div>
   <header v-if="!playing"><span>市第二人民医院　 /　 住院部</span><a href="/preview/">离开医院　↗</a></header>
   <section v-if="!shift" class="intro">
     <small>1998　/　11　/　17　　　02 : 17</small>
     <h1>夜班总机</h1>
-    <small>第一章　 /　 别让她听见</small>
+    <small>第一章　别让她听见　 /　 第二章　空号</small>
     <p class="lead">昨晚，我替她合上了眼。<br>今夜，她来接我的班。</p>
     <template v-if="status==='gate'">
       <div class="warning"><b>18+　强烈内容</b><p>血腥伤痕、丧亲、身体异变与追逐。<br>1–4 人 · 第一人称 · 建议使用耳机</p></div>
@@ -192,11 +198,11 @@ onBeforeUnmount(()=>{
   </section>
   <template v-else>
     <section v-if="shift.state.ending && !closing" class="intro">
-      <small>第一章　/　交接完毕</small><h2>{{shift.state.ending==='witness'?'第四声':shift.state.ending==='record'?'空白磁带':'明日陪护'}}</h2>
-      <p class="lead">{{shift.intro}}</p><a class="solid" href="?game=night">返回值班室</a>
+      <small>{{second?'第二章':'第一章'}}　/　交接完毕</small><h2>{{second?'已应答':shift.state.tape==='desk'?'留底':shift.state.ending==='witness'?'第四声':shift.state.ending==='record'?'空白磁带':'明日陪护'}}</h2>
+      <p class="lead">{{shift.intro}}</p><p v-if="!second">回值班室重新确认，选这份交接记录进入第二章。</p><a class="solid" href="?game=night">返回值班室</a>
     </section>
     <section v-else-if="!playing" class="roster">
-      <div class="spread"><div><small>第一章　 /　 别让她听见</small><h2>今晚，谁来值班</h2></div>
+      <div class="spread"><div><small>{{second?'第二章　 /　 空号':'第一章　 /　 别让她听见'}}</small><h2>今晚，谁来值班</h2></div>
         <div class="code">班次码　<strong>{{shift.code}}</strong><p>{{shift.members.map(p=>p.name).join('、')}}　·　{{shift.members.length}} / 4</p></div>
       </div>
       <div class="cast">
@@ -211,8 +217,8 @@ onBeforeUnmount(()=>{
           <img :src="image(selected)" :style="{left:[-45,-184,-316][turn]+'%'}" alt="">
           <span>{{['正面','侧面','背面'][turn]}} ↻</span>
         </button>
-        <div><small>{{roles[selected][1]}}　 /　 {{roles[selected][0]}}</small>
-        <p>「{{dossiers[selected][1]}}」</p><div class="skill">{{roles[selected][2]}}</div></div>
+        <div><small>{{second?posts[selected]:roles[selected][1]}}　 /　 {{roles[selected][0]}}</small>
+        <p>「{{dossiers[selected][1]}}」</p><div v-if="!second" class="skill">{{roles[selected][2]}}</div></div>
         <div class="ready">
           <button :disabled="!!occupant(selected)" @click="send({type:'choose',role:selected})">{{occupant(selected)?.id===me?.id?'已就位':occupant(selected)?'已有同伴':'选择这个身份'}}</button>
           <button class="solid" v-if="shift.host===shift.me" :disabled="!shift.members.every(p=>p.role)" @click="send({type:'start'})">开始值班　→</button>
@@ -225,7 +231,9 @@ onBeforeUnmount(()=>{
       <canvas ref="canvas" tabindex="0" aria-label="夜班总机 · 雨夜内院"></canvas>
       <div class="shade" :class="{hurt:shift.hurt}"></div>
       <div class="stamp"><small>{{shift.clock}}　 /　{{roles[me.role][0]}}</small><h3>{{shift.title}}</h3>
-        <p v-if="guiding" class="direction">{{shift.objective}}</p></div>
+        <p v-if="second" class="lineStatus">线路　{{shift.state.lamp}}　 /　 {{shift.state.carrier?roles[shift.state.carrier][0]+'持机':shift.state.dropped.length?'听筒落地':'听筒在架'}}{{shift.state.deadline?'　·　延时中':''}}</p>
+        <small v-if="second && [1,5,7,9].includes(shift.state.stage)">J　查看本岗回忆</small>
+        <p v-if="guiding||second" class="direction">{{shift.objective}}</p></div>
       <button class="menu" v-if="!closing" @click="open('pause')">班次　{{shift.code}}　☰</button>
       <template v-if="!panel">
         <i class="dot"></i>
@@ -235,7 +243,7 @@ onBeforeUnmount(()=>{
           <div class="wave"><i v-for="n in 31" :key="n" :class="{now:n-1===reel}" :style="{height:([12,13,15].includes(n)?30:n>=17&&n<=19?22:4+Math.abs(Math.sin(n*2))*8)+'px'}"></i></div>
           {{track}}
         </div>
-        <div v-if="!closing && (loading || hint)" class="hint">{{loading?'走进雨里…':hint}}</div>
+        <div v-if="!closing && (loading || hint)" class="hint">{{loading?'正在接班…':hint}}</div>
         <div v-if="lastChat" class="toast chat-bubble" :style="color(lastChat.role)">{{lastChat.name}}　{{lastChat.text}}　[T]</div>
         <div class="sub" v-if="lastAnswer || note">{{lastAnswer?'夜班总机　'+lastAnswer.text+'　／　'+lastAnswer.answer:note}}</div>
         <div class="guide" v-if="!closing">WASD 行走　 C 蹲下　 E 操作　 右键凝视　 F 手电　 Tab 院区　 T 聊天　 ↵ 总机　 J 记录　 H 方向　 M {{muted?'开声':'静音'}}</div>
@@ -249,14 +257,16 @@ onBeforeUnmount(()=>{
           <a href="?game=night">离开本班</a>
         </template>
         <template v-else-if="panel==='map'">
-          <img :src="image('campus')" alt="市第二人民医院建筑概念图">
+          <p v-if="second">三楼　西分机 ← 登记窗 ← 护士站（北墙）／测试器（南墙） → 307 → 东尽头。R 放听筒，1 即时回拨，2 预置八秒。</p>
+          <template v-else><img :src="image('campus')" alt="市第二人民医院建筑概念图">
           <p>院区方位　北 · 阅片窗　南 · 值班电话　西 · 探视门与公告栏　东 · 转运床与配电箱　中 · 香樟树与救护车</p>
-          <p>本班开放露天内院。站在香樟树和雨棚之间，抬头看北楼。{{shift.intro}}</p>
+          <p>本班开放露天内院。站在香樟树和雨棚之间，抬头看北楼。{{shift.intro}}</p></template>
         </template>
         <template v-else>
           <div class="logs" ref="records">
             <template v-if="panel==='journal'"><small>{{shift.title}}　 /　{{shift.clock}}</small>
               <p>{{shift.intro}}</p>
+              <template v-if="second"><p v-for="(item,j) in shift.state.calls" :key="j">线路复查　{{item}}</p></template>
               <button @click="guiding=!guiding">{{guiding?'收起方向':'需要一点方向'}}</button>
               <p v-if="guiding">{{shift.objective}}</p>
               <small>个人见闻　/　只有你可见</small>

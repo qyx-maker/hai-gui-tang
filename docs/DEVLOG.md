@@ -5,6 +5,20 @@
 
 ---
 
+## 2026-12-17 · 第二章《空号》
+
+- [长期原稿](NIGHT-STORY.md)与[逐场剧本](NIGHT-SHIFT.md)已入库。保留第一章旧分支，补原带留底路径，按证物派生护士站。加入可复查的走廊声源、八秒回拨、假铃、夹困救援、线路测试器和四岗私有回忆。第二章问答按已验证事实判定，聊天不参与判答。Pose 不变。
+- 四个玩家基础角色统一使用 Blender 脚本生成的骨架和 PBR 材质，缝帘人保留原造型。Chrome 检查旧档入口与[护士站](UI-V2-HANDOFF.md#夜班总机)。临时库真实 WebSocket 单人从旧档走到 answered，等三次八秒计时，共 21 次进度变更。四人测试用受控位置，两组实验分别覆盖真实移动和多人联动。
+- 验收命令见下。74 项全量测试，包括 17 项夜班用例。四个 GLB 校验均无错误或警告。前端构建仍有共享包体积提示。未做真人多人盲测、耳机听感或低配长测。第一章已有叙事与原稿差异见章节说明，后面三章仅原稿，未上线。
+
+```sh
+python -m unittest tools.test_night
+python -m unittest discover -s tools -p 'test_*.py'
+node frontend/test-zhou.mjs
+npm --prefix frontend run build
+python tools/ui_contract.py
+```
+
 ## 2026-12-17 · 周明山骨骼角色试点
 
 - Blender 导出独立 GLB，加入按步距播放、骨骼姿态叠加、第一人称握灯和加载回退。不改协议。[资产和第二章设计](NIGHT-SHIFT.md) · [实机对比](UI-V2-HANDOFF.md#夜班总机)。

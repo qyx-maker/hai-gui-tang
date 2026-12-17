@@ -1,3 +1,4 @@
+import {switchboard,boardHint} from './switchboard'
 import * as T from 'three'
 import {court} from './court'
 import {actor,hands} from './cast'
@@ -40,6 +41,23 @@ function audio(){
     mix.gain.setTargetAtTime(muted?0:document.hasFocus()?.64:.06,now,.06)
     rain.gain.setTargetAtTime(other?0:p.x>2&&p.x<9&&p.z< -1.5&&p.z> -7?.39:1,now,.18)
     const s=shift.state
+    if(s.chapter===2){
+      rain.gain.setTargetAtTime(.11,now,.06)
+      if(previous!==s.serial && s.source.length){
+        previous=s.serial
+        bell.positionX.value=s.source[0];bell.positionZ.value=s.source[1]
+        if(s.lamp==='无灯'&&s.stage===7){
+          for(const d of [0,.24,.58])tone(137,.33,d===.58?1:.24,bell,d)
+          hiss(340,.43,bell,1.8)
+          tone(126,.13,1.3,bell,.32);tone(112,.13,1.3,bell,.63)
+          hiss(236,.32,bell,2.4)
+        }else{
+          hiss(1040,.17,bell,1.8)
+          for(const d of [.35,.55,.75,1.3,1.5])tone(s.stage>=8?319:876,.32,.64,bell,d)
+        }
+      }
+      return
+    }
     if(previous!==s.stage){
       previous=s.stage
       if(s.stage>=2){hiss(430,.4,hem,1.6);tone(76,.16,2.5,mix)}
@@ -88,7 +106,8 @@ export function explore(canvas:HTMLCanvasElement,initial:Shift,send:(packet:Pack
   const role=self().role
   if(!role)throw Error('no role')
   const p={...self().pose}
-  const level=court(scene,camera,reduced),arms=hands(camera,role)
+  const second=initial.state.chapter===2
+  const level=second?switchboard(scene,camera,reduced,initial):court(scene,camera,reduced),arms=hands(camera,role)
   const peers=new Map<number,{rig:ReturnType<typeof actor>,pose:Pose}>()
   const events=new AbortController(),ev={signal:events.signal}
   const keys=new Set<string>()
@@ -123,12 +142,13 @@ export function explore(canvas:HTMLCanvasElement,initial:Shift,send:(packet:Pack
   }
   function clear(x:number,z:number){
     const {bounds,blocks}=shift.map
+    if(second && shift.state.trapped===role && x<8)return false
     return Math.abs(x)<bounds[0]&&Math.abs(z)<bounds[1]&&blocks.every(([bx,bz,w,d])=>
       Math.abs(x-bx)>w/2+.3||Math.abs(z-bz)>d/2+.3)
   }
   function target(){
     const d=Math.hypot(p.x,p.z+10)
-    if(p.x> -1.4 && p.x<4.5 && p.z>1 && p.z<8 &&
+    if(!second && p.x> -1.4 && p.x<4.5 && p.z>1 && p.z<8 &&
       (p.x*Math.sin(p.yaw)+(p.z+10)*Math.cos(p.yaw))>d*.992 &&
       Math.abs(p.pitch-Math.atan2(8.3-(p.low?.88:1.61),d))<.135)return 'window'
     if(Math.abs(p.pitch)>1.22)return ''
@@ -179,17 +199,28 @@ export function explore(canvas:HTMLCanvasElement,initial:Shift,send:(packet:Pack
     const k=e.code
     if(k==='KeyZ'){zoom=!zoom;return}
     if((k==='KeyQ'||k==='KeyF') && tuning()){e.preventDefault();wind(k==='KeyF'?1:-1);return}
-    if(!/^(Key[ASDWECFR]|Digit[12]|Arrow(Up|Down|Left|Right)|Shift(Left|Right))$/.test(k))return
+    if(!/^(Key[ASDWECFR]|Digit[123]|Arrow(Up|Down|Left|Right)|Shift(Left|Right))$/.test(k))return
     e.preventDefault();keys.add(k);sound()
     if(k==='KeyC')p.low=!p.low
     if(k==='KeyF'){p.torch=!p.torch;fx?.click()}
-    if(!['KeyE','KeyR','Digit1','Digit2'].includes(k))return
-    const station=target()
+    if(!['KeyE','KeyR','Digit1','Digit2','Digit3'].includes(k))return
+    const station=second&&k==='KeyR'?'portable':target()
     if(!station){tell('走近并正对设备。按 Tab 查看院区。');return}
     let option:string|number=tuning()?reel:''
     if(station==='family'&&shift.state.stage===7 && k==='KeyE')option='open'
     if(k==='KeyR')option='rescue'
-    if(k.startsWith('Digit')){
+    if(second){
+      option=''
+      if(k.startsWith('Digit')){
+        const options:Record<string,string[]>={
+          board:shift.state.stage===9?['plain','cross']:['now','delay','retry'],
+          end:['answer','knock'],meter:['lift','plug','stop']}
+        option=options[station]?.[Number(k.at(-1))-1]
+        if(!option)return
+      }
+    }else if(k==='Digit3')return
+    else if(station==='family'&&shift.state.stage===7&&k==='Digit2')option='archive'
+    else if(k.startsWith('Digit')){
       const first=k==='Digit1'
       if(station==='nurse')option=first?'17':'18'
       else if(station==='window' || station==='east')option=first?'17':'18'
@@ -247,7 +278,7 @@ export function explore(canvas:HTMLCanvasElement,initial:Shift,send:(packet:Pack
     const key=target(),s=shift.state
     let text=key==='window'?'E　辨认北楼三层的窗影':key?'E　'+shift.map.stations[key][2]:''
     if(tuning())text='滚轮或 Q / F 倒带与快进　 E 留下三声叩门后的人声'
-    if(key==='family'&&s.stage===7)text='E　拉开探视门'
+    if(key==='family'&&s.stage===7)text='E　带原带回家　　2　留在总机'
     if(key==='window'&&s.stage===6)text=s.route==='17'?'1　拉拢床帘':'2　扶正镜子'
     if(key==='east' && s.stage===3)text='E　'+(s.dark?'接通':'切断')+'北楼照明'
     if(key==='east' && s.stage===5)text='E　读标记　 1 送铃到 17　 2 送铃到 18'
@@ -273,6 +304,7 @@ export function explore(canvas:HTMLCanvasElement,initial:Shift,send:(packet:Pack
       const d=Math.hypot(s.seam[0]-p.x,s.seam[1]-p.z)
       text=p.low?'蹲行　·　听不见脚步':d<11?'她听见你了　 /　 C 蹲下':'C　蹲行'
     }
+    if(second)text=boardHint(key,s)||text
     hint(s.ending?'':text)
     renderer.render(scene,camera)
     frame=requestAnimationFrame(draw)

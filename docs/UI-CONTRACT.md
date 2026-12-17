@@ -10,6 +10,10 @@
 
 - shift 按接收人生成，含个人 notes、tools、自己的 hurt、队友可见状态及全队共用的进度、通信和地图。move 同步姿态，correct 校正违规位移。act 携带 station、option 和 revision，服务器验证位置、朝向、阶段、道具和版本。note 仅发给操作者。
 - 第一章 shift 增加 clock 和 objective。state 包括证物、照明实验、帘子、装置占用、分支和追踪位置。move 可附带缝帘人坐标 seam，追上玩家时服务器广播带新 revision 的 shift。录音机截取使用整数秒 option，其他操作用字符串。旧存档进入时补齐新字段。脚步位置用于实时同步，关键剧情动作写入存档。
+- ready.saves 包含第一章未完成、第一章已完成和第二章未完成的个人分支。create.save 只接受本人分支。第一章完结派生第二章，原始 JSON 保留，无表结构迁移。第二章完结仅入库。
+- 第二章沿用 move 的 x、z、yaw、pitch、low、torch。shift.map 提供走廊与门碰撞。state.chapter=2，origin / tape / cup / priority / door 记录继承条件。carrier、trapped 用岗位标识，dropped 与 source 为 [x,z] 或空数组。serial 是声音事件序号，lamp 是对应灯格，sample 与 calls 为现场字幕及最近 16 条复核记录。deadline 为服务器秒时间戳，0 表示无计时。
+- act 仍需 revision。window2 / west / bed / board / end 默认空选项对应 E。board 可选 now、delay、retry、plain、cross。portable 仅本人在东尽头第三次实验后使用。end 可选 answer 或 knock。meter 可选 lift、plug、stop。第一章 family 新增 archive。延时任务按到期时的真实位置判定，单独广播 shift，不占用总机。续档重置延时、手持与被困，保留落地位置和实验进度。
+- 第二章 ask 只匹配已公开事实的完整问句，其他文本标未核实，不使用聊天上下文。设备回声不写入 history。
 - talk 和 ask 分开记录。询问仅在收到正式判答时入历史，失败返回 error。ping 对应 pong。断线释放岗位，末人离开销毁临时班次。night_saves 按账号和分支保存共享剧情进度，注销账号删除个人副本。普通房按原有协议运行。
 - `python -m unittest tools.test_night` 使用临时 SQLite 覆盖多人动作、角色、观察与存档。`python tools/ui_contract.py` 分开检查两类连接的静态动作。
 

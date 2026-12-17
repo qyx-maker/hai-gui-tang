@@ -1,9 +1,11 @@
 import * as T from 'three'
 import {GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js'
-import type {Pose} from './types'
+import type {Pose,Role} from './types'
 
 // Keep each skeleton private. The asset has no images or external decoder.
-function loadZhou(attach:(model:T.Group,clip:T.AnimationClip)=>void){
+const assets={family:'zhou_mingshan',doctor:'fang_jingyi',nurse:'lin_xiujuan',orderly:'zheng_fusheng'}
+const heights={family:1,doctor:1.72/1.78,nurse:1.61/1.81,orderly:1.66/1.78}
+function loadRole(role:Role,attach:(model:T.Group,clip:T.AnimationClip)=>void){
   let closed=false, model:T.Group|undefined
   function release(){
     closed=true
@@ -20,7 +22,7 @@ function loadZhou(attach:(model:T.Group,clip:T.AnimationClip)=>void){
     materials.forEach(m=>m.dispose())
     model=undefined
   }
-  new GLTFLoader().loadAsync(import.meta.env.BASE_URL+'night/zhou_mingshan.glb').then(({scene,animations})=>{
+  new GLTFLoader().loadAsync(import.meta.env.BASE_URL+'night/'+assets[role]+'.glb').then(({scene,animations})=>{
     model=scene
     if(closed)return release()
     const required=['head','pelvis','spine',
@@ -29,7 +31,7 @@ function loadZhou(attach:(model:T.Group,clip:T.AnimationClip)=>void){
     if(!animations[0]?.duration||required.some(k=>!(scene.getObjectByName(k) instanceof T.Bone))||
       parts.some(k=>!scene.getObjectByName(k)))throw Error('角色骨架不完整')
     attach(scene,animations[0])
-  }).catch(e=>{release();console.warn('周明山模型未加载，使用备用角色',e)})
+  }).catch(e=>{release();console.warn('岗位模型未加载，使用备用角色',e)})
   return release
 }
 
@@ -43,11 +45,11 @@ function lamp(model:T.Group){
 }
 
 type Rig={root:T.Group;tick:(p:Pose,dt:number,hurt:number,t:number)=>void;dispose:()=>void}
-export function zhouActor(fallback:Rig):Rig{
+export function zhouActor(fallback:Rig,role:Role='family'):Rig{
   const root=new T.Group()
   root.add(fallback.root)
   let animate:Rig['tick']|undefined,stop:(()=>void)|undefined
-  const release=loadZhou((model,clip)=>{
+  const release=loadRole(role,(model,clip)=>{
     const mixer=new T.AnimationMixer(model),walk=mixer.clipAction(clip).play()
     const bones:Record<string,T.Bone>={}
     model.traverse(n=>{if(n instanceof T.Bone)bones[n.name]=n})
@@ -59,6 +61,7 @@ export function zhouActor(fallback:Rig):Rig{
     let low=0,raise=0,wince=0,shock=0,previous=0
     root.position.copy(fallback.root.position)
     root.rotation.copy(fallback.root.rotation)
+    model.scale.setScalar(heights[role])
     root.add(model)
     fallback.dispose()
     stop=()=>{mixer.stopAllAction();mixer.uncacheRoot(model)}
@@ -104,14 +107,14 @@ export function zhouActor(fallback:Rig):Rig{
   }}
 }
 
-export function zhouHand(root:T.Group){
+export function zhouHand(root:T.Group,role:Role='family'){
   const backup=[...root.children]
   let glow:ReturnType<typeof lamp>|undefined
-  const release=loadZhou(model=>{
+  const release=loadRole(role,model=>{
     for(const k of ['body','sleeve','injury'])model.getObjectByName(k)!.visible=false
     // The grip is a separate skinned mesh. Aim its -Y barrel down camera -Z.
     model.rotation.x=Math.PI/2
-    model.position.set(-.25,0,-.81)
+    model.position.set(-.25*({family:1,nurse:.84,doctor:.85,orderly:1.1}[role]),0,-.81)
     glow=lamp(model)
     root.add(model)
     backup.forEach(n=>n.visible=false)

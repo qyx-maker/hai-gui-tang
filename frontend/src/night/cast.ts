@@ -171,7 +171,7 @@ export function actor(role:Role, pose:Pose){
     light.target.position.set(.2,1.28-.56*low+Math.sin(p.pitch)*3,.42+Math.cos(p.pitch)*3)
   }
   const rig={root,tick,dispose}
-  return role==='family'?zhouActor(rig):rig
+  return zhouActor(rig,role)
 }
 
 export function hands(camera:T.Camera,role:Role){
@@ -192,7 +192,7 @@ export function hands(camera:T.Camera,role:Role){
     piece(root,skin,-.012,-.02,.014-i*.021,.037,.024,.012)
   }
   piece(root,wrap?0xd3bc98:skin,.022,.026,-.023,.022,.016,.046)
-  const grip=wrap?zhouHand(root):undefined
+  const grip=zhouHand(root,role)
   function tick(t:number,walking:boolean,on:boolean,use:number){
     grip?.tick(on)
     root.position.set(.259,-.207+(walking?.009*Math.sin(t*10):0)+use*.06,-.422-use*.13)

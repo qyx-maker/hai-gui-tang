@@ -2,15 +2,24 @@
 from pathlib import Path
 from math import sin, cos, pi
 import bpy
+import sys
+
+role = sys.argv[-1] if '--' in sys.argv else 'family'
+asset, jacket, edge, width = {
+    'family': ('zhou_mingshan','523e32','382421',1),
+    'doctor': ('fang_jingyi','d2cbbd','897d70',.85),
+    'nurse': ('lin_xiujuan','7a92ad','495976',.84),
+    'orderly': ('zheng_fusheng','333e50','202837',1.1),
+}[role]
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
 scene.unit_settings.system = 'METRIC'
 scene.render.fps = 24
-out = Path(__file__).resolve().parents[2] / 'frontend/public/night/zhou_mingshan.glb'
+out = Path(__file__).resolve().parents[2] / f'frontend/public/night/{asset}.glb'
 out.parent.mkdir(parents=True, exist_ok=True)
 palette = {}
-for name, rgb in dict(hide='523e32', welt='382421', denim='302e32', boots='594a3c',
+for name, rgb in dict(hide=jacket, welt=edge, denim='302e32', boots='594a3c',
                       skin='a57961', shadow='874f42', hair='211b19', bone='b7ad99',
                       brass='bf9358', canvas='62523d', iron='323439', glass='fff3d1',
                       blood='881b18').items():
@@ -39,6 +48,7 @@ rig.select_set(True)
 bpy.ops.object.mode_set(mode='EDIT')
 for name,(x,y,z,parent) in joints.items():
     b = rig.data.edit_bones.new(name)
+    x *= width
     b.head = (x/100,y/100,z/100)
     b.tail = (x/100,y/100,(z+6)/100)
     if parent:
@@ -69,7 +79,7 @@ def oval(c,x,f,z,w,d,h,n=10):
 
 def finish(name):
     mesh = bpy.data.meshes.new(name)
-    mesh.from_pydata(verts,[],faces)
+    mesh.from_pydata([(x*width,y,z) for x,y,z in verts],[],faces)
     mesh.update()
     obj = bpy.data.objects.new(name,mesh)
     scene.collection.objects.link(obj)
@@ -114,21 +124,33 @@ shell('brass',[(96,0,13,.34,.35),(101,0,15,.33,.35),(115,0,14,.34,.35),(131,0,15
 for s in (-1,1):
     shell('welt',[(129,s,15,1,.6),(141,7*s,12,3,2),(145,10*s,9,4,2),(151,7*s,4,2,3)])
     shell('welt',[(104,9*s,13,1,1),(117,15*s,9,1,1)])
-# Shoulder strap wraps over the back and down to the canvas satchel.
-for s in (-1,1):
-    shell('canvas',[(z,x,s*y,2.5,1) for z,x,y in [(87,21,7),(99,16,11),(111,9,14),
-        (126,0,16),(137,-8,15),(144,-13,11),(149,-15,5),(150,-15,0)]],10)
-for c,z,w in [('welt',73,6),('canvas',75,6.5),('boots',87,7)]:
-    shell(c,[(z,20,1,w-1,10),(z+2,20,1,w,12),(98,20,1,w,11),(100,20,1,w-2,9)],12)
-oval('brass',26.8,1,87,1,2,2)
-# Narrow welt seams, snap studs, ribbed hem, and bag buckles.
-for s in (-1,1):
-    shell('welt',[(z,x*s,y,.42,.55) for z,x,y in [(97,1,13),(103,1,15),(115,1,14),(130,1,15),(140,6,13)]],8)
-    shell('welt',[(135,7*s,13,.5,.5),(135.8,13*s,11,6,3.7),(136.4,13*s,11,6,3.5)],10)
-    for z in (105,117,127):
-        oval('brass',1.6*s,15,z,.5,.5,.5,6)
-    shell('canvas',[(76,24,s*6,1.6,1.6),(88,26,s*6,1.4,1.5),(95,26,s*6,1.6,1.6)],8)
-    oval('brass',27,6*s,88,.6,2,1.6,8)
+if role=='family':
+    # Shoulder strap wraps over the back and down to the canvas satchel.
+    for s in (-1,1):
+        shell('canvas',[(z,x,s*y,2.5,1) for z,x,y in [(87,21,7),(99,16,11),(111,9,14),
+            (126,0,16),(137,-8,15),(144,-13,11),(149,-15,5),(150,-15,0)]],10)
+    for c,z,w in [('welt',73,6),('canvas',75,6.5),('boots',87,7)]:
+        shell(c,[(z,20,1,w-1,10),(z+2,20,1,w,12),(98,20,1,w,11),(100,20,1,w-2,9)],12)
+    oval('brass',26.8,1,87,1,2,2)
+    # Narrow welt seams, snap studs, ribbed hem, and bag buckles.
+    for s in (-1,1):
+        shell('welt',[(z,x*s,y,.42,.55) for z,x,y in [(97,1,13),(103,1,15),(115,1,14),(130,1,15),(140,6,13)]],8)
+        shell('welt',[(135,7*s,13,.5,.5),(135.8,13*s,11,6,3.7),(136.4,13*s,11,6,3.5)],10)
+        for z in (105,117,127):
+            oval('brass',1.6*s,15,z,.5,.5,.5,6)
+        shell('canvas',[(76,24,s*6,1.6,1.6),(88,26,s*6,1.4,1.5),(95,26,s*6,1.6,1.6)],8)
+        oval('brass',27,6*s,88,.6,2,1.6,8)
+else:
+    if role=='doctor':
+        shell('hide',[(70,0,0,23,16),(87,0,0,22,15),(104,0,0,21,15)],20)
+        shell('iron',[(134,-11,13,.6,.6),(143,-11,11,.6,.6)])
+    if role=='orderly':
+        shell('canvas',[(68,0,12,22,5),(91,0,11,21,6),(106,0,10,20,6)],18)
+        shell('boots',[(95,-17,15,6,4),(106,-17,15,6,4)])
+        shell('iron',[(101,-17,16,1,1),(119,-17,16,1,1)])
+    for z in (104,114,124,134):
+        oval('brass',0,15,z,.76,.63,.76,8)
+    shell('bone',[(133,11,13,4,1),(138,11,13,4,1)],8)
 for z in (92,94,96):
     shell('welt',[(z,0,0,18.9,12.9),(z+.48,0,0,19.3,13.3)],20)
 bone = 'head'
@@ -148,6 +170,14 @@ for s in (-1,1):
 shell('skin',[(160.6,0,11,1,.76),(161.5,0,11,1.78,2.8),(163,0,11,1.2,2),(167,0,11,.8,.56)])
 oval('shadow',0,10.85,158.7,2.85,.44,.49)
 oval('welt',0,11.21,158.8,2.7,.21,.12)
+if role=='nurse':
+    oval('hair',0,-10,164,5,5,5)
+    shell('bone',[(173,0,0,9.2,11.6),(179,0,0,10.6,10),(181,0,0,9,8)],16)
+elif role=='doctor':
+    for side in [-1,1]:
+        oval('hair',side*7,-3,163,3.2,7,11)
+elif role=='orderly':
+    oval('shadow',0,8,155,5,2.7,1.3)
 for s,side in [(1,'L'),(-1,'R')]:
     bone = 'arm'+side
     shell('hide',[(z,x*s,0,w,w*1.09) for z,x,w in [(111,27,6),(117,27,7),(120,26,6.4),
@@ -167,11 +197,11 @@ for s,side in [(1,'L'),(-1,'R')]:
         shell('welt',[(z,28*s,0,w,w+1),(z+.4,28*s,0,w+.25,w+1.25)],12)
     if s == 1:
         for i in range(5):
-            oval('bone',28,0,81+i*1.3,3.44,5.3,1.5)
+            oval('bone' if role=='family' else 'skin',28,0,81+i*1.3,3.44,5.3,1.5)
         for c,z,r,h in [('iron',68,3,24),('welt',65,4.4,7),('glass',64.5,3.9,.5)]:
             shell(c,[(z,25,0,r,r),(z+h,25,0,r,r)],16)
         for i in range(4):
-            oval('bone',23,-3+i*2,81,1.55,1.1,3.5,8)
+            oval('bone' if role=='family' else 'skin',23,-3+i*2,81,1.55,1.1,3.5,8)
         for z in (65.5,67,68.5,70,73,74,75,88,89):
             r = 4.65 if z<72 else 3.2
             shell('iron',[(z,25,0,r,r),(z+.52,25,0,r,r)],16)
