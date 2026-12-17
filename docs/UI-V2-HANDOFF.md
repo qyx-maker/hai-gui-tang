@@ -6,12 +6,18 @@ Vue 入口为 `/preview/`，经典界面为 `/`。两个入口均支持注册和
 
 ### 夜班总机
 
-隔离环境的电脑端 Chrome 实机。拍摄时隐藏临时班次码和房间号。人物选角采用用户提供的三视图，局内采用可动代理。当前开放范围见[序章设计](NIGHT-SHIFT.md)。
+隔离环境的电脑端 Chrome 实机。拍摄时隐藏临时班次码和房间号。人物选角采用用户提供的三视图。局内角色使用分层截面网格，仍有贴图接缝。第一章部分镜头使用临时场景进度，隐藏班次码和调查字幕。当前开放范围见[章节设计](NIGHT-SHIFT.md)。
 
 ![夜班总机入口与内容声明](shot-night-gate.jpg)
 ![四个可选岗位](shot-night-cast.jpg)
 ![从北楼看雨棚、院心和住院楼](shot-night-yard.jpg)
 ![手电照到近处队友，显示昵称](shot-night-peer.jpg)
+
+<details><summary>第一章现场实拍，包含反派造型和惊悚画面</summary>
+
+![缝帘人守在南楼](shot-night-seam.jpg)
+
+</details>
 
 ### 普通汤双输入
 

@@ -1,4 +1,5 @@
 import * as T from 'three'
+import {seamstress} from './seamstress'
 import {Reflector} from 'three/addons/objects/Reflector.js'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
 import {ink,random,sign,surface} from '../lib/ward/surfaces'
@@ -200,10 +201,15 @@ export function court(scene:T.Scene,camera:T.PerspectiveCamera,reduced:boolean){
     mark(i===1?'17':'18',6+i*.271,1.795,9,.19,.115,PI,true)
   }
   light(6,2.56,8.45,0xffad63,4,4.8)
-  for(let i=-4;i<=4;i++)box(wood,-13.28,1.4,5+i*.26,.34,2.8,.25)
-  for(const y of [.32,1.18,2.46])box(iron,-13.086,y,5,.07,.1,2.4)
-  box(brass,-13,1.34,5,1,1,1,fixed,new T.TorusGeometry(.163,.032,10,28)).rotation.y=PI/2
-  mark('探 视 登 记',-13.02,2.1,5,1.23,.34,PI/2,true)
+  const gate=new T.Group()
+  scene.add(gate);gate.position.set(-13.28,0,3.83)
+  for(let i=0;i<9;i++)box(wood,0,1.4,.13+i*.26,.34,2.8,.25,gate)
+  for(const y of [.32,1.18,2.46])box(iron,.194,y,1.17,.07,.1,2.4,gate)
+  const knocker=box(brass,.28,1.34,1.17,1,1,1,gate,new T.TorusGeometry(.163,.032,10,28))
+  knocker.rotation.y=PI/2
+  mark('探 视 登 记',.26,2.1,1.17,1.23,.34,PI/2,true,gate)
+  const dawn=light(-13.76,1.49,5.6,0xffd3a0,0,7)
+  const gap=box(paint(0xffe3b6),-13.74,1.4,5, .04,2.74,2.14,scene)
   box(wood,-13.28,1.53,-5,.32,1.49,2.33)
   for(let i=-1;i<=1;i++)mark(['接 线 表','住 院 部','值 班 须 知'][i+1],-13.07,1.5+i*.35,-5,1.35,.27,PI/2)
   box(iron,12.42,1,5,.94,2,1.39)
@@ -256,17 +262,25 @@ export function court(scene:T.Scene,camera:T.PerspectiveCamera,reduced:boolean){
   mark('转运床',-.548,.68,0,.76,.19,-PI/2,true,trolley)
   light(11.3,2.55,-3,0x99cbea,4.1,4.9)
   // Camphor tree, layered branch forks and wet leaves.
-  const bark=0x362a20
+  const bark=new T.MeshLambertMaterial({map:surface('wood'),color:0x6c594b})
   box(iron,-3,.2,0,2.41,.41,2.41,fixed,cyl)
   box(bark,-3,.42,0,2.31,.05,2.31,fixed,cyl)
   wire([[-3,0,0],[-3.14,2,.13],[-2.91,4,0],[-3,6.3,.4]],.36,bark)
-  const leaves=new T.IcosahedronGeometry(1,1)
+  const leaves=new T.PlaneGeometry()
+  const twig=ink(256,256,c=>{
+    for(let j=0;j<120;j++){
+      const a=random()*Math.PI*2,d=Math.sqrt(random())*108
+      c.fillStyle=['#385039','#192d21','#637350','#2e442d'][j%4]
+      c.beginPath();c.ellipse(128+Math.cos(a)*d,128+Math.sin(a)*d,7+8*random(),4+random()*3,a+.65,0,Math.PI*2);c.fill()
+    }
+  })
+  const branch=new T.MeshLambertMaterial({map:twig,alphaTest:.45,side:T.DoubleSide})
   for(let i=0;i<38;i++){
-    const a=i*2.4,r=1+random()*2.32,x=-3+Math.cos(a)*r,z=Math.sin(a)*r,y=7.54-r*.68+random()*1.36
+    const a=i*2.4,r=1+random()*2.32,x=Math.min(-1.4,-3+Math.cos(a)*r),z=Math.sin(a)*r,y=7.54-r*.68+random()*1.36
     wire([[-3,2.42+random()*2,0],[(x-3)/2,y-.96,z/2],[x,y,z]],.047+random()*.102,bark)
-    for(let j=0;j<6;j++){
-      box([0x142925,0x24392e,0x172521][j%3],x+random()*1.5-.75,y+random()-.5,z+random()*1.5-.75,
-        .43+random()*.72,.35+random()*.5,.59+random()*.66,fixed,leaves)
+    for(let j=0;j<8;j++){
+      box(branch,x+random()-.5,y+random()-.5,z+random()-.5,1.6,1.6,1,fixed,leaves)
+        .rotation.set(random()*Math.PI,random()*Math.PI,random())
     }
   }
   box(wood,-3,.74,.65,.646,.72,.47)
@@ -290,6 +304,21 @@ export function court(scene:T.Scene,camera:T.PerspectiveCamera,reduced:boolean){
     mesh.receiveShadow=true;mesh.castShadow=!(m instanceof T.MeshBasicMaterial)
     scene.add(mesh)
   }
+  const woman=seamstress(scene)
+  const cloth=new T.MeshPhongMaterial({map:surface('cloth'),color:0x905853,side:T.DoubleSide})
+  function curtain(w:number,h:number,x:number,y:number,z:number){
+    const g=new T.PlaneGeometry(w,h,60,4)
+    const pos=g.attributes.position
+    for(let i=0;i<pos.count;i++)pos.setZ(i,.045*Math.sin(pos.getX(i)*32))
+    g.computeVertexNormals()
+    return box(cloth,x,y,z,1,1,1,scene,g)
+  }
+  const blind=curtain(1.9,1.82,0,8.365,-9.89)
+  const cover=curtain(1.59,.94,11.36,1.03,-3)
+  cover.rotation.y=-PI/2
+  const lens=box(0x86b2b6,-.52,.87,0,.049,.92,1.56,trolley)
+  const wound=box(new T.MeshPhongMaterial({color:0x670600,specular:0xab6d56,shininess:72}),0,.916,0,
+    .26,.012,.68,trolley,new T.SphereGeometry(1,22,10))
   const drops=new Float32Array(2600*6)
   for(let i=0;i<drops.length;i+=6){
     drops[i]=random()*28-14;drops[i+1]=random()*12;drops[i+2]=random()*20-10
@@ -302,36 +331,76 @@ export function court(scene:T.Scene,camera:T.PerspectiveCamera,reduced:boolean){
   const figure=new T.Group()
   scene.add(figure)
   const shadow=paint(0x19181a)
-  box(shadow,0,.57,0,.43,.57,.14,figure,new T.CapsuleGeometry(.5,1,4,9))
-  box(shadow,0,1.25,0,.23,.31,.16,figure,new T.SphereGeometry(.5))
-  const arm=box(shadow,.295,1.12,0,.079,.45,.09,figure)
-  arm.rotation.z=-.45
-  box(shadow,.39,1.39,0,.115,.14,.1,figure,new T.SphereGeometry(.5))
-  const stain=paint(0x681a15)
-  const trails=Array.from({length:7},(_,i)=>box(stain,(i-3)*.033,8,-9.948,.024,.11,.01,scene))
+  function silhouette(g:T.Group,side:number){
+    const shape=new T.Shape()
+    shape.moveTo(-.18,0);shape.lineTo(-.21,.36);shape.bezierCurveTo(-.14,.58,-.27,.79,-.23,.98)
+    shape.quadraticCurveTo(-.205,1.06,-.058,1.08);shape.lineTo(-.058,1.16)
+    shape.lineTo(.08,1.16);shape.lineTo(.084,1.08)
+    shape.bezierCurveTo(.32,1.03,.17,.85,.153,.61);shape.lineTo(.203,0)
+    box(shadow,0,0,0,1,1,1,g,new T.ShapeGeometry(shape))
+    box(shadow,side*.056,1.232,0,.215,.291,.126,g,new T.SphereGeometry(.5)).rotation.z=-side*.35
+    box(shadow,-side*.232,.685,0,.101,.715,.091,g,new T.SphereGeometry(.5)).rotation.z=-side*.093
+  }
+  shadow.side=T.DoubleSide
+  silhouette(figure,1)
+  const arm=box(shadow,.232,.958,0,.12,.39,.11,figure,new T.SphereGeometry(.5))
+  arm.rotation.z=.65
+  box(shadow,.343,1.083,0,.085,.435,.095,figure,new T.SphereGeometry(.5)).rotation.z=-.24
+  const hand=new T.Group()
+  figure.add(hand);hand.position.set(.39,1.27,.099)
+  const stain=paint(0x751110)
+  box(stain,0,0,0,.203,.245,.058,hand,new T.SphereGeometry(.5))
+  for(let i=0;i<5;i++){
+    const h=[.132,.186,.213,.192,.103][i]
+    box(stain,(i-2)*.052,i?h*.5+.07:.026,0,.041,h/2,.038,hand,new T.CapsuleGeometry(.5,1,5,9)).rotation.z=i?.18-i*.08:.8
+  }
+  const trails=Array.from({length:7},(_,i)=>box(stain,(i-3)*.028,0,-.02,.013,.11,.01,hand))
+  const twin=new T.Group()
+  scene.add(twin);twin.position.set(.42,7.54,-10.069)
+  silhouette(twin,-1)
+  const lip=paint(0x940f08)
+  box(lip,0,1.18,.075,.08,.054,.015,twin,new T.SphereGeometry(.5))
   let fall=0
   function tick(t:number,dt:number,s:Shift['state'],on:boolean,other:boolean){
     const pulse=(Math.cos(t*4)+1)/2
     torch.visible=on
-    led.color.setScalar(.035).r=s.stage===0||s.stage===2?.1+.87*pulse:.06
+    led.color.setScalar(.035).r=s.stage===0||s.stage===5?.1+.87*pulse:.06
     call.material.opacity=led.color.r*.58
-    north.color.setHex(other?0x321416:s.traced?0xfbd4a8:0x9ecad8)
+    woman(t,dt,s,camera,other,reduced)
+    cover.visible=s.stage===4
+    lens.visible=s.stage>=3
+    lens.rotation.z=s.stage>=5?-.86:0
+    wound.visible=s.stage>=1&&(!s.ending||s.ending==='repeat')
+    wound.scale.x=.19+.16*pulse
+    blind.visible=s.stage>=4
+    blind.scale.x=T.MathUtils.damp(blind.scale.x,s.stage===4||s.ending==='repeat'?1:.047,4,dt)
+    blind.position.x=.94*(1-blind.scale.x)
+    north.color.setHex(other?0x321416:s.stage===3&&s.dark?0x31434b:s.traced?0xfbd4a8:0x9ecad8)
     south.color.setHex(other?0x96c0cf:s.released?0xf4e9cb:0xda9654)
     // Only a player standing west of the centreline sees the raised hand.
-    figure.visible=other || (camera.position.x<1 && s.stage<2) || s.ending==='repeat'
+    figure.visible=other || (camera.position.x<1 && !s.ending && s.stage<7) || s.ending==='repeat'
+    twin.visible=camera.position.x<1 && (s.stage>=5 || (s.stage===3 && camera.position.y<1.06))
     figure.position.set(-.27,7.54,-10.073)
-    arm.rotation.z=s.traced?-.45:-.14
-    fall=T.MathUtils.damp(fall,s.stage===1 || s.ending==='repeat'?1:0,1.1,dt)
+    const cycle=t%5
+    hand.rotation.x=reduced?0:(cycle<.21||cycle>.39&&cycle<.59||cycle>.91&&cycle<1.8?-.58:0)
+    hand.position.y=1.27-(twin.visible?.068:0)
+    const free=s.ending==='witness'
+    gate.rotation.y=T.MathUtils.damp(gate.rotation.y,free?1.38:s.stage>=2?.056:0,2,dt)
+    gap.visible=free
+    dawn.intensity=T.MathUtils.damp(dawn.intensity,free?24:0,1.6,dt)
+    knocker.rotation.x=s.stage===7&&!reduced?Math.max(0,Math.sin(t*3))**18*.55:0
+    fall=T.MathUtils.damp(fall,(s.stage>=1&&!s.ending) || s.ending==='repeat'?1:0,1.1,dt)
     trails.forEach((trail,i)=>{
       trail.visible=fall>.04
       trail.scale.y=fall*(.55+.38*Math.sin(i*11))
-      trail.position.y=8.91-trail.scale.y/2
+      trail.position.y=-.072-trail.scale.y/2
     })
-    if(s.ending)led.color.setHex(s.ending==='record'?0x080606:0xff3613)
+    if(s.ending)led.color.setHex(s.ending!=='repeat'?0x080606:0xff3613)
     trolley.position.z=T.MathUtils.damp(trolley.position.z,s.released?-2.69:-3,5,dt)
     const flash=reduced||other?0:Math.exp(-((t%25-12)**2)/.19)
     moon.intensity=other?.27:.65+flash*2
-    sky.color.setHex(other?0xdca390:0x9ec3ec)
+    sky.color.setHex(other?0xdca390:s.ending && s.ending!=='repeat'?0xfab776:0x9ec3ec)
+    sky.intensity=T.MathUtils.damp(sky.intensity,s.ending?2.4:.69,1.2,dt)
     if(!other && !reduced){
       for(let i=0;i<drops.length;i+=6){
         const roof=drops[i]>2.2&&drops[i]<9.45&&drops[i+2]>-7&&drops[i+2]<-1.2

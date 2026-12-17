@@ -99,6 +99,7 @@ class Shift:
         return dict(type="shift", code=self.code, host=next(iter(self.members)), me=p.uid, live=self.live,
                     members=people, history=list(self.history), state=self.progress.copy(), map=case.MAP,
                     title=case.TITLES[stage], intro=case.handover(self.progress),
+                    clock=case.CLOCK[stage], objective=case.objective(self.progress),
                     notes=list(p.notes), tools=sorted(p.tools), hurt=bool(p.injury), busy=bool(self.task))
 
     async def publish(self):
@@ -121,6 +122,7 @@ class Shift:
             raise ValueError("稍候再试")
         p.last_action = now
         old = self.progress.copy()
+        injuries = {q.uid:q.injury for q in self.members.values()}
         if p.injury == 2:
             if key != "tree":
                 raise ValueError("沿静止的雨滴，去香樟树下找回自己的影子。也可让同伴在电话旁接回你。")
@@ -135,6 +137,9 @@ class Shift:
             lost.injury = 0
             lost.notes = (lost.notes+["听见队友的回拨，雨重新落下。"])[-32:]
             note = f"你把{lost.name}接回了这边。"
+            if self.progress["stage"] in (4,5):
+                self.progress["guard"] = "nurse" if self.progress["stage"]==5 else "orderly"
+                note += " 她也听到了，重新守住了设备。"
         else:
             note, harm = case.operate(self.progress, p, key, msg.get("option"))
             if harm:
@@ -149,12 +154,16 @@ class Shift:
                 for q in self.members.values():
                     if q.injury == 1:
                         q.injury = 0
+        if old["stage"] != self.progress["stage"] or self.progress["guard"]:
+            case.place(self.progress)
         if old != self.progress:
             self.progress["revision"] += 1
             try:
                 self.checkpoint()
             except Exception:
                 self.progress = old
+                for q in self.members.values():
+                    q.injury = injuries[q.uid]
                 raise
         p.notes = (p.notes+[note])[-32:]
         return note
@@ -199,10 +208,30 @@ class Shift:
         elif not self.live or not p.role or self.progress["ending"]:
             raise ValueError("当前不在调查中")
         elif kind == "move":
+            prev = p.pose
             ok = p.move(msg)
             if ok:
-                await asyncio.gather(*(q.send(dict(type="move", id=p.uid, pose=p.pose))
-                                       for q in list(self.members.values()) if q != p and q.role))
+                d = math.hypot(prev["x"]-p.pose["x"], prev["z"]-p.pose["z"])
+                before = self.progress.copy()
+                if p.injury<2 and case.pursue(self.progress,p.pose,d):
+                    case.repel(self.progress)
+                    self.progress["revision"] += 1
+                    try:
+                        self.checkpoint()
+                    except Exception:
+                        self.progress = before
+                        raise
+                    p.injury += 1
+                    note = "她踩着你的脚印追上来。帘子重新蒙住了镜面。下次按 C 蹲下再走。"
+                    if p.injury==2:
+                        note += " 树影能把你送回去。"
+                    p.notes = (p.notes+[note])[-32:]
+                    await p.send(dict(type="note",text=note))
+                    await self.publish()
+                    return
+                packet=dict(type="move",id=p.uid,pose=p.pose,seam=self.progress["seam"])
+                await asyncio.gather(*(q.send(packet) for q in list(self.members.values())
+                                       if q.role and (q != p or before["seam"]!=packet["seam"])))
             elif ok is False:
                 await p.send(dict(type="correct", pose=p.pose))
             return
@@ -287,7 +316,7 @@ async def endpoint(ws: WebSocket):
                             record = next((r for r in saves if r["branch"] == msg["save"]), None)
                             if not record or record["progress"]["ending"]:
                                 raise ValueError("找不到可续玩的交接记录")
-                            progress = record["progress"].copy()
+                            progress = case.restore(record["progress"])
                         code = secrets.token_hex(4).upper()
                         while code in rooms:
                             code = secrets.token_hex(4).upper()

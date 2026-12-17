@@ -11,8 +11,8 @@ export type Member={id:number;name:string;role:Role|'';pose:Pose;injury:number}
 export type Line={seq:number;name:string;role:Role;kind:'ask'|'talk';text:string;answer:string}
 export type Layout={blocks:number[][];stations:Record<string,[number,number,string]>;bounds:number[]}
 export type Shift={
-  code:string;me:number;host:number;members:Member[];map:Layout;live:boolean;title:string;intro:string;
+  clock:string;objective:string;code:string;me:number;host:number;members:Member[];map:Layout;live:boolean;title:string;intro:string;
   history:Line[];notes:string[];tools:Role[];hurt:boolean;busy:boolean;
-  state:{revision:number;stage:number;traced:boolean;released:boolean;beats:string;ending:string}
+  state:{dark:boolean;seen:string;evidence:string;erased:boolean;route:string;guard:string;seam:number[];catches:number;revision:number;stage:number;traced:boolean;released:boolean;beats:string;ending:string}
 }
 export type Packet=Record<string,unknown>

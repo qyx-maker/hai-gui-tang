@@ -85,6 +85,15 @@ class NightTest(unittest.TestCase):
         self.request(fourth, "choose", role="orderly")
         self.request(self.socket(), "join", code=code, expect="error")
 
+    def route(self, erase=False, result="18"):
+        knock = [("family",k) for k in ("short","short","long")]
+        return ([("doctor",""),("nurse","18"),("orderly","")] + knock
+                + [("tree",""),("west",""),("van",17),("window",""),("east",""),
+                   ("window",""),("window","low")]
+                + ([("van","ring")] if erase else knock)
+                + [("orderly","low"),("east","17"),("nurse",result),("window",result)]
+                + ([("family","open")] if not erase and result=="18" else []))
+
     def test_four_player_full_shift(self):
         players = {role:self.socket() for role in case.ROLES}
         code = self.request(players["doctor"], "create")["code"]
@@ -93,15 +102,26 @@ class NightTest(unittest.TestCase):
                 self.request(ws, "join", code=code)
             self.request(ws, "choose", role=role)
         self.request(players["doctor"], "start")
-        route = [("doctor",""), ("nurse","18"), ("orderly",""),
-                 ("family","short"), ("family","short"), ("family","long"), ("nurse","18")]
-        for rev, (role, opt) in enumerate(route):
-            actor = next(p for p in night.rooms[code].members.values() if p.role == role)
+        shift=night.rooms[code]
+        for rev,(station,opt) in enumerate(self.route()):
+            role = station if station in players else "doctor"
+            actor = next(p for p in shift.members.values() if p.role == role)
             actor.last_action = -100
-            res = self.request(players[role], "act", station=role, option=opt, revision=rev)
-            self.assertEqual(res["state"]["revision"], rev+1)
+            if station in players:
+                actor.pose = case.spawn(role)
+            elif station=="window":
+                actor.pose.update(x=0,z=5,yaw=0,pitch=.45)
+            else:
+                x,z,_ = case.STATIONS[station]
+                actor.pose.update(x=x-math.copysign(2,x),z=z,yaw=-math.copysign(math.pi/2,x),pitch=0)
+                if station=="van":
+                    actor.pose.update(x=x,z=z+2,yaw=0)
+            actor.pose["low"]=opt=="low"
+            self.assertTrue(case.clear(actor.pose["x"],actor.pose["z"]))
+            res=self.request(players[role],"act",station=station,option=opt,revision=rev)
+            self.assertEqual(res["state"]["revision"],rev+1,station)
         for uid in self.users:
-            self.assertEqual(store.read_nights(uid)[0]["progress"]["ending"], "record")
+            self.assertEqual(store.read_nights(uid)[0]["progress"]["ending"],"witness")
 
     def test_personal_saves_fork_and_delete(self):
         token = self.token()
@@ -162,18 +182,97 @@ class NightTest(unittest.TestCase):
                 player.pose.update(pitch=0)
                 self.assertNotEqual(case.target(player.pose),"window")
 
-    def test_solo_tools_and_both_endings(self):
+    def test_solo_all_three_endings(self):
         for role in case.ROLES:
-            for result in ("17","18"):
-                p = night.Player(1, "测试", "", None)
+            for erased, result, name in [(False,"17","repeat"),(True,"18","record"),(False,"18","witness")]:
+                p=night.Player(1,"测试","",None)
                 p.choose(role)
-                state = case.fresh()
+                state=case.fresh()
                 for station in case.TOOLS:
                     case.operate(state,p,station,"")
-                for station, op in [("doctor",""),("nurse","18"),("orderly",""),
-                                    ("family","short"),("family","short"),("family","long"),("nurse",result)]:
-                    self.assertFalse(case.operate(state,p,station,op)[1])
-                self.assertEqual(state["ending"], "repeat" if result=="17" else "record")
+                for station,op in self.route(erased,result):
+                    p.pose.update(x=0,low=op=="low")
+                    self.assertFalse(case.operate(state,p,station,op)[1],(role,station))
+                self.assertEqual(state["ending"],name)
+
+    def test_cannot_skip_experiment_and_legacy_checkpoint(self):
+        s=case.restore(dict(stage=2,revision=6,ending="",released=True,traced=True,beats=""))
+        p=night.Player(1,"甲","",None)
+        p.choose("nurse")
+        case.operate(s,p,"nurse","18")
+        self.assertFalse(s["ending"])
+        for key in ("tree","west","van"):
+            case.operate(s,p,key,"")
+        self.assertEqual(s["stage"],2)
+        case.operate(s,p,"van",17)
+        self.assertEqual(s["stage"],3)
+        p.pose.update(x=0)
+        for low in [False,False,True]:
+            p.pose["low"]=low
+            case.operate(s,p,"window","")
+        self.assertEqual(s["seen"],"1")
+        self.assertEqual(s["stage"],3)
+
+    def test_pursuit_and_learned_signal(self):
+        p=night.Player(1,"甲","",None)
+        p.choose("family")
+        s=dict(case.fresh(),stage=5,released=True,guard="nurse")
+        self.assertTrue(case.operate(s,p,"nurse","18")[1])
+        self.assertTrue(case.operate(s,p,"family","short")[1])
+        self.assertEqual(s["stage"],4)
+        for k in ("short","short","long"):
+            case.operate(s,p,"family",k)
+        self.assertFalse(s["guard"])
+        p.pose.update(x=-8,z=5,low=True)
+        start=s["seam"]
+        for _ in range(20):
+            self.assertFalse(case.pursue(s,p.pose,.3))
+        self.assertEqual(s["seam"],start)
+        p.pose["low"]=False
+        self.assertTrue(any(case.pursue(s,p.pose,.25) for _ in range(20)))
+        case.repel(s)
+        self.assertEqual(s["guard"],"orderly")
+
+    def test_footsteps_catch_shared_and_persisted(self):
+        one=self.socket()
+        code=self.request(one,"create")["code"]
+        self.request(one,"choose",role="doctor")
+        two=self.socket()
+        self.request(two,"join",code=code)
+        self.request(two,"choose",role="nurse")
+        self.request(one,"start")
+        shift=night.rooms[code]
+        shift.progress.update(stage=5,released=True,seam=[-6,-6.3])
+        actor=shift.members[self.users[0]]
+        actor.at -= 1
+        low=dict(case.spawn("doctor"),low=True,x=-5.8)
+        one.send_json(dict(type="move",**low))
+        self.request(one,"talk",text="别动")
+        self.assertEqual(shift.progress["catches"],0)
+        actor.at -= 1
+        state=self.request(one,"move",**case.spawn("doctor"))
+        self.assertEqual(state["state"]["guard"],"orderly")
+        self.assertEqual(state["state"]["catches"],1)
+        self.assertTrue(state["hurt"])
+        for uid in self.users:
+            self.assertEqual(store.read_nights(uid)[0]["progress"]["stage"],4)
+        self.request(two,"act",station="nurse",option="18",revision=0,expect="error")
+
+    def test_rescue_draws_her_back(self):
+        s=dict(case.fresh(),stage=5,released=True,erased=True)
+        shift=night.Shift("demo",s)
+        p=night.Player(1,"甲","",None)
+        q=night.Player(2,"乙","",None)
+        p.choose("doctor")
+        p.injury=2
+        q.choose("nurse")
+        shift.join(p)
+        shift.join(q)
+        with patch.object(shift,"checkpoint"):
+            shift.act(q,dict(revision=0,station="nurse",option="rescue"))
+        self.assertEqual(p.injury,0)
+        self.assertEqual(s["guard"],"nurse")
+        self.assertTrue(s["erased"])
 
     def test_injury_seen_by_peer_and_rescue_on_either_side(self):
         for solo in (True,False):

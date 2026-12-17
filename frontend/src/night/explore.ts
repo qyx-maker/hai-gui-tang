@@ -30,7 +30,8 @@ function audio(){
     o.connect(g).connect(out);o.start(at);o.stop(at+duration)
   }
   hiss(1920,.064,rain);hiss(350,.066,rain)
-  let ring=0,breath=0,thunder=0
+  const hem=place(-11,4)
+  let previous=-1,scrape=0,ring=0,breath=0,thunder=0
   function tick(p:Pose,shift:Shift,other:boolean,muted:boolean,flash:number){
     const now=ctx.currentTime
     const l=ctx.listener
@@ -38,7 +39,20 @@ function audio(){
     l.forwardX.value=-Math.sin(p.yaw);l.forwardZ.value=-Math.cos(p.yaw)
     mix.gain.setTargetAtTime(muted?0:document.hasFocus()?.64:.06,now,.06)
     rain.gain.setTargetAtTime(other?0:p.x>2&&p.x<9&&p.z< -1.5&&p.z> -7?.39:1,now,.18)
-    if(now>ring&&!other&&!shift.state.ending){
+    const s=shift.state
+    if(previous!==s.stage){
+      previous=s.stage
+      if(s.stage>=2){hiss(430,.4,hem,1.6);tone(76,.16,2.5,mix)}
+      if(s.stage===7)for(const delay of [0,.27,.71,2.3])tone(137,.37,delay===.71?1.3:.45,door,delay)
+    }
+    if(s.stage>=2 && !s.ending){
+      hem.positionX.value=s.seam[0];hem.positionZ.value=s.seam[1]
+      if(now>scrape){
+        hiss(240,.6,hem,1.6);tone(146,.18,.21,hem);tone(145,.14,.17,hem,.18)
+        scrape=now+(s.guard?1.51:1)
+      }
+    }
+    if(now>ring&&!other&&[0,1,5].includes(s.stage)){
       ring=now+6.4
       if(shift.state.stage===1){tone(272,.092,1,wheels);hiss(590,.26,wheels,1.4)}
       else for(const d of [0,.14,.29,.43,.57]){tone(856,.089,.28,bell,d);tone(1107,.042,.26,bell,d)}
@@ -53,12 +67,17 @@ function audio(){
       thunder=now+10;tone(45,.11,3,mix,1.28);tone(57,.07,2.9,mix,1.52)
     }
   }
-  return {tick,close:()=>void ctx.close(),step:()=>hiss(520,.155,mix,.36),
+  function reel(second:number){
+    hiss(890,.13,mix,.17)
+    if(second>=16&&second<=18){tone(235,.064,.29,mix);tone(320,.045,.31,mix,.08)}
+    if([11,12,14].includes(second))tone(131,.22,second===14?.92:.3,mix)
+  }
+  return {tick,reel,close:()=>void ctx.close(),step:()=>hiss(520,.155,mix,.36),
     knock:(long:boolean)=>tone(137,.36,long?1.5:.42,door),click:()=>hiss(1430,.19,mix,.21)}
 }
 
 export function explore(canvas:HTMLCanvasElement,initial:Shift,send:(packet:Packet)=>boolean,
-  paused:()=>boolean,hint:(text:string)=>void,tell:(text:string)=>void){
+  paused:()=>boolean,hint:(text:string)=>void,tell:(text:string)=>void,display:(second:number,heading:string)=>void){
   const renderer=new T.WebGLRenderer({canvas,antialias:true,powerPreference:'high-performance'})
   renderer.shadowMap.enabled=true;renderer.shadowMap.type=T.PCFShadowMap
   const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -75,6 +94,7 @@ export function explore(canvas:HTMLCanvasElement,initial:Shift,send:(packet:Pack
   const keys=new Set<string>()
   let fx:ReturnType<typeof audio>|undefined
   let muted=false,drag=false,frame=0,last=performance.now(),lastSent=-1e3,lastPose='',steps=0,using=0
+  let zoom=false,reel=0,wheelAt=-100
   let scale=1,slowFrames=0
   const resize=()=>{
     const w=canvas.clientWidth,h=canvas.clientHeight
@@ -99,7 +119,7 @@ export function explore(canvas:HTMLCanvasElement,initial:Shift,send:(packet:Pack
   sync(initial)
   function receive(id:number,pos:Pose){
     if(id==null){p.x=pos.x;p.z=pos.z;lastPose=''}
-    else if(peers.has(id))peers.get(id)!.pose=pos
+    else if(id!==shift.me && peers.has(id))peers.get(id)!.pose=pos
   }
   function clear(x:number,z:number){
     const {bounds,blocks}=shift.map
@@ -126,21 +146,39 @@ export function explore(canvas:HTMLCanvasElement,initial:Shift,send:(packet:Pack
     if(document.pointerLockElement!==canvas)try{canvas.requestPointerLock?.()?.catch(()=>{})}catch{/*drag to look*/}
   }
   function release(){
-    keys.clear();drag=false
+    keys.clear();drag=false;zoom=false
     if(document.pointerLockElement===canvas)document.exitPointerLock()
   }
   function look(dx:number,dy:number){
+    if(zoom){dx*=.34;dy*=.34}
     p.yaw=T.MathUtils.euclideanModulo(p.yaw-dx*.0023+Math.PI,2*Math.PI)-Math.PI
     p.pitch=T.MathUtils.clamp(p.pitch-dy*.0023,-1.46,1.46)
   }
-  canvas.addEventListener('pointerdown',()=>{if(!paused()){drag=true;grab()}},ev)
-  window.addEventListener('pointerup',()=>drag=false,ev)
+  function tuning(){
+    return shift.state.stage===2 && target()==='van' && !shift.state.evidence.includes('v') && self().injury!==2
+  }
+  function wind(step:number){
+    reel=T.MathUtils.clamp(reel+step,0,30)
+    sound();fx?.reel(reel)
+  }
+  canvas.addEventListener('contextmenu',e=>e.preventDefault(),ev)
+  canvas.addEventListener('wheel',e=>{
+    if(paused()||!tuning())return
+    e.preventDefault()
+    if(performance.now()-wheelAt>65){wind(Math.sign(e.deltaY));wheelAt=performance.now()}
+  },{passive:false,...ev})
+  canvas.addEventListener('pointerdown',e=>{
+    if(!paused()){drag=true;zoom=e.button===2;grab()}
+  },ev)
+  window.addEventListener('pointerup',()=>{drag=false;zoom=false},ev)
   window.addEventListener('mousemove',e=>{if(!paused()&&(drag||document.pointerLockElement===canvas))look(e.movementX,e.movementY)},ev)
   window.addEventListener('blur',release,ev)
   window.addEventListener('keyup',e=>keys.delete(e.code),ev)
   window.addEventListener('keydown',e=>{
     if(paused()||e.repeat||e.isComposing||e.altKey||e.ctrlKey||e.metaKey||e.target instanceof HTMLInputElement)return
     const k=e.code
+    if(k==='KeyZ'){zoom=!zoom;return}
+    if((k==='KeyQ'||k==='KeyF') && tuning()){e.preventDefault();wind(k==='KeyF'?1:-1);return}
     if(!/^(Key[ASDWECFR]|Digit[12]|Arrow(Up|Down|Left|Right)|Shift(Left|Right))$/.test(k))return
     e.preventDefault();keys.add(k);sound()
     if(k==='KeyC')p.low=!p.low
@@ -148,11 +186,14 @@ export function explore(canvas:HTMLCanvasElement,initial:Shift,send:(packet:Pack
     if(!['KeyE','KeyR','Digit1','Digit2'].includes(k))return
     const station=target()
     if(!station){tell('走近并正对设备。按 Tab 查看院区。');return}
-    let option=''
+    let option:string|number=tuning()?reel:''
+    if(station==='family'&&shift.state.stage===7 && k==='KeyE')option='open'
     if(k==='KeyR')option='rescue'
     if(k.startsWith('Digit')){
       const first=k==='Digit1'
       if(station==='nurse')option=first?'17':'18'
+      else if(station==='window' || station==='east')option=first?'17':'18'
+      else if(station==='van' && !first)option='ring'
       else if(station==='family'){option=first?'short':'long';fx?.knock(!first)}
       else return
     }
@@ -190,6 +231,12 @@ export function explore(canvas:HTMLCanvasElement,initial:Shift,send:(packet:Pack
         send({type:'move',...p});lastSent=now;lastPose=repr
       }
     }
+    display(tuning()?reel:-1,['北','西北','西','西南','南','东南','东','东北'][(8+Math.round(p.yaw*4/Math.PI))%8])
+    const fov=zoom&&!paused()?21:67
+    if(Math.abs(camera.fov-fov)>.01){
+      camera.fov=reduced?fov:T.MathUtils.damp(camera.fov,fov,14,dt)
+      camera.updateProjectionMatrix()
+    }
     const h=p.low?.88:1.61
     camera.position.set(p.x,T.MathUtils.damp(camera.position.y,h,14,dt),p.z)
     camera.rotation.set(p.pitch,p.yaw,0,'YXZ')
@@ -199,11 +246,19 @@ export function explore(canvas:HTMLCanvasElement,initial:Shift,send:(packet:Pack
     fx?.tick(p,shift,other,muted,flash)
     const key=target(),s=shift.state
     let text=key==='window'?'E　辨认北楼三层的窗影':key?'E　'+shift.map.stations[key][2]:''
+    if(tuning())text='滚轮或 Q / F 倒带与快进　 E 留下三声叩门后的人声'
+    if(key==='family'&&s.stage===7)text='E　拉开探视门'
+    if(key==='window'&&s.stage===6)text=s.route==='17'?'1　拉拢床帘':'2　扶正镜子'
+    if(key==='east' && s.stage===3)text='E　'+(s.dark?'接通':'切断')+'北楼照明'
+    if(key==='east' && s.stage===5)text='E　读标记　 1 送铃到 17　 2 送铃到 18'
+    if(key==='van' && [4,5].includes(s.stage))text='E　录音机　 2 覆盖原带引开她'
+    if(key==='orderly'&&s.stage===4)text='E　掀开镜套'
     if(other)text=key==='tree'?'E　触碰树影':'失联　/　寻找院内香樟树'
     else if(key==='nurse'){
       if(shift.members.some(m=>m.injury===2))text+='　 R 接回同伴'
-      if((s.traced&&s.stage===0)||s.stage===2)text+='　 1 接 17 床　2 接 18 床'
-    }else if(key==='family'&&s.released&&s.stage===1)text+='　 1 短叩　2 长叩　'+s.beats
+      if(s.traced&&s.stage===0)text+='　 1 接 17 床　2 接 18 床'
+      if(s.stage===5||s.stage===6)text+='　 1 接帘绳　2 接镜绳'
+    }else if(key==='family'&&s.released&&[1,4,5].includes(s.stage))text+='　 1 短叩　2 长叩　'+s.beats
     for(const [id,{rig,pose}] of peers){
       const m=shift.members.find(v=>v.id===id)!
       rig.tick(pose,dt,m.injury,t)
@@ -211,6 +266,12 @@ export function explore(canvas:HTMLCanvasElement,initial:Shift,send:(packet:Pack
       rig.root.visible=d>.52&&other===(m.injury===2)
       if(rig.root.visible&&d<=3.1&&-dx*Math.sin(p.yaw)-dz*Math.cos(p.yaw)>d*.976)
         text=m.name+(m.injury?'　·　袖口在渗血':'')
+    }
+    if(key==='window'&&p.x>=1)text='E　核对反光'
+    if(!other && key && key===s.guard)text='她正守着这里。　'+text
+    if(!key && !other && [4,5].includes(s.stage)&&!s.guard){
+      const d=Math.hypot(s.seam[0]-p.x,s.seam[1]-p.z)
+      text=p.low?'蹲行　·　听不见脚步':d<11?'她听见你了　 /　 C 蹲下':'C　蹲行'
     }
     hint(s.ending?'':text)
     renderer.render(scene,camera)
