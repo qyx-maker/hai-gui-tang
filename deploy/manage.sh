@@ -7,7 +7,7 @@ usage() {
     cat <<'HELP'
 用法：bash deploy/manage.sh <deploy|update|rollback|status|cleanup> [选项]
 deploy / update [--sha <完整提交 SHA>]
-rollback [备份编号]
+rollback [备份编号]  默认自动选择上一个可用版本
 status
 cleanup [--apply]
 
@@ -107,6 +107,12 @@ if [[ $action == status ]]; then
         http_get /healthz
         printf '\n'
     fi
+    if [[ -f $active ]]; then
+        sed -nE 's/^# (rollback|reserve): /可回滚候选：/p' "$active"
+    fi
+    if [[ -f $state/builder ]]; then
+        printf '专用构建器：%s（缓存回收目标 5GB）\n' "$(cat "$state/builder")"
+    fi
     exit 0
 fi
 
@@ -138,6 +144,7 @@ fi
 command -v ss >/dev/null || die "需要 ss（Rocky Linux 的 iproute）检查在线连接"
 lock_deploy
 compose_live config --quiet
+source "$repo/deploy/storage.sh"
 
 assert_idle() {
     local established health
@@ -149,10 +156,12 @@ assert_idle() {
     fi
 }
 
-write_override() {
-    local destination=$1 image=$2
-    printf "services:\n  app:\n    image: '%s'\n" "$image" > "$destination"
+render_override() {
+    local image=$1
+    printf "services:\n  app:\n    image: '%s'\n" "$image"
 }
+
+write_override() { render_override "$2" > "$1"; }
 
 verify_asset() {
     local file=$1 endpoint=$2 override=$3 expected_hash actual_hash
@@ -195,12 +204,15 @@ build_image() {
     local context="$scratch/source"
     local args=(--label "org.opencontainers.image.revision=$sha" -t "$next")
     if "$use_host_network"; then
-        args=(--network host "${args[@]}")
+        args=(--network host --allow network.host "${args[@]}")
     fi
     mkdir -p -- "$context"
     # 从提交对象导出，不把本机 .env、数据卷或未跟踪的文件带进镜像。
     repo_git archive "$sha" | (umask 022; tar -xf - -C "$context")
-    "${docker_cmd[@]}" build "${args[@]}" "$context"
+    if ! image_id "$next" >/dev/null 2>&1; then
+        fresh_tag=true
+        "${docker_cmd[@]}" buildx build --builder "$builder" --load "${args[@]}" "$context"
+    fi
     [[ $("${docker_cmd[@]}" image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$next") == "$sha" ]]
     # 导入检查不用启动数据库。显式内存 DSN 避免 SQLite 默认路径在只读镜像中建目录。
     "${docker_cmd[@]}" run --rm --network none --read-only -e HAIGUITANG_DATABASE_URL=sqlite:///:memory: "$next" \
@@ -211,6 +223,7 @@ checkpoint() {
     local app_id=$1 image_id
     backup=$(mktemp -d "$state/backup.XXXXXXXX")
     image_id=$("${docker_cmd[@]}" inspect --format '{{.Image}}' "$app_id")
+    touch "$backup/pending"
     old_image="haiguitang:rollback-${backup##*.}"
     "${docker_cmd[@]}" tag "$image_id" "$old_image"
     write_override "$backup/app.compose.yaml" "$old_image"
@@ -239,13 +252,24 @@ apply_app() {
 on_exit() {
     local result=$?
     trap - EXIT
+    set +e
     if (( result != 0 )) && [[ $switching == true && $backup ]]; then
         printf '验收失败，正在恢复切换前的应用。\n' >&2
         if apply_app "$backup/app.compose.yaml" && verify_live "$old_image" "$backup/app.compose.yaml" no; then
+            switching=false
             printf '已恢复切换前的应用，备份位于 %s\n' "$backup" >&2
         else
             printf '自动恢复未通过，保留镜像及备份：%s\n' "$backup" >&2
         fi
+    fi
+    if (( result != 0 )) && [[ $fresh_tag == true && $switching == false && $committed == false ]]; then
+        failed_id=$(image_id "$next" 2>/dev/null)
+        if [[ $failed_id ]] && used=$("${docker_cmd[@]}" ps -aq --filter "ancestor=$failed_id") && [[ ! $used ]]; then
+            remove_tag "$next" "$failed_id"
+        fi
+    fi
+    if [[ $builder ]] && ! cache_gc "$cache_limit" "$result"; then
+        printf '专用缓存回收失败，请检查构建器 %s。\n' "$builder" >&2
     fi
     rm -rf -- "$scratch"
     exit "$result"
@@ -256,6 +280,8 @@ candidate="$scratch/app.compose.yaml"
 backup=
 old_image=
 switching=false
+fresh_tag=false
+committed=false
 trap on_exit EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -264,16 +290,15 @@ app=$(compose_live ps -q app)
 db=$(compose_live ps -q db)
 if [[ $action == rollback ]]; then
     [[ $db ]] || die "MySQL 未运行，无法安全回滚应用"
-    if [[ ! $requested && -f $active ]]; then
-        requested=$(sed -n 's/^# rollback: //p' "$active")
-    fi
-    [[ $requested =~ ^backup\.[a-zA-Z0-9]+$ && -r $state/$requested/image ]] || die "找不到可回滚的备份"
+    app=$(compose_live ps -aq app)
+    [[ $app ]] || die "未找到当前应用容器"
+    read_history
+    requested=${requested:-$first}
+    [[ $requested ]] && valid_backup "$requested" || die "找不到可回滚的备份"
+    printf '选中回滚备份：%s\n' "$requested"
     next=$(cat "$state/$requested/image")
     [[ $next =~ ^haiguitang:rollback-[a-zA-Z0-9]+$ ]] || die "备份中的镜像标签无效"
     "${docker_cmd[@]}" image inspect "$next" >/dev/null
-    # 已停止的应用也可能有可恢复的镜像。
-    app=$(compose_live ps -aq app)
-    [[ $app ]] || die "未找到当前应用容器"
     if verify_live "$next" "$active" no; then
         printf '已运行该备份版本：%s\n' "$requested"
         exit 0
@@ -288,6 +313,7 @@ else
     preview=yes
     if [[ $action == update ]]; then
         [[ $app && $db ]] || die "更新要求应用和 MySQL 正在运行"
+        read_history
         if verify_live "$next" "$active" yes 2>/dev/null; then
             printf '已经运行并校验：%s\n' "$sha"
             exit 0
@@ -296,6 +322,7 @@ else
         die "应用已运行，请使用 update"
     fi
     assert_idle
+    prepare_builder
     build_image
 fi
 
@@ -312,10 +339,7 @@ if [[ $action == deploy ]]; then
 else
     assert_idle
     checkpoint "$app"
-    if [[ $action == update ]]; then
-        requested=${backup##*/}
-    fi
-    printf '# rollback: %s\n' "$requested" >> "$candidate"
+    write_history
     assert_idle
     switching=true
     apply_app "$candidate"
@@ -325,6 +349,11 @@ fi
 verify_live "$next" "$candidate" "$preview" || die "应用或网页资源验收失败"
 mv -- "$candidate" "$active"
 switching=false
+committed=true
+if [[ $backup ]]; then
+    rm -f -- "$backup/pending"
+    retire_images || printf '旧镜像未完全清理，保留待下次重试。\n' >&2
+fi
 compose_live ps
 printf '已完成 %s，运行镜像：%s\n' "$action" "$next"
 if [[ $action == update ]]; then

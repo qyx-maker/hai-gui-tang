@@ -39,7 +39,7 @@ git clone --branch main https://github.com/qyx-maker/hai-gui-tang.git /opt/haigu
 
 ## 首次部署新服务器
 
-准备 Git、Docker Engine 与 Compose 插件，以及 `bash`、`curl`、`flock`（util-linux）、`ss`（iproute）、`tar`、`gzip` 和 `sha256sum`。源码只需克隆一次。
+准备 Git、Docker Engine、Compose 和支持 `buildx prune --max-used-space` 的 Buildx 插件，以及 `bash`、`curl`、`flock`（util-linux）、`ss`（iproute）、`tar`、`gzip` 和 `sha256sum`。源码只需克隆一次。
 
 在源码目录从 `.env.example` 创建权限为 600 的 `.env`，设置模型 API 密钥、初始管理员账号和独立的 MySQL 密码。首次启动使用：
 
@@ -49,6 +49,13 @@ bash deploy/manage.sh deploy
 ```
 
 这会创建 MySQL、应用和 Nginx 容器。失败时诊断状态后重试，已有 MySQL 数据卷继续保留。通用 Compose 默认在 `9818` 提供 HTTP，应用与 MySQL 使用内部网络。首次启动若没有配置管理员密码，可在服务器本机读取 `data/admin_password.txt`。
+
+## 磁盘与构建缓存
+
+- 仍用原来的两步更新，不需要定时任务。首次运行会创建独立的 `docker-container` 构建器并拉取 `moby/buildkit:buildx-stable-1`，需要本机 Docker 可创建 BuildKit 容器并访问镜像仓库。请使用相同发布账号、Docker 配置和部署目录。专用构建器名称写在 `.hgt-deploy/builder`，缺失对应实例或驱动不符会停止，禁止改填共享实例。旧构建器里的历史缓存保持原样。
+- [BuildKit 回收策略](https://docs.docker.com/build/cache/garbage-collection/) 和发布结束后的 [Buildx 回收](https://docs.docker.com/reference/cli/docker/buildx/prune/) 都以 5 GB 为目标。构建中的占用峰值、不可回收层、镜像及数据库不受此额度约束。默认要求部署目录和 Docker 数据目录所在分区各有 2048 MiB 可用，`HGT_MIN_FREE_MB` 可调整。空间不足会尽量回收专用缓存，再检查已过期的项目镜像，仍不足就停止构建。首次运行没有专用缓存，只检查过期镜像。
+- 成功切换后保留当前和最近两个不同版本。筛选本目录备份对应的回滚标签，提交标签须额外匹配镜像 ID 和提交标记。容器仍引用或归属不明的镜像跳过。清理不删除数据库卷、SQL 备份、其他项目资源或未经确认的旧标签。退役版本的 SQL 文件仍在，镜像不会随备份永久保留。回到更旧的提交需要重新构建。
+- 只读查看缓存占用可在部署目录执行 `./dc buildx du --builder "$(cat .hgt-deploy/builder)"`，标准安装用 `docker` 替换 `./dc`。专用缓存存放在 BuildKit 卷内，`system df` 的 Build Cache 一栏无法单独反映它。脚本不会调用全局 prune。
 
 ## 验收与回滚
 
@@ -62,7 +69,7 @@ bash deploy/manage.sh status
 bash deploy/manage.sh rollback
 ```
 
-回滚也是应用变更，按流程审批后执行。默认恢复上次成功更新前的应用镜像，可以在命令后加已记录的 `backup.*` 编号选定版本。回滚前也会备份当前镜像和 MySQL，使用当前部署配置恢复指定应用镜像。应用数据仍保留在数据库内；如果旧版本和现在的数据库结构不兼容，数据库恢复需要单独评估和审批。
+回滚也是应用变更，按流程审批后执行。无参数时按记录自动选择上一个可用的不同版本，跳过丢失镜像，旧部署按备份时间补齐记录。连续回滚可退到第二个版本，原版本的安全快照保留为后续候选。每次先看 `status`，没有可用备份就停止。仍可显式指定有效的 `backup.*` 编号。回滚前也会备份当前镜像和 MySQL，使用当前部署配置恢复指定应用镜像。应用数据仍保留在数据库内；如果旧版本和现在的数据库结构不兼容，数据库恢复需要单独评估和审批。
 
 ## 清理旧发布入口
 
@@ -70,4 +77,4 @@ bash deploy/manage.sh rollback
 bash deploy/manage.sh cleanup
 ```
 
-先确认显示的文件确实是旧 `wawanode-release.sh`。验证新入口后，可执行 `bash deploy/manage.sh cleanup --apply` 将该文件移入 `.hgt-deploy/legacy.*`。回退时可从归档移回原处。历史备份、镜像、`dc`、TLS 续期脚本及配置保留。
+先确认显示的文件确实是旧 `wawanode-release.sh`。验证新入口后，可执行 `bash deploy/manage.sh cleanup --apply` 将该文件移入 `.hgt-deploy/legacy.*`。回退时可从归档移回原处。这条归档命令会保留历史备份、镜像、`dc`、TLS 续期脚本及配置保留。
