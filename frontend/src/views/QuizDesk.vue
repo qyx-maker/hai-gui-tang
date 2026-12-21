@@ -18,7 +18,10 @@ import HostBanter from "../components/HostBanter.vue";
 import AnswerFitReview from "../components/AnswerFitReview.vue";
 import RoundAwardsReview from "../components/RoundAwardsReview.vue";
 import PreviousRoundReview from "../components/PreviousRoundReview.vue";
-import { requestAnswerFit } from "../store";
+import MyQuestions from '../components/MyQuestions.vue'
+import { toast } from '../store'
+import { openDesk } from "../lib/desk";
+import { S, send, followClue, requestAnswerFit } from "../store";
 import { DEFAULT_PERSONA, personaById } from "../components/hostPersonas";
 import type { GameState, Me, PlayerPublic, TableFlip } from "../types/game";
 import { surfaceLines } from "../lib/format";
@@ -35,8 +38,8 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  (e: "ask", text: string, extra?: { reply_to?: number; surface_quote?: object }): void;
-  (e: "talk", text: string, extra?: { reply_to?: number; surface_quote?: object }): void;
+  (e: "ask", text: string, extra?: { reply_to?: number; surface_quote?: object; retry_id?: string; discussion_refs?: number[] }): void;
+  (e: "talk", text: string, extra?: { reply_to?: number; surface_quote?: object; retry_id?: string; discussion_refs?: number[] }): void;
   (e: "judge-talk", text: string): void;
   (e: "guess", text: string, teammates?: string[]): void;
   (e: "hint"): void;
@@ -61,6 +64,16 @@ const folded = ref(false), hiddenRoster = ref(false);
 const chatInput = ref<HTMLInputElement>(), feed = ref<HTMLUListElement>();
 const corner = ref<(typeof discussions.value)[number]>();
 let cornerTimer = 0;
+const unread=ref(0), query=ref("")
+const results=computed(()=>props.qa.filter(a=>[a.name,a.q,a.a,a.comment,a.aside].join(" ").includes(query.value.trim())).reverse())
+function bottom(){if(feed.value){feed.value.scrollTop=feed.value.scrollHeight;unread.value=0}}
+function scrolled(){const f=feed.value;if(f&&f.scrollHeight-f.clientHeight-f.scrollTop<35)unread.value=0}
+function finish(){
+ if(revealed.value||window.confirm("结束本轮将中断所有人的推理，确认结束？"))emit("end")
+}
+function giveUp(){
+ if(window.confirm("确认结束自己的推理并查看汤底？本局不能再参与作答。"))send({type:"give_up"})
+}
 function sendChat(){
   if(!canInput.value || !chatDraft.value.trim())return;
   emit("talk", chatDraft.value.trim());
@@ -167,6 +180,23 @@ function playerNote(p: PlayerPublic) {
   return `推理中 · ${p.asks} 问 · ${p.hits} 钉住`;
 }
 
+const retry=ref<any>()
+const quotes=ref<{seq:number;text:string}[]>([])
+function restoreQuestion(q:any){
+  if(drafts.ask.value.trim())return toast("请先处理提问框里的草稿")
+  retry.value=q
+  replyTo.value=q.reply?{seq:q.reply.seq,name:q.reply.name||'玩家',q:q.reply.q||q.reply.text||''}:null
+  surfaceQuote.value=q.surface_quote||null
+  quotes.value=q.discussion_refs||[]
+  drafts.ask.value=q.text
+  openWriter("ask")
+}
+function quoteChat(seq:number,text:string){
+  if(quotes.value.some(q=>q.seq===seq))quotes.value=quotes.value.filter(q=>q.seq!==seq)
+  else if(quotes.value.length===3)return toast("每个问题最多引用三条讨论")
+  else quotes.value.push({seq,text})
+  openWriter("ask")
+}
 function submit() {
   const text = draft.value.trim();
   if (!text || !canInput.value || (mode.value === "ask" && asksLeft.value === 0)) return;
@@ -181,7 +211,8 @@ function submit() {
     activity.value = "talk";
   } else {
     activity.value = "qa";
-    emit("ask", text, extra);
+    emit("ask", text, {...extra,retry_id:retry.value?.text===text?retry.value.id:undefined,discussion_refs:quotes.value.map(q=>q.seq)});
+    retry.value=undefined;quotes.value=[]
   }
   message.value = "";
   draft.value = "";
@@ -189,7 +220,7 @@ function submit() {
   surfaceQuote.value = null;
   if (mode.value === "guess") mode.value = "ask";
   writing.value = false;
-  input.value?.blur();
+  if(plain.value)nextTick(()=>input.value?.focus());else input.value?.blur();
 }
 
 function useFinding(question: string) {
@@ -277,7 +308,8 @@ watch(() => discussions.value.at(-1)?.seq, () => {
   const d = discussions.value.at(-1);
   const list=feed.value
   if(!list || list.scrollHeight-list.clientHeight-list.scrollTop<35 || d?.pid===props.me.id)
-    nextTick(()=>{if(feed.value)feed.value.scrollTop=feed.value.scrollHeight})
+    nextTick(bottom)
+  else if (d?.kind==="talk")unread.value++
   if (d?.text && d.kind==="talk" && !plain.value) {
     corner.value=d;clearTimeout(cornerTimer);cornerTimer=window.setTimeout(()=>corner.value=undefined,5000)
   }
@@ -360,6 +392,8 @@ onBeforeUnmount(() => {
         <BrandMark />
         <nav class="nav">
           <button @click="emit('leave')"><Icon name="door" :size="15" /> 退出房间</button>
+          <button v-if="!S.guest&&!state.scene" @click="openDesk('账号与反馈')">反馈</button>
+          <button v-if="priv.can_give_up && !state.guided && !state.theories" @click="giveUp">个人揭底</button>
           <template v-if="live">
             <button :class="{on:tab==='story'}" @click="toggle('story')">{{ state.card?.title }} · 汤面</button>
             <button v-if="!plain" :class="{on:tab==='notes'}" @click="toggle('notes')">调查记录　J</button>
@@ -374,7 +408,7 @@ onBeforeUnmount(() => {
           <span class="tag mute">房间 {{ state.room }}</span>
           <span class="tag mute">第 {{ state.guided?.step ?? roundIndex }}<template v-if="state.guided">/{{ state.guided.total }}</template> 碗</span>
           <span class="tag mute">{{ asksUsed }} 问{{ budget ? ` / ${budget}` : "" }}</span>
-          <button v-if="isHost && !state.guided" class="end-round" :disabled="!!state.vote" @click="emit('end')">
+          <button v-if="isHost && !state.guided && !practice" class="end-round" :disabled="!!state.vote" @click="finish">
             <Icon name="door" :size="13" /> {{ revealed ? "回到房间" : "结束本轮" }}
           </button>
           <button v-if="isHost && state.guided && !revealed" class="end-round"
@@ -413,7 +447,8 @@ onBeforeUnmount(() => {
                 <PlayerAvatar :name="p.name" :url="p.avatar_url" :guest="p.guest" />
                 <div class="p-body">
                   <div class="p-head">
-                    <b>{{ p.name }}</b>
+                    <button v-if="!p.guest&&!S.guest" @click="openDesk('玩家档案',p)">{{p.name}}</button><b v-else>{{p.name}}</b>
+
                     <span v-if="p.id === state.host" class="tag wine">房主</span>
                     <span v-if="p.id === myseat.id" class="me-flag">（我）</span>
                     <span class="dot-state" :class="{ off: !p.online }"></span>
@@ -547,6 +582,9 @@ onBeforeUnmount(() => {
             </div>
 
             <button v-if="selected && mode==='ask' && !draft.startsWith(selected)" class="btn" @click="draft=selected+'，'+draft; input?.focus()">带入物件 · {{ selected }}</button>
+            <div v-if="mode==='ask' && quotes.length" class="draft-chip">
+              <button v-for="q in quotes" :key="q.seq" @click="quoteChat(q.seq,q.text)">{{q.text.slice(0,16)}} ×</button>
+            </div>
             <div v-if="replyTo && mode !== 'guess'" class="draft-chip">
               <Icon name="chat" :size="12" />
               引用 {{ replyTo.name }}「{{ replyTo.q.slice(0, 22) }}…」
@@ -613,11 +651,19 @@ onBeforeUnmount(() => {
                 <Icon name="chat" :size="13" /> 队友发言
               </button>
             </div>
-            <div class="panel-head" v-if="plain">问答记录</div>
+            <div class="panel-head" v-if="plain">问答 {{results.length}}<input type="search" class="qa-search" placeholder="搜索问题或玩家" v-model="query" aria-label="搜索问答"></div>
             <ul v-show="plain || activity === 'qa'" class="qalist">
+              <li v-if="priv.questions?.length && !query"><MyQuestions :can-retry="canInput" @retry="restoreQuestion"/></li>
+              <li v-if="plain && query && !results.length" class="qa-empty">没有匹配的判答</li>
+              <li v-if="plain && !query && state.board?.clues?.length" class="findings">
+                <details><summary>已判线索 · {{state.board.clues.length}}</summary>
+                  <p v-for="c in state.board.clues" :key="c.seq"><button @click="query=c.q">{{c.a}} · {{c.label}}</button>
+                  <button v-if="c.seq && canInput" @click="followClue(c.seq,!priv.followed_clues?.includes(c.seq))">{{priv.followed_clues?.includes(c.seq)?'取消关注':'关注'}}</button></p>
+                </details>
+              </li>
               <li v-if="plain && findings.length" class="findings"><details open><summary>现场发现</summary><p v-for="item in findings" :key="item.note">{{item.name}}　{{item.note}}</p></details></li>
               <li v-if="plain && hints.length" class="dim">方向　{{hints.join(' / ')}}</li>
-              <li v-for="item in [...qa].reverse()" :key="item.seq" :class="{ quoted: replyTo?.seq === item.seq }">
+              <li v-for="item in results" :key="item.seq" :class="{ quoted: replyTo?.seq === item.seq }">
                 <PlayerAvatar :name="item.name" :url="seats.get(item.pid ?? '')?.avatar_url" :guest="item.pid?.startsWith('u-')" />
                 <div class="q-body chat-bubble" :class="{ own: item.self }" :style="chatColor(item.chat_color)">
                   <div class="q-head">
@@ -626,9 +672,9 @@ onBeforeUnmount(() => {
                     <span class="q-actions">
                       <button v-if="canInput && !practice" class="re" @click="quoteAnswer(item)">引用</button>
                       <button
-                        v-if="canPlay && !practice && !item.self && !item.review" class="re"
+                        v-if="canPlay && !practice && !item.self && (!item.review || item.review==='failed')" class="re"
                         title="让主持人重判这一条" @click="emit('review', item.seq)"
-                      >值得一判</button>
+                      >{{item.review==='failed'?'重试复核':'值得一判'}}</button>
                     </span>
                   </div>
                   <p class="q">{{ item.q }}</p>
@@ -641,12 +687,12 @@ onBeforeUnmount(() => {
                   <span v-if="item.corrected && item.original" class="review-note">原判「{{ item.original }}」</span>
                 </div>
               </li>
-              <li v-if="!qa.length" class="qa-empty">还没有人提问。可以从汤面的反常细节问起。</li>
+              <li v-if="!qa.length && !query" class="qa-empty">还没有人提问。可以从汤面的反常细节问起。</li>
             </ul>
             </section>
           <section class="panel qa chatter" v-show="plain || activity==='talk'">
-            <div v-if="plain" class="panel-head">队友聊天　T</div>
-            <ul ref="feed" class="qalist">
+            <div v-if="plain" class="panel-head">队友聊天　T<button v-if="unread" class="new-talk" @click="bottom">{{unread}} 条新消息 ↓</button></div>
+            <ul ref="feed" @scroll="scrolled" class="qalist">
               <li v-for="message in discussions" :key="message.seq" class="discussion">
                 <HostBanter v-if="message.kind === 'banter'" :persona="message.persona ?? DEFAULT_PERSONA"
                   :text="message.text ?? ''" :at="banterTime(message.created_at)" @mute="setBanterMuted(true)" />
@@ -655,7 +701,7 @@ onBeforeUnmount(() => {
                   <div class="q-head"><b>{{ message.name || "系统" }}</b><small v-if="message.pid===me.id">我</small></div>
                   <p class="q">{{ message.phrase ?? message.text }}</p>
                   <button v-if="canInput && !practice && message.kind === 'talk'" class="re"
-                    @click="quoteAnswer({ ...message, q: message.text })">接着这条思路提问</button>
+                    @click="quoteChat(message.seq,message.text||'')">{{quotes.some(q=>q.seq===message.seq)?'取消引用':'接着这条思路提问'}}</button>
                   <button v-if="canInput && !state.exploration && message.kind === 'talk' && message.pid === me.id && message.text"
                     class="re" @click="emit('judge-talk', message.text)">请主持人判定</button>
                 </div>
@@ -681,12 +727,14 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.qa-search{flex:1;min-width:0;margin-left:9px;background:#0b1114;color:#eee;border:1px solid #ffffff21;border-radius:5px;padding:4px 8px;font:12px var(--sans)}
+.new-talk{margin-left:auto;color:#ecc38f}
 .banter-restore { align-self: flex-start; min-height: 40px; color: var(--c-paper); font-size: 12px; }
 .q-body.chat-bubble { padding: 8px 10px; }
 .scene {
   position: relative;
   min-height: 100vh;
-  background: #07090a url("../assets/room-backdrop.png") center / cover no-repeat;
+  background: var(--room-light);
   overflow: hidden;
 }
 /* 台灯暖光：浮在最上层但不挡交互，给整屏一点"桌面被照亮"的温度 */

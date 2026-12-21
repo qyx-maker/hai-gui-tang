@@ -172,9 +172,14 @@ verify_live() {
     [[ $running == "$image_id" ]] || return 1
     health=$(http_get /healthz) || return
     grep -Eq '"ok"[[:space:]]*:[[:space:]]*true' <<< "$health" || return
-    for name in app.js style.css; do
-        verify_asset "/app/web/$name" "/static/$name" "$override" || return
-    done
+    # A rollback may still point to a pre-migration image.
+    if [[ $require_preview == no ]] && compose_at "$override" exec -T app test -f /app/web/app.js; then
+        for name in app.js style.css; do
+            verify_asset "/app/web/$name" "/static/$name" "$override" || return
+        done
+    else
+        verify_asset /app/frontend/dist/index.html / "$override" || return
+    fi
     if [[ $require_preview == yes ]] ||
         compose_at "$override" exec -T app test -f /app/frontend/dist/index.html; then
         verify_asset /app/frontend/dist/index.html /preview/ "$override" || return

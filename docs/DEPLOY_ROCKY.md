@@ -56,7 +56,7 @@ bash deploy/manage.sh deploy
 bash deploy/manage.sh status
 ```
 
-`status` 只读输出容器、实际运行镜像和健康接口。更新成功前还会核对应用镜像、新旧前端资源摘要和 MySQL 容器 ID，并打印回滚编号。
+`status` 只读输出容器、实际运行镜像和健康接口。更新成功前还会核对应用镜像、根路径与 /preview/ 的入口和构建资源摘要和 MySQL 容器 ID，并打印回滚编号。
 
 ```bash
 bash deploy/manage.sh rollback

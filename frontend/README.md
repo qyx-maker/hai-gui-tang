@@ -1,6 +1,6 @@
 # 新版海龟汤前端
 
-Vue、TypeScript 和 Vite。新版入口为 `/preview/`，覆盖房间投票、普通汤与机制汤、多人因果链及题库验收。
+Vue、TypeScript 和 Vite。生产入口为 `/` 和 `/preview/`，覆盖房间投票、普通汤与机制汤、多人因果链及题库验收。
 
 《空床费》在电脑端按需加载 Three.js，需 WebGL 2。操作见[第一人称病区](../docs/PLAY.md#第一人称病区)。仅文字席沿用问答界面。
 
@@ -21,6 +21,6 @@ npm --prefix frontend run dev
 npm --prefix frontend run build
 ```
 
-构建后启动 FastAPI，访问同一端口的 `/preview/`。Docker 镜像构建包含此步骤。经典界面仍由 `web/` 提供，入口为 `/`。
+构建后启动 FastAPI，访问同一端口的 `/preview/`。Docker 镜像构建包含此步骤。根路径返回同一份 HTML。静态资源基址仍为 `/preview/`，旧邀请无需重发。
 
 目录、功能边界和验收入口见[新版前端交接](../docs/UI-V2-HANDOFF.md)。

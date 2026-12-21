@@ -1,6 +1,6 @@
 # 新版前端 · 前后端契约
 
-> 分支 `ui-desktop-v3`。**后端先动，前端后跟。** 这份文件是给人看的索引，不是协议定义；
+> **后端先动，前端后跟。** 这份文件是给人看的索引，不是协议定义；
 > 字段和消息以 `server/` 代码为准，类型以 `frontend/src/types/game.ts` 为准。
 > 机器可跑的漂移检查见 `tools/ui_contract.py`。
 
@@ -17,27 +17,9 @@
 - talk 和 ask 分开记录。询问仅在收到正式判答时入历史，失败返回 error。ping 对应 pong。断线释放岗位，末人离开销毁临时班次。night_saves 按账号和分支保存共享剧情进度，注销账号删除个人副本。普通房按原有协议运行。
 - `python -m unittest tools.test_night` 使用临时 SQLite 覆盖多人动作、角色、观察与存档。`python tools/ui_contract.py` 分开检查两类连接的静态动作。
 
-## 1. 两个人的分工
+## 1. 协作
 
-| 角色 | 范围 | 落点 |
-| --- | --- | --- |
-| codex | 房间状态机、WebSocket 协议、REST、数据库迁移、最终合并 | `main` |
-| 我 | 前端界面、交互、类型对齐、产品提案 | `ui-desktop-v3` |
-
-1. codex 在 `main` 上完成并推送后端。
-2. 我 `git fetch` 后把 `ui-desktop-v3` rebase 到最新的 `main`。
-3. 先对契约（本文件 / 类型 / 检查脚本），再写界面。
-4. 后端改协议时，同一次提交里更新 `types/game.ts` 和本文件的表格。
-5. 前端分支只改 `frontend/`、`docs/UI-*`、`tools/ui_contract.py`；**不碰 `server/`**。
-6. 需要新字段或新消息时，先在 `jiaohu/to-codex/` 写提案，codex 合入后我再接。
-   协作规则见工作区的 `jiaohu/AGENTS.md`；提案不入库，长期结论再回写本文件。
-
-**产品定位**：不是完整商业游戏，是朋友之间能快速开一局的开源项目。
-优先级：团队交互体验 > 玩法创新 > 游玩闭环 > 新老玩家体验。
-“完整”不是目标，缩短“想玩”到“第一问”的距离才是。
-
-如果 codex 一次只做后端、不接前端，请把"新增/变更的协议"写进提交说明或本文件，
-否则前端只能靠读代码猜，必然对不齐。
+分支与交接遵循 [AGENTS.md](../AGENTS.md)。根路径和 `/preview/` 共用 Vue 构建。
 
 ## 2. 事实来源
 
@@ -60,11 +42,11 @@
 
 病区的 `state.scene.ward` 包含出生点、碰撞体、交互范围、纸面内容和现场玩家姿态。仅文字席不接收该对象、姿态事件或底图。客户端本地预测移动，服务端校验移动距离、沿途碰撞、操作距离、视线、照明和持续观察。门、帘、镜、床头灯等操作仍走 `inspect_scene`。位置包不增加现场版本，也不扣问数。
 
-四格回放选汤读 `card.has_film`，局内读 `state.film`。只返回当前任务、可选行动、本步误选和已解锁发现，完成后才返回建议问题。提交时用 `found.length` 作步骤，过期提交不能推进。经典创作页的 `POST /api/puzzles/analyze` 试推约定见 [AI 指南](AI-GUIDE.md)。
+四格回放选汤读 `card.has_film`，局内读 `state.film`。只返回当前任务、可选行动、本步误选和已解锁发现，完成后才返回建议问题。提交时用 `found.length` 作步骤，过期提交不能推进。普通房创作页的 `POST /api/puzzles/analyze` 试推约定见 [AI 指南](AI-GUIDE.md)。
 
 | 界面动作 | 消息 | 后端入口 | 状态 |
 | --- | --- | --- | --- |
-| 进房间 / 练习 | `enter` / `tutorial` | `ws_endpoint` | ✅ / ❌（v2 还没有教程入口） |
+| 进房间 / 练习 | `enter` / `tutorial` | `ws_endpoint` | ✅ 大厅练习与汤库 |
 | 准备 | `ready` | `Room.set_ready` | ✅ |
 | 改房间设置 | `settings` | `store.set_room_settings` | ✅ |
 | 选汤开局 | `start` | `Room.start` | ✅ |
@@ -77,7 +59,7 @@
 | 选汤聊天 | `room_talk` | `Room.talk_in_lobby` | ✅（仅大厅，使用 `state.room_chat`） |
 | 尝试完整通关 | `guess` | `Room.guess` | ✅ |
 | 组队交答 | `group_answer` / `group_answer_reply` | `Room.propose_group_answer` | ✅ |
-| 判讨论 | `judge_talk` | `Room.judge_talk(text)` | ⚠ 没带 `text`，后端必报"要判哪一句？" |
+| 判讨论 | `judge_talk` | `Room.judge_talk(text)` | ✅ 排位模式发送本人讨论原文 |
 | 复核问答 | `review_answer` | `Room.begin_review` | ✅ |
 | 领方向 | `hint` | `Room.hint` | ✅ |
 | 旧桌面操作 | `table_presence`、`causal_chain`、拍桌、掀桌、投掷等 | 旧协议保留 | 新版普通房入口已撤下，混合客户端仍处理清洗和等待状态。 |
@@ -120,38 +102,23 @@
 
 `POST /api/puzzle-quality/{pid}` 的 submit 由作者发起。独立玩家经 `GET /api/trials` 选题，`POST /api/trials/{pid}` 携带版本 digest 和 open、ask、guess 或 fair 动作。强烈内容每次请求带本人同意标志 adult。编辑读取强烈内容需确认后传 `?adult=yes`。管理员账号操作只保留封禁、解封和删除。房间封禁、解封和永久删除通过 `POST /api/admin/room/{code}/{action}` 的 ban、unban、delete 操作完成。
 
-未接（v2 仍跳经典界面）：其他模式建房 / 改房 / 关房、汤库与创作、玩家主页、好友、管理后台、反馈。
-建房是“快速开局”的必经环节，另按 `jiaohu` 的提案处理，不在这里先做。
+## 6. 统一页面
 
-## 6. 已知不对齐（按优先级）
+`/` 与 `/preview/` 返回同一 Vite 构建，保留邀请查询和访客片段。静态资源基址仍为 `/preview/`。构建后重启 FastAPI。没有构建时根路径明确返回 503。
 
-1. **`judge_talk` 永远失败**：`App.vue:96` 只发类型，不带 `text`。按钮应取当前讨论原文，
-   并带上 `round_id`（后端按文本判重、记次）。
-2. **设计稿有、后端没有**：`docs/shot-ui-v2-desk.png` 的"讨论倒计时 / 阶段流程 / 发言队列"
-   不在 `Phase`（只有 `lobby / playing / revealed`）里。不要照图实现。
-3. **`/` 仍是旧前端**：新前端只挂 `/preview/`。要不要切默认入口是产品决定，单独讨论。
-4. **v2 只覆盖核心玩法**：建房、题库、创作、档案、管理、反馈仍在 `web/`；`PLAY.md` 写的
-   “大厅新手教程”在 v2 也没有入口，只是后端有 `tutorial`。
-5. **访客不移除**：不做 `remove_guest` 入口。访客自行离开或到期，房主不提供踢人 UI。
-   后端保留该消息不影响前端。
+- 大厅使用 `/api/rooms` 创建三种房间，PATCH 传 null 表示保留口令、空串表示取消。重连读取按账号保存的房间凭证。错误码 room_password 触发口令框。
+- 正式账号通过 `/ws/presence` 报在线。PlayerDesk 使用好友、个人档案、密码和反馈接口。AdminPanel 仅对管理员显示，权限由服务端复核。注册和创建房间无需审批。
+- Workshop 使用房间题库、analyze、visibility 和 mechanisms 接口。查看成人稿件需本人确认。公开仍走独立质量检查。
+- 私有 questions 的失败项通过 retry_id 重提，普通汤可同时携带最多三条 discussion_refs。give_up 是个人结束，end 仅房主可用。
 
 ## 7. 验收
 
+在仓库根目录运行。浏览器测试需本机 Chrome 和 Python Playwright，使用隔离的临时 SQLite、临时账号和模拟主持。
+
 ```bash
-cd frontend && npm run build          # vue-tsc + vite
-python3 tools/ui_contract.py          # 协议漂移检查（见下）
+npm --prefix frontend run build
+python3 tools/ui_contract.py
+python3 tools/check_vue.py
 ```
 
-浏览器流程至少走：登录 → 大厅 → 进房 → 准备 → 选汤 → 提问 → 交答 → 揭底 → 续局 → 退房。
-
-## 8. 下一步（前端工作包，按依赖排序）
-
-1. **契约收口**：类型与快照逐字段对齐。
-2. **把核心玩法补完整**：新人路线/教程入口、第一问引导、续局/推荐的可视化。
-3. **一局闭环**：揭底后的复盘卡（团队推理路径、贡献、漏掉的线索）。
-4. **团队交互**：谁还没问过、假设板、接力等 `jiaohu` 里已提案的机制。
-5. **迁移剩余页面**：建房、汤库/创作、个人主页、管理后台、反馈。
-6. **桌面输入**　全屏现场只适配电脑端鼠标和键盘。
-7. **视觉打磨**：沿用雨夜推理室 token，去掉设计稿里后端不存在的阶段。
-
-具体做哪一块，等 codex 这一轮的后端范围确定后再排。
+静态检查不能枚举动态拼接的所有路径，浏览器流程和后端权限测试需同时执行。

@@ -14,16 +14,9 @@ export function readInvitation(url = new URL(window.location.href)): Invitation 
   return { code, key: new URLSearchParams(url.hash.slice(1)).get('guest') ?? '' }
 }
 
-export function classicHref(invitation: Invitation | null): string {
-  const target = new URL('/', window.location.origin)
-  if (invitation) target.searchParams.set('room', invitation.code)
-  if (invitation?.key) target.hash = new URLSearchParams({ guest: invitation.key }).toString()
-  return target.pathname + target.search + target.hash
-}
-
-export async function request<T>(path: string, body?: object, token?: string): Promise<T> {
+export async function request<T>(path: string, body?: object, token?: string, method?: string): Promise<T> {
   const response = await fetch(path, {
-    method: body ? 'POST' : 'GET',
+    method: method ?? (body ? 'POST' : 'GET'),
     headers: {
       ...(body ? { 'Content-Type': 'application/json' } : {}),
       ...(token ? { Authorization: 'Bearer ' + token } : {}),
@@ -34,7 +27,7 @@ export async function request<T>(path: string, body?: object, token?: string): P
   })
   const result = await response.json().catch(() => null)
   if (!response.ok || result === null) {
-    const message = typeof result?.detail === 'string' ? result.detail : '暂时连不上游戏，请稍后重试。'
+    const message = typeof result?.detail === 'string' ? result.detail : result?.detail?.[0]?.msg || '操作失败，请重试。'
     throw new RequestError(message, response.status)
   }
   return result as T

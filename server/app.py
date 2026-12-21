@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import hmac
 import logging
 import os
@@ -38,7 +37,6 @@ from .mechanism_cases import BUILTIN_CASES, MechanismCase
 log = logging.getLogger("haiguitang")
 
 BASE = Path(__file__).resolve().parent.parent
-WEB = BASE / "web"
 PREVIEW = BASE / "frontend" / "dist"
 
 CONN: dict[str, dict[str, WebSocket]] = defaultdict(dict)  # room_code -> {pid: ws}
@@ -158,7 +156,6 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="海龟汤 · 联机版", version="0.16.0", lifespan=lifespan)
 app.add_api_websocket_route("/ws/night", night.endpoint)
-app.mount("/static", StaticFiles(directory=str(WEB)), name="static")
 if (PREVIEW / "index.html").is_file():
     app.mount("/preview", StaticFiles(directory=PREVIEW, html=True), name="preview")
 
@@ -306,12 +303,12 @@ class GameSettings(BaseModel):
 
 @app.get("/", response_class=HTMLResponse)
 def index():
-    html = (WEB / "index.html").read_text(encoding="utf-8")
-    for name in ("style.css", "app.js"):
-        version = hashlib.sha256((WEB / name).read_bytes()).hexdigest()[:16]
-        path = f"/static/{name}"
-        html = html.replace(f'{path}"', f'{path}?v={version}"')
-    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
+    # Both entry URLs share one Vite build. Serving in place preserves the
+    # room query and guest fragment without sending the fragment to the server.
+    entry = PREVIEW / "index.html"
+    if not entry.is_file():
+        return HTMLResponse("请先执行 npm --prefix frontend run build 并重启应用", status_code=503)
+    return HTMLResponse(entry.read_bytes(), headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/healthz")

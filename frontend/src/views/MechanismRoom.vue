@@ -11,7 +11,9 @@ import RoomChat from "../components/RoomChat.vue";
 import { chatColor } from "../lib/chatColor";
 import DeductionTable from "./DeductionTable.vue";
 import type { GameState, MechanismState, PreviousRoundPrivate } from "../types/game";
-import { send, setDeductionTable } from "../store";
+import { openDesk } from "../lib/desk";
+import MyQuestions from '../components/MyQuestions.vue'
+import { S, toast, reviewAnswer, setGuestsAllowed, copyInvite, send, setDeductionTable } from "../store";
 
 const props = defineProps<{
   state: GameState & { mechanism: MechanismState };
@@ -32,6 +34,13 @@ const chosen = computed(() => scene.value.cases.find(item => item.id === caseId.
 const onlineCount = computed(() => props.state.players.filter(player => player.online).length);
 const timeline = ref([...scene.value.timeline]);
 const draft = ref("");
+const retry=ref<any>()
+function restoreQuestion(q:any){
+ if(draft.value.trim())return toast("请先处理输入框里的草稿")
+ retry.value=q
+ reference.value=q.reply||undefined
+ draft.value=q.text
+}
 const reference = ref<{ seq: number; text: string }>();
 const waiting = computed(() => scene.value.pending.includes(props.me));
 const tableOpen = computed(() => props.state.table?.members.includes(props.me) ?? false);
@@ -45,7 +54,8 @@ function action(name: string, extra = {}) {
 function submit(name: "ask" | "talk" | "submit") {
   const text = draft.value.trim();
   if ((!text && (name !== "submit" || scene.value.explain_ending)) || text.length > (name === "submit" ? 650 : 400)) return;
-  if (action(name, { text, reply_to: reference.value?.seq })) {
+  if (action(name, { text, reply_to: reference.value?.seq, retry_id:name==="ask"&&retry.value?.text===text?retry.value.id:undefined })) {
+    retry.value=undefined
     draft.value = "";
     reference.value = undefined;
   }
@@ -66,6 +76,11 @@ function move(index: number, by: number) {
         @click="setDeductionTable(!tableOpen)">
         {{ tableOpen ? "收起推理桌" : "推理桌" }}
       </button>
+      <button class="btn" v-if="state.phase==='lobby'&&S.room?.can_manage" @click="openDesk('机制创作')">机制创作</button>
+      <template v-if="S.room?.can_manage && state.phase==='lobby'">
+        <button class="btn" @click="setGuestsAllowed(!S.guestsAllowed)">{{S.guestsAllowed?'关闭访客':'允许访客'}}</button>
+        <button class="btn" @click="copyInvite">复制邀请</button>
+      </template>
       <button class="btn" @click="emit('leave')">退出房间</button>
       <p class="mechanism-seats">
         <span v-for="player in state.players.filter(player => player.online)" :key="player.id">
@@ -166,10 +181,12 @@ function move(index: number, by: number) {
 
       <section class="panel card discussion">
         <h2>调查记录</h2>
+        <MyQuestions :can-retry="canAct" @retry="restoreQuestion"/>
         <ul class="feed">
           <li v-for="item in history" :key="item.seq" :class="{ 'chat-bubble': !!item.pid, own: item.pid === me }"
             :style="chatColor(item.chat_color)">
             <b>{{ item.name || "系统" }}</b><p>{{ item.text }}</p>
+            <button v-if="canAct && item.reviewable && (!item.review||item.review==='failed')" class="btn" @click="reviewAnswer(item.seq)">复核</button>
             <button v-if="canAct && item.kind === 'mechanism_line'" class="btn"
               @click="reference = { seq: item.seq, text: item.text ?? '' }">引用</button>
           </li>
@@ -197,7 +214,7 @@ function move(index: number, by: number) {
 .mechanism-seats { display: flex; flex: 0 0 100%; flex-wrap: wrap; gap: 8px 12px; }
 .mechanism-seats > span { display: inline-flex; align-items: center; gap: 5px; }
 .mechanism-seats .avatar { width: 24px; height: 24px; }
-.mechanism { min-height: 100vh; padding: 0 clamp(12px, 4vw, 48px) 24px; background: #0c1012 url("../assets/room-backdrop.png") center / cover fixed; }
+.mechanism { min-height: 100vh; padding: 0 clamp(12px, 4vw, 48px) 24px; background: var(--room-light); }
 .top { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 0; }
 .top > span { flex: 1; color: var(--text-dim); }
 .layout { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 16px; }

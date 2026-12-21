@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import {openDesk} from '../lib/desk'
+import {copyInvite} from '../store'
 import SoupVote from "../components/SoupVote.vue";
 import CausalReview from "../components/CausalReview.vue";
 import ExplorationReview from "../components/ExplorationReview.vue";
@@ -13,7 +15,7 @@ import RoomChat from "../components/RoomChat.vue";
 import HostPersonaPicker from "../components/HostPersonaPicker.vue";
 import { DEFAULT_PERSONA, personaById } from "../components/hostPersonas";
 import { loadRoomPuzzles, S, toast } from "../store";
-import { request } from "../entry";
+
 import { surfaceLines, surfaceText } from "../lib/format";
 import type { GameState, Me, PreviousRoundPrivate, RoomPublic, RoomSettingsUpdate } from "../types/game";
 
@@ -48,7 +50,8 @@ const initial = new URLSearchParams(location.search).get('game') || 'all'
 const filter = ref(['清汤','黑汤','adult'].includes(initial) ? initial : 'all')
 const filters = {all:'全部', 清汤:'清汤', 红汤:'红汤', 黑汤:'黑汤', adult:'18+ 现场', scene:'全屏现场', film:'只看现场回放'}
 const voteTitleFor = (id?: string) => S.puzzles.find(item => item.id === id)?.title;
-const voteCards = computed(() => S.puzzles.filter(item => item.votable && (filter.value === "all" || (filter.value === "scene" ? item.has_scene : filter.value === 'film' ? item.has_film :
+const search=ref(""), difficulty=ref("")
+const voteCards = computed(() => S.puzzles.filter(item => item.votable && (!difficulty.value || difficulty.value===item.difficulty) && [item.title,item.series].join(" ").includes(search.value.trim()) && (filter.value === "all" || (filter.value === "scene" ? item.has_scene : filter.value === 'film' ? item.has_film :
     filter.value === 'adult' ? item.adult && item.has_scene : !item.adult && item.tone === filter.value)))
   .sort((a, b) => (b.quality_score ?? 0) - (a.quality_score ?? 0)));
 const mine = computed(() => S.puzzles.filter(item => item.source === "custom" && item.mine));
@@ -139,16 +142,6 @@ function vote() {
   emit("vote", id);
 }
 
-async function invite() {
-  try {
-    const data = await request<{ invite: string }>(`/api/rooms/${props.room.code}/guest-invite`, undefined, S.token);
-    const url = `${location.origin}/preview/?room=${props.room.code}` + (data.invite ? `#guest=${data.invite}` : "");
-    await navigator.clipboard.writeText(url);
-    toast("邀请链接已复制");
-  } catch (e) {
-    toast(e instanceof Error ? e.message : "邀请链接生成失败");
-  }
-}
 </script>
 
 <template>
@@ -166,7 +159,11 @@ async function invite() {
           </div>
         </div>
         <nav class="quick">
-          <a class="qlink" href="/"><Icon name="help" :size="15" /> 经典界面</a>
+          <template v-if="!S.guest">
+            <button class="qlink" @click="openDesk('创作')">创作</button>
+            <button class="qlink" @click="openDesk('好友')">好友</button>
+            <button class="qlink" @click="openDesk('账号与反馈')">反馈</button>
+          </template>
         </nav>
         <div class="me">
           <PlayerAvatar :name="me.name" :url="ownSeat?.avatar_url" :guest="ownSeat?.guest" />
@@ -190,7 +187,8 @@ async function invite() {
                 <span v-if="p.id === state.host" class="crown"><Icon name="crown" :size="10" /></span>
               </div>
               <div class="who">
-                <b>{{ p.name }}</b>
+                <button v-if="!p.guest&&!S.guest" @click="openDesk('玩家档案',p)">{{ p.name }}</button><b v-else>{{p.name}}</b>
+
                 <span v-if="p.id === state.host" class="tag wine">房主</span>
                 <span v-if="!p.online" class="tag mute">离线</span>
               </div>
@@ -329,7 +327,7 @@ async function invite() {
           <div class="panel-head"><Icon name="sliders" :size="15" /> 房间控制</div>
 
           <div class="rows">
-            <button v-if="room.can_manage" class="row" @click="invite">
+            <button v-if="room.can_manage" class="row" @click="copyInvite">
               <Icon name="users" :size="16" />
               <span class="row-main"><b>邀请好友</b><em>复制房间链接</em></span>
               <Icon name="chevronRight" :size="15" class="dim" />
@@ -369,7 +367,7 @@ async function invite() {
     <div v-if="pickerOpen" class="modal" @click.self="pickerOpen = false">
       <div class="modal-card wide">
         <header>
-          <h3>选一碗汤</h3>
+          <input class="soup-search" v-model="search" type="search" placeholder="搜索汤名" aria-label="搜索汤名">
           <button v-for="(label,f) in filters" :key="f" type="button" class="btn film-only" :aria-pressed="filter===f"
             @click="filter=f; hovering=null">{{ label }}</button>
           <span class="pick-count">{{ voteCards.length }} 碗可投</span>
@@ -378,6 +376,7 @@ async function invite() {
 
         <div class="pick-body">
           <ul class="picklist" @mouseleave="hovering = null">
+            <li class="levels"><button v-for="d in ['','浅','中','深']" :key="d" class="btn" :aria-pressed="difficulty===d" @click="difficulty=d;hovering=null">{{d?d+'汤':'全部难度'}}</button></li>
             <li
               v-for="item in voteCards" :key="item.id"
               :class="{ on: item.id === card?.id, hover: hovering?.id === item.id }"
@@ -430,6 +429,10 @@ async function invite() {
 </template>
 
 <style scoped>
+.picklist li.levels{display:flex;gap:8px;position:sticky;top:0;background:#171c20;z-index:1}
+.levels button{padding:4px 10px;font-size:13px}
+.levels button[aria-pressed=true]{border-color:#c7965e;color:#ffd399}
+.soup-search{width:112px;color:inherit;background:#11181b;border:1px solid #ffffff26;padding:6px;border-radius:6px}
 .cover-settings { padding: 12px 16px; }
 .cover-settings summary { cursor: pointer; }
 .cover-fields { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; padding-top: 10px; }
@@ -443,7 +446,7 @@ async function invite() {
 .scene {
   position: relative;
   min-height: 100vh;
-  background: #07090a url("../assets/room-backdrop.png") center / cover no-repeat;
+  background: var(--room-light);
   overflow: hidden;
 }
 /* 台灯暖光：浮在最上层但不挡交互，给整屏一点"桌面被照亮"的温度 */
@@ -728,7 +731,7 @@ legend { font-size: 11px; color: var(--text-mute); display: flex; align-items: c
 .modal { position: fixed; inset: 0; z-index: 130; display: grid; place-items: center; background: rgba(4,5,6,.74); backdrop-filter: blur(4px); }
 .modal-card { width: 420px; max-height: 70vh; display: flex; flex-direction: column; background: #12171a; border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: 0 30px 70px rgba(0,0,0,.7); }
 .modal-card.wide { width: min(900px, 94vw); max-height: 78vh; }
-.modal-card header { display: flex; align-items: center; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+.modal-card header { display: flex; flex-wrap:wrap; row-gap:6px; align-items: center; padding: 14px 18px; border-bottom: 1px solid var(--line); }
 .modal-card h3 { font-size: 15px; color: #eee5d6; letter-spacing: .08em; }
 .pick-count { margin-left: 10px; font-size: 11px; color: var(--text-mute); }
 .modal-card .close { margin-left: auto; color: var(--text-mute); }
