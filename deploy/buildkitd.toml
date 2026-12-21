@@ -1,0 +1,7 @@
+# Private worker. Decimal bytes, matching buildx prune.
+[worker.oci]
+  gc = true
+  [[worker.oci.gcpolicy]]
+    all = true
+    reservedSpace = "100MB"
+    maxUsedSpace = 5000000000

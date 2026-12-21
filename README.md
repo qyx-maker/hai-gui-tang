@@ -62,5 +62,5 @@ test -f .env || cp .env.example .env
 ## 文档
 
 - **玩家** · [玩法、计分与复盘](docs/PLAY.md) · [机制汤创作](docs/MECHANISM-SOUP.md#网站内创作机制汤)
-- **管理** · [本地配置与账号管理](docs/LOCAL-SETUP.md) · [题库质量验收](server/PUZZLE-STANDARD.md#库存验收与发布) · [部署与回滚](docs/DEPLOY_ROCKY.md)
+- **管理** · [本地配置与账号管理](docs/LOCAL-SETUP.md) · [题库质量验收](server/PUZZLE-STANDARD.md#库存验收与发布) · [部署与自动回滚](docs/DEPLOY_ROCKY.md)（保留两版，独立构建缓存目标 5 GB）
 - **开发** · [新版前端交接](docs/UI-V2-HANDOFF.md) · [项目交接](docs/HANDOFF.md) · [路线图](docs/ROADMAP.md) · [开发日志](docs/DEVLOG.md)
