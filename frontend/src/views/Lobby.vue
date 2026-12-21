@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { openDesk, api } from '../lib/desk'
 import PlayerAvatar from '../components/PlayerAvatar.vue'
 import PuzzleCover from '../components/PuzzleCover.vue'
 import { pictureUpload } from '../lib/pictureUpload'
@@ -14,22 +15,25 @@ const recommendations = ref<Array<PuzzleCard & { quality_score: number; rating: 
 const recommendationStatus = ref("正在读取…")
 const keyword = ref('')
 const newRoom = ref('')
+const mode=ref('classic'), secret=ref(''), creating=ref(false)
 async function createRoom() {
-  if (!newRoom.value.trim()) return
+  if (loading.value || !newRoom.value.trim()) return
+  creating.value=true
   try {
-    const result = await request<{room:{code:string}}>('/api/rooms', {name:newRoom.value.trim()}, S.token)
+    const result = await request<{room:{code:string}}>('/api/rooms', {name:newRoom.value.trim(),mode:mode.value,password:secret.value}, S.token)
     await loadRooms()
-    await go(result.room.code, '')
-  } catch (e) { toast(e instanceof Error ? e.message : '建房失败') }
+    creating.value=false
+    await go(result.room.code, secret.value)
+  } catch (e) { toast(e instanceof Error ? e.message : '建房失败') } finally {creating.value=false}
 }
 const joinCode = ref('')
 const joinPassword = ref('')
 const pendingRoom = ref<any>(null)
 const password = ref('')
-const loading = computed(() => S.busy)
+const loading = computed(() => S.busy || creating.value)
 
 onMounted(async () => {
-  if (!S.rooms.length) loadRooms()
+  if (!S.rooms.length && !S.guest) loadRooms()
   if (S.guest) return
   try {
     recommendations.value = (await request<{ puzzles: typeof recommendations.value }>(
@@ -48,11 +52,16 @@ const rooms = computed(() =>
   })
 )
 
-const last = readLastRoomPublic()
+const last = computed(()=>S.passwordRoom ? null : readLastRoomPublic())
+watch(()=>S.passwordRoom,code=>{
+  if(!code)return
+  pendingRoom.value={name:'房间 '+code,code}
+  password.value=''
+},{immediate:true})
 
 async function open(room: any) {
   if (loading.value || room.status !== 'active') return
-  if (room.has_password && room.code !== last?.code) {
+  if (room.has_password && room.code !== last.value?.code) {
     pendingRoom.value = room
     password.value = ''
     return
@@ -64,7 +73,7 @@ async function go(code: string, pwd: string) {
   code = code.trim().toLowerCase()
   if (!code || loading.value) return
   pendingRoom.value = null
-  await enterRoom(code, pwd, code === last?.code ? last.proof : '')
+  await enterRoom(code, pwd, !pwd && code === last.value?.code ? last.value.proof : '')
 }
 
 async function submitPassword() {
@@ -99,7 +108,8 @@ async function changeAvatar(event: Event) {
   }
 }
 
-function logout() {
+async function logout() {
+  try {await api('logout',{})}catch(e){toast((e as Error).message);return}
   localStorage.removeItem('hgt.token')
   location.assign('/preview/')
 }
@@ -113,7 +123,7 @@ function logout() {
         <BrandMark />
         <div class="title">
           <h2>房间大厅</h2>
-          <p>加入一间推理室，或回到上次的桌子</p>
+          <p>创建房间，或用朋友分享的房间码加入</p>
         </div>
         <a class="btn" v-if="S.me && !S.guest" href="/preview/?game=night">夜班总机　18+</a>
         <div class="me">
@@ -129,6 +139,11 @@ function logout() {
         </div>
       </header>
 
+      <nav class="desk-nav" v-if="S.me && !S.guest">
+        <button v-for="page in (['练习与汤库','我的档案','好友','账号与反馈'] as const)" :key="page" class="btn" @click="openDesk(page)">{{page}}</button>
+        <button class="btn" @click="$emit('quality')">盲测与验收</button>
+        <button v-if="S.me.role==='admin'" class="btn btn-primary" @click="openDesk('管理')">管理</button>
+      </nav>
       <div class="grid">
         <section class="panel list">
           <div class="panel-head">
@@ -164,24 +179,30 @@ function logout() {
                   <span>{{ r.online }} 人在线</span>
                 </div>
               </div>
+              <button v-if="r.can_manage" class="btn" @click.stop="openDesk('房间设置',r)">设置</button>
               <button class="btn enter" :disabled="loading || r.status !== 'active'" @click.stop="open(r)">
                 加入 <Icon name="chevronRight" :size="13" />
               </button>
             </li>
           </ul>
 
-          <div v-else class="empty">
-            <Icon name="door" :size="26" />
-            <p>还没有可加入的房间</p>
+          <div v-else-if="keyword" class="empty">没有找到对应的房间 <button class="btn" @click="keyword=''">清空搜索</button></div>
+          <div v-else class="empty first">
+            <Icon name="door" :size="34" />
+            <h3>今晚，从哪一碗开始？</h3>
+            <p>独自推理可直接练习。和朋友一起玩，在右侧建房或输入房间码。</p>
+            <button class="btn btn-primary" @click="openDesk('练习与汤库')">选择练习汤　→</button>
           </div>
         </section>
 
         <aside class="side">
           <form class="panel join" @submit.prevent="createRoom">
-            <div class="panel-head">创建普通房间</div>
+            <div class="panel-head">创建房间</div>
             <div class="join-body">
               <div class="field"><input v-model="newRoom" maxlength="20" placeholder="房间名" required /></div>
-              <button class="btn wide" :disabled="loading || !newRoom.trim()">创建并进入</button>
+              <select class="field" v-model="mode" aria-label="房间模式"><option value="classic">普通汤</option><option value="guided">新人路线</option><option value="mechanism">机制汤</option></select>
+              <div class="field"><input type="password" v-model="secret" placeholder="设置口令（可选）" autocomplete="new-password" /></div>
+              <button class="btn wide btn-primary" :disabled="loading || !newRoom.trim()">创建并进入</button>
             </div>
           </form>
           <section class="panel join">
@@ -202,7 +223,7 @@ function logout() {
           </section>
 
           <section v-if="last" class="panel back">
-            <div class="panel-head"><Icon name="refresh" :size="14" /> 上次的桌子</div>
+            <div class="panel-head"><Icon name="refresh" :size="14" /> 上次的房间</div>
             <div class="back-body">
               <p>{{ last.name }}</p>
               <button class="btn wide" @click="go(last.code, '')" :disabled="loading">回到 {{ last.code }}</button>
@@ -219,16 +240,7 @@ function logout() {
               </li>
             </ul>
             <ul v-else><li>{{ recommendationStatus }}</li></ul>
-            <button class="btn wide ghost" @click="$emit('quality')">独立盲测与题库验收</button>
-          </section>
-          <section class="panel note">
-            <div class="panel-head"><Icon name="book" :size="14" /> 还没搬过来的</div>
-            <ul>
-              <li>创建其他模式 / 提交新汤</li>
-              <li>汤库与个人档案</li>
-              <li>管理后台</li>
-            </ul>
-            <a class="btn wide ghost" href="/">打开经典界面</a>
+
           </section>
         </aside>
       </div>
@@ -255,7 +267,7 @@ function logout() {
 .recommended-cover { height: 76px !important; margin-bottom: 7px; border-radius: 4px; }
 .scene {
   position: relative; min-height: 100vh;
-  background: #07090a url('../assets/room-backdrop.png') center / cover no-repeat;
+  background: var(--room-light);
   overflow: hidden;
 }
 .vignette {
@@ -310,7 +322,16 @@ function logout() {
 }
 .empty .btn { padding: 8px 16px; font-size: 12px; }
 
-.side { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+.first{background:radial-gradient(ellipse,#b8804012,transparent 66%);text-align:center;padding:28px}
+.first h3{font:24px var(--serif);color:var(--bone);letter-spacing:.05em}
+.first p{max-width:345px;line-height:1.9;color:#c6bbab;font-size:14px}
+.first button{margin-top:14px}
+.desk-nav .btn{padding:8px 15px;font-size:14px}
+.desk-nav{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+.desk-nav button.btn-primary{margin-left:auto}
+.side>.panel{flex:none}
+.side select{color:#e8dac6;background:#13181c;padding:9px 12px}
+.side { overflow:auto; display: flex; flex-direction: column; gap: 14px; min-height: 0; }
 .join-body { padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 9px; }
 .btn.wide { padding: 10px; font-size: 12.5px; }
 .back-body { padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 9px; }

@@ -4,12 +4,12 @@
  */
 import { computed, reactive } from 'vue'
 import { GameSocket } from './lib/ws'
-import { request } from './entry'
+import { request, RequestError } from './entry'
 import type { CausalEdit, PrankCue, PrankDefense, RoomSettingsUpdate, TableSlap } from './types/game'
 
 export type View = 'boot' | 'login' | 'lobby' | 'room'
 
-const LAST_ROOM = 'hgt.lastRoom'
+function roomKey(){return 'hgt.last-room.'+S.me?.id.replace(/^u/,'')}
 const TABLE_ROUND = 'hgt.tableRound'
 
 export const S = reactive({
@@ -23,6 +23,7 @@ export const S = reactive({
   priv: {} as any,
   puzzles: [] as any[],
   rooms: [] as any[],
+  passwordRoom: '',
   guestsAllowed: false,
   online: false,
   busy: false,
@@ -51,6 +52,7 @@ export const asksLeft = computed(() => S.priv?.asks_available ?? null)
 /* ------------------------------- 启动 ------------------------------- */
 
 export async function boot() {
+  S.notice = ""
   S.guest = readGuest()
   const room = new URLSearchParams(location.search).get('room')?.trim().toLowerCase()
   const token = localStorage.getItem('hgt.token')
@@ -61,14 +63,17 @@ export async function boot() {
     return
   }
   if (S.guest) {
-    S.view = 'lobby'
     await enterRoom(S.guest.code)
     return
   }
   try {
     const me = await request<{ id: number; username: string; role: string; avatar_url?: string | null }>('/api/me', undefined, S.token)
     S.me = { id: 'u' + me.id, name: me.username, role: me.role, avatar_url: me.avatar_url }
-  } catch {
+  } catch (e) {
+    if(!(e instanceof RequestError) || e.status!==401){
+      S.notice='未能恢复登录状态，请检查网络后重试。'
+      return
+    }
     localStorage.removeItem('hgt.token')
     S.token = ''
     S.view = 'login'
@@ -78,14 +83,16 @@ export async function boot() {
     S.view = 'lobby'
     return
   }
+  // Adopt the previous Vue session once, then use the same account key as web.
+  const oldRoom=localStorage.getItem('hgt.lastRoom')
+  if(oldRoom&&!readLastRoom() && !room)localStorage.setItem(roomKey(),oldRoom)
+  localStorage.removeItem('hgt.lastRoom')
   const remembered = readLastRoom()
   if (room) {
-    S.view = 'lobby'
     await enterRoom(room, '', remembered?.code === room ? remembered.proof : '')
     return
   }
   if (remembered) {
-    S.view = 'lobby'
     await enterRoom(remembered.code, '', remembered.proof)
     return
   }
@@ -104,7 +111,7 @@ function readGuest() {
 
 function readLastRoom(): { code: string; name: string; proof: string } | null {
   try {
-    const raw = localStorage.getItem(LAST_ROOM)
+    const raw = localStorage.getItem(roomKey())
     if (!raw) return null
     const data = JSON.parse(raw)
     return data?.code ? { code: data.code, name: data.name || data.code, proof: data.proof || '' } : null
@@ -115,7 +122,7 @@ function readLastRoom(): { code: string; name: string; proof: string } | null {
 
 export function rememberRoom(code: string, name: string, proof: string) {
   if (S.guest) return
-  localStorage.setItem(LAST_ROOM, JSON.stringify({ code, name, proof }))
+  localStorage.setItem(roomKey(), JSON.stringify({ code, name, proof }))
 }
 
 export function readLastRoomPublic() {
@@ -123,7 +130,7 @@ export function readLastRoomPublic() {
 }
 
 export function forgetRoom() {
-  localStorage.removeItem(LAST_ROOM)
+  localStorage.removeItem(roomKey())
 }
 
 /* ------------------------------- 大厅 ------------------------------- */
@@ -139,13 +146,18 @@ export async function loadRooms() {
 
 /* ------------------------------- 连接 ------------------------------- */
 
-export async function enterRoom(code: string, password = '', proof = '') {
+export async function enterRoom(code: string, password = '', proof = '', tutorial = '') {
   closeSocket()
   S.busy = true
   S.guestsAllowed = false
+  S.passwordRoom = ''
   S.notice = ''
   const ws = new GameSocket(S.token, {
-    onMessage: onMessage,
+    onMessage(msg){
+      if(msg.type==='error' && msg.code==='room_password' && !S.guest)S.passwordRoom=code
+      if(msg.type==='error' && !S.room && !tutorial && !S.guest && readLastRoom()?.code===code)forgetRoom()
+      onMessage(msg)
+    },
     onOpen: () => {
       S.notice = ''
     },
@@ -171,7 +183,7 @@ export async function enterRoom(code: string, password = '', proof = '') {
         S.notice = '连接中断，正在重连…'
       }
     },
-  }, { type: 'enter', room: code, password, resume: proof })
+  }, tutorial ? {type:'tutorial',puzzle_id:tutorial} : { type: 'enter', room: code, password, resume: proof })
   socket = ws
   ws.connect()
 }
@@ -250,6 +262,7 @@ function onMessage(msg: any) {
           S.view = 'login'
         } else {
           S.view = 'lobby'
+          loadRooms()
         }
       }
       toast(msg.message || '操作失败')
@@ -284,6 +297,7 @@ export function leaveToLobby() {
   forgetRoom()
   sessionStorage.removeItem(TABLE_ROUND)
   S.room = null
+  S.puzzles = []
   S.state = null
   S.priv = {}
   S.prankCues = []
@@ -479,4 +493,17 @@ export async function loadRoomPuzzles(code: string) {
   } catch (e) {
     toast(e instanceof Error ? e.message : '汤库加载失败')
   }
+}
+
+
+export async function copyInvite(){
+  const room=S.room
+  if(!room?.can_manage)return
+  try{
+    const {invite}=await request<{invite:string|null}>('/api/rooms/'+room.code+'/guest-invite',undefined,S.token)
+    if(S.room!==room)return
+    const url=location.origin+'/preview/?room='+room.code+(invite?'#guest='+invite:'')
+    try{await navigator.clipboard.writeText(url);toast('邀请链接已复制')}
+    catch{window.prompt('复制邀请链接，仅分享给同伴',url)}
+  }catch(e){toast((e as Error).message)}
 }

@@ -17,10 +17,6 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY server ./server
-COPY web ./web
-
-# 新版桌面端（Vue + Vite）。app.py 只在 dist/index.html 存在时才挂 /preview，
-# 所以这一行缺失时新版页面是 404、旧界面 / 照常——不会把线上搞挂。
 COPY --from=web /build/dist ./frontend/dist
 
 EXPOSE 8000

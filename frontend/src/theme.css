@@ -1,4 +1,5 @@
 :root {
+  --room-light: radial-gradient(ellipse at 16% 12%, #392b21, transparent 46%), radial-gradient(ellipse at 90% 75%, #193039, transparent 56%), #0c1013;
   color-scheme: dark;
   --coal: #0b0d0f;
   --ink: #13181c;
@@ -47,6 +48,7 @@ a { color: inherit; }
   position: absolute;
   inset: 0 auto 0 0;
   width: auto;
+  /* Keep only the lamp and window. The right half contains a mock sign-in panel. */
   min-width: 185%;
   height: 100%;
   object-fit: cover;
@@ -69,17 +71,6 @@ a { color: inherit; }
   padding-left: clamp(20px, 3vw, 52px);
 }
 
-.classic-link {
-  position: absolute;
-  top: 24px;
-  right: clamp(20px, 4vw, 64px);
-  padding: 8px 0;
-  color: var(--muted);
-  text-decoration: none;
-  font-size: .875rem;
-}
-.classic-link span { padding-left: 4px; color: var(--lamp); }
-.classic-link:hover { color: var(--bone); }
 
 .entry-panel {
   width: min(100%, 448px);
@@ -232,13 +223,6 @@ a { color: inherit; }
   .entry-scene-image { object-position: left 64%; }
   .entry-scene::after { background: linear-gradient(0deg, var(--coal), transparent 70%); }
   .entry-content { padding: 0; }
-  .classic-link {
-    top: 12px;
-    right: 16px;
-    padding: 7px 10px;
-    border-radius: 5px;
-    background: #101214d9;
-  }
   .identity { padding-block: 25px 20px; }
   .identity p { margin-top: 10px; }
   .entry-heading { margin-block: 15px; }

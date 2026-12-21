@@ -137,7 +137,7 @@
   返回 `ready=false + questions`。追问只一轮，简短带选项。
 - 作者可选完整导入或灵感创作。完整导入保留原文，可手填或提取必解点。灵感创作可混写并选定发展方向，再让模型补全。反转和隐藏信息只在授权的创作详情返回，玩家通关或主动结束个人推理时，汤底通过 `private.reveal` 发给本人。
 - 想法按轮次保存在玩家内存态。公共快照只有明确公开的版本，私有快照含本人的版本历史。提交不进入聊天、模型上下文、用量或积分。
-- 经典界面「提交新汤 → 灵感创作 → 补全故事并试推」调用 `POST /api/puzzles/analyze`。可选 `target_difficulty` 为浅、中、深，省略或留空由模型决定。单人基准为 8、12、18 问，仍可调节。新稿使用[海龟汤创作与验收标准](../server/PUZZLE-STANDARD.md)的创作部分。深汤补全要求 2–3 个必解点。完整导入用 `preserve_text=true`，只提取判分依据，深汤允许 1–3 个必解点，其他难度 1–2 个。
+- 普通房「创作 → 补全故事并试推」调用 `POST /api/puzzles/analyze`。可选 `target_difficulty` 为浅、中、深，省略或留空由模型决定。单人基准为 8、12、18 问，仍可调节。新稿使用[海龟汤创作与验收标准](../server/PUZZLE-STANDARD.md)的创作部分。深汤补全要求 2–3 个必解点。完整导入用 `preserve_text=true`，只提取判分依据，深汤允许 1–3 个必解点，其他难度 1–2 个。
 - 灵感初稿先做结构检查，再由同一模型在新请求中读稿、找竞争解、模拟是非问答。服务端核对原文、问答所映射的事实、必解点覆盖和反证编号。深汤还要从至少两处不同原文起问，共查出至少三项事实。首次失败带退稿意见改写一次，仍需通过复查。一次补全最多四次请求，共用 `HAIGUITANG_TIMEOUT` 的时间预算。各次返回的 token 用量合并为一条 `analyze` 记录，记录不含草稿。
 - 作者设定冲突返回 `ready=false` 与单个 `questions` 问题。复查未通过返回 `ready=false` 和 `feedback`，均不替换现稿。成功返回 `draft` 和独立的 `trial` 试推记录。试推读过汤底，不能替代盲测和真人审核。记录只在本次创作页展示，改稿后隐藏，不保存到题库或房间。
 - **本人累计确认必解点才自动通关**。模型可返回已经公开的事实 ID，服务端区分个人与全房进度。内置汤由 `puzzles.completion_keys()` 补充必解点；旧自定义汤没有必解点时沿用全部事实。
@@ -209,7 +209,7 @@ server/library.py  正式原创题种子
 server/mechanism.py 机制房状态机和证物
 server/mechanism_cases.py 内置机制汤和导入校验
 server/config.py   配置：环境变量 + 项目内 .env
-web/               前端（index.html / app.js / style.css）
+frontend/          Vue 客户端、构建和浏览器资源
 smoke.py           离线自检；--llm 时真调一次
 tools/             认证测试、多人联机测试、headless 浏览器驱动、密钥扫描
 docs/              想法、日志、路线图
@@ -230,8 +230,7 @@ python3 tools/multiplayer_test.py   # 自起临时服务和临时库，使用模
 python3 tools/check_secrets.py      # 提交前扫密钥和本机路径
 ```
 
-前端改动另外跑浏览器路径（`tools/cdp_auth.py` / `cdp_drive.py` / `cdp_back.py` / `cdp_leaving.py`，
-需 `--remote-debugging-port=9222` 的 headless Chrome），或手动点一遍。
+前端改动先构建，再用 Playwright 和本机 Chrome 运行 `python tools/check_vue.py`。仅用临时 SQLite 和模拟判答。
 
 **只改 prompt 也算改逻辑**，必须跑 `--llm` 那档。
 

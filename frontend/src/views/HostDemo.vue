@@ -99,7 +99,7 @@ function trigger() {
   min-height: 100vh;
   padding: 18px 24px 32px;
   color: var(--text);
-  background: #07090a url("../assets/room-backdrop.png") center / cover fixed no-repeat;
+  background: var(--room-light);
 }
 
 .hd-scene::before {

@@ -1,10 +1,27 @@
 <script setup lang="ts">
-import { defineAsyncComponent, computed, onMounted, ref } from 'vue'
+import { defineAsyncComponent, computed, onMounted, ref, watch } from 'vue'
 import {
   S, boot, phase, leaveRoom, talk, ask, guess, useHint, endRound,
   setReady, setSettings, setGuestsAllowed, reviewAnswer, groupAnswer, submitTheory, concludeTheory, watchRound, unwatch,
   washPrank, send, replyGroupAnswer,
 } from './store'
+import { desk } from './lib/desk'
+const PlayerDesk = defineAsyncComponent(() => import('./views/PlayerDesk.vue'))
+watch([()=>S.view,()=>S.state?.round_id,()=>S.entryConsent?.id,()=>S.state?.consent?.id],()=>{desk.value=undefined})
+watch(()=>S.me?.id, (id,_,cleanup)=>{
+  if(!id || S.guest || !S.token)return
+  let socket:WebSocket, timer:number, stopped=false
+  function connect(){
+    socket=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws/presence?token='+encodeURIComponent(S.token))
+    socket.onclose=({code})=>{
+      if(stopped)return
+      if(code===4401){localStorage.removeItem('hgt.token'); location.replace('/preview/');return}
+      timer=window.setTimeout(connect,5000)
+    }
+  }
+  connect()
+  cleanup(()=>{stopped=true;clearTimeout(timer);socket.close()})
+})
 import LoginView from './LoginView.vue'
 import ContentConsent from './components/ContentConsent.vue'
 import Lobby from './views/Lobby.vue'
@@ -49,17 +66,18 @@ function vote(puzzleId: string) {
 
 <template>
   <ContentConsent v-if="S.entryConsent" :key="S.entryConsent.id" :proposal="S.entryConsent" />
-  <div v-if="S.view === 'boot'" class="boot">
+  <div v-if="S.view === 'boot' || (S.view==='room' && !S.state)" class="boot">
     <span class="mark">海龟汤</span>
-    <p>正在回到推理室…</p>
-    <a href="/">用经典界面打开</a>
+    <p role="status">{{S.notice||'正在回到推理室…'}}</p>
+    <button class="btn" v-if="S.notice" @click="boot">重试</button>
+
   </div>
 
   <LoginView v-else-if="S.view === 'login'" />
 
   <Night v-else-if="hospital && S.me && !S.guest && S.view === 'lobby'" :token="S.token" />
   <QualityDesk v-else-if="S.view === 'lobby' && qualityOpen && !S.guest" @close="qualityOpen = false" />
-  <Lobby v-else-if="S.view === 'lobby' || !S.state" @quality="qualityOpen = true" />
+  <Lobby v-else-if="S.view === 'lobby'" @quality="qualityOpen = true" />
 
   <template v-else>
     <ContentConsent v-if="S.state.consent" :key="S.state.consent.id" :proposal="S.state.consent" />
@@ -110,6 +128,7 @@ function vote(puzzleId: string) {
     />
   </template>
 
+  <PlayerDesk v-if="desk && S.me && !S.guest" :key="desk.page" />
   <transition name="fade">
     <div v-if="S.toastMsg" class="toast">{{ S.toastMsg }}</div>
   </transition>
@@ -119,11 +138,11 @@ function vote(puzzleId: string) {
 <style scoped>
 .boot {
   min-height: 100vh; display: grid; place-content: center; gap: 10px; text-align: center;
-  background: #07090a url('./assets/room-backdrop.png') center / cover no-repeat;
+  background: var(--room-light);
 }
 .mark { font-family: var(--font-display); font-size: 34px; letter-spacing: .2em; color: #f1e9dc; }
 .boot p { font-size: 12px; color: var(--text-mute); letter-spacing: .1em; }
-.boot a { font-size: 12px; color: var(--c-paper); text-decoration: underline; }
+
 
 .toast {
   position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%);

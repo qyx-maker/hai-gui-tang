@@ -142,7 +142,7 @@ onMounted(() => run("正在读取题库…", load));
             <template v-if="row.ai_reviewed"> · AI 已审</template>
           </span>
         </button>
-        <p v-if="!filtered.length">暂无匹配的题。房间投稿可在经典界面创建。</p>
+        <p v-if="!filtered.length">暂无匹配的题。请进入房间，在「创作」里投稿。</p>
       </aside>
 
       <div class="records">
@@ -208,7 +208,7 @@ onMounted(() => run("正在读取题库…", load));
 </template>
 
 <style scoped>
-.quality { min-height: 100vh; padding: 12px clamp(12px, 4vw, 48px) 32px; background: #101519 url("../assets/room-backdrop.png") center / cover fixed; }
+.quality { min-height: 100vh; padding: 12px clamp(12px, 4vw, 48px) 32px; background: var(--room-light); }
 header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 16px; }
 header h1 { flex: 1; font-size: 24px; }
 .quality-grid { max-width: 1300px; margin: auto; display: grid; grid-template-columns: minmax(220px, 1fr) minmax(0, 2.6fr); gap: 14px; }

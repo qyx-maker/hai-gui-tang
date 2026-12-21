@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
 import investigationRoom from './assets/investigation-room.png'
-import { classicHref, readInvitation, request, RequestError, type InvitationDetails } from './entry'
+import { readInvitation, request, RequestError, type InvitationDetails } from './entry'
 
 type Mode = 'login' | 'register' | 'guest'
 type Notice = { kind: 'error' | 'success', message: string }
 
 const choice = ref(new URLSearchParams(location.search).get('game') || 'all')
 const invitation = readInvitation()
-const legacy = classicHref(invitation)
+
 const previewHref = (inv: { code: string } | null) =>
   '/preview/' + (inv ? `?room=${inv.code}` : '?game=' + encodeURIComponent(choice.value))
 const mode = ref<Mode>('login')
@@ -111,7 +111,7 @@ onMounted(async () => {
     </div>
 
     <div class="entry-content">
-      <a class="classic-link" :href="legacy">返回经典界面 <span aria-hidden="true">↗</span></a>
+
 
       <section class="entry-panel" aria-labelledby="entry-title">
         <header class="identity">

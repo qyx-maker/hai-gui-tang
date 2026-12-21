@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """前后端协议漂移检查。
 
-后端在 main 上改协议，前端在 ui-desktop-v3 上跟。这个脚本只做静态比对：
+这个脚本只做静态比对：
   - 前端发出的 WS 消息，后端是否都认识
   - 后端接受的动作，前端有没有入口
   - 服务端广播的事件，前端有没有处理
@@ -25,7 +25,6 @@ EXPECTED_UNUSED = {
     "remove_guest": "不做移除访客，访客自行离开或到期",
     "resync": "重连走 enter",
     "reveal": "give_up 的兼容别名",
-    "give_up": "经典界面的个人结束操作",
 }
 
 
@@ -83,7 +82,10 @@ def server_events() -> set[str]:
 
 def frontend_events(sources: dict[Path, str]) -> set[str]:
     store = (TS / "store.ts").read_text(encoding="utf-8")
-    return set(re.findall(r"""case\s+["']([a-z][a-z0-9_]*)["']\s*:""", store))
+    events = set(re.findall(r"""case\s+["']([a-z][a-z0-9_]*)["']\s*:""", store))
+    if "msg?.type === 'pong'" in (TS / "lib/ws.ts").read_text(encoding="utf-8"):
+        events.add("pong")
+    return events
 
 
 def backend_routes() -> set[str]:
@@ -94,6 +96,8 @@ def backend_routes() -> set[str]:
 def frontend_paths(sources: dict[Path, str]) -> set[str]:
     paths: set[str] = set()
     for text in sources.values():
+        for raw in re.findall(r"""\bapi\(\s*['"]([a-z][\w/-]*)['"]""", text):
+            paths.add("/api/" + raw + ("*" if raw.endswith("/") else ""))
         for raw in re.findall(r"""["'`](/api/[^"'`]*)["'`]""", text):
             if raw.endswith("/") or raw.endswith("${"):
                 raw += "*"

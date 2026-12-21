@@ -13,14 +13,14 @@
 
 新增 4 碗强烈内容，沿用原有题目的 ID。启动按原规则刷新未被管理员改稿的内置题。七碗深汤使用全屏现场，另五碗保留四格回放。题文或判分关键内容与种子不符时停用对应交互。现场由 `server/scene.py` 分派。固定视角使用 `Investigation.vue` 或 `Afterdark.vue`。《空床费》使用 `server/ward.py`、`Ward.vue` 和 `frontend/src/lib/ward/`。前端增加 Three.js，按锁文件安装并重建即可，无新增数据库迁移或外部素材服务。回放服务端见 `server/film.py`，新版交互见 `FilmViewer.vue`，画面与音效见 `frontend/src/lib/` 中的 `nightScenes.ts`、`etching.ts`、`filmSound.ts`。[实机截图](UI-V2-HANDOFF.md#新版实机截图)
 
-经典创作页的试推由 `server/host.py` 和 `server/draft_review.py` 处理。[仓库技能](../skills/haiguitang/SKILL.md)供创作者使用，在线补全不依赖开发机的个人技能。真实模型的通过率、时延和陌生玩家盲测仍待记录。
+普通房创作页的试推由 `server/host.py` 和 `server/draft_review.py` 处理。[仓库技能](../skills/haiguitang/SKILL.md)供创作者使用，在线补全不依赖开发机的个人技能。真实模型的通过率、时延和陌生玩家盲测仍待记录。
 
 海龟汤 · 好友推理派对。朋友凭码或邀请链接加入房间，可以并行提问、共同交答，也能在机制房分头调查和分享证物。
 
-Docker 构建包含 Vue 新版 `/preview/`。建房后，全桌投票选汤、并行提问、查看调查记录并交答。普通汤和机制汤揭底后都能在原房续局。经典界面继续提供建房和后台等入口。
+Docker 构建包含 Vue 新版 `/preview/`。建房后，全桌投票选汤、并行提问、查看调查记录并交答。普通汤和机制汤揭底后都能在原房续局。根路径返回相同 Vue 页面，建房和后台在大厅。
 源码内置 52 碗正式原创汤，支持组合筛选系列、推理类型、汤色和难度。6 碗教程单独用于练习。玩家可以直接导入已有汤面、汤底，手填或请主持人提取通关点。灵感创作可先选方向，再把混写的草稿整理成汤面、汤底、反转和隐藏信息。
 
-所有参与者可以同时提问，主持人按返回顺序逐问作答并给提问者记分。大厅和局内均可提交反馈，管理员在管理面板查看。现有功能还包括好友申请与网页在线状态、新人三碗路线、调查记录、问答复核、投票续局、局末颁奖和可选音画氛围。历史部署见[开发日志](DEVLOG.md)。
+所有参与者可以同时提问，主持人按返回顺序逐问作答并给提问者记分。大厅和局内均可提交反馈，管理员在管理面板查看。现有功能还包括好友申请与网页在线状态、新人三碗路线、调查记录、问答复核、投票续局、局末颁奖和全屏现场。历史部署见[开发日志](DEVLOG.md)。
 
 ---
 
@@ -39,7 +39,7 @@ cp .env.example .env      # 填 HAIGUITANG_API_KEY，管理员密码可留空
 
 ### Rocky Linux 上运行 Docker Compose
 
-按 [Rocky Linux 部署手册](DEPLOY_ROCKY.md) 安装 Docker 和 Compose 插件。用户确认上线后，在服务器源码目录执行 `git pull --ff-only`，再运行 `bash deploy/manage.sh update`。脚本核验应用镜像及网页资源，保留 MySQL 数据和旧镜像。新版与经典版都通过现有站点端口访问。
+按 [Rocky Linux 部署手册](DEPLOY_ROCKY.md) 安装 Docker 和 Compose 插件。用户确认上线后，在服务器源码目录执行 `git pull --ff-only`，再运行 `bash deploy/manage.sh update`。脚本核验应用镜像及网页资源，保留 MySQL 数据和旧镜像。根路径与 `/preview/` 共用站点端口和同一份页面。
 
 ### 必须要知道的一条
 
@@ -93,11 +93,12 @@ server/
   puzzles.py      6 碗教程、分类和公开字段
   library.py      52 碗正式原创题，按 ID 同步，保留管理员编辑和下架状态
   config.py       环境变量 + 项目根 .env，密钥只从这里来
-web/
-  index.html      单页结构：登录 / 房间列表 / 自定义汤 / 玩家主页 / 游戏 / 管理面板
-  app.js          原生 JS，无构建步骤
-  style.css
+frontend/src/
+  App.vue         账号恢复、访客邀请与房间分流
+  views/          大厅、个人档案、创作、后台、普通汤与机制房
+  night/          夜班总机
 tools/
+  check_vue.py       临时库和 Chrome 验证玩家与管理员路径
   auth_test.py        认证、建房、断线、封禁端到端（自起临时服务 + 临时库）
   multiplayer_test.py 三人联机、并行提问、反馈和题库权限（同上）
   mysql_test.py       MySQL 方言持久层测试
@@ -117,7 +118,7 @@ python3 tools/check_secrets.py
 前三项使用临时 SQLite。认证和多人联机脚本会自行启动临时服务，联机脚本使用模拟主持。隔离运行时把 `HAIGUITANG_ENV_FILE` 指向空文件，并清除继承的 `HAIGUITANG_DATABASE_URL`。
 
 - `python3 smoke.py --llm` 会调用真实模型并消耗额度。
-- `tools/cdp_*.py` 可用 Chrome 调试端口检查页面路径。认证和用量的浏览器脚本会读取本地配置，测试请使用隔离环境。
+- 构建前端后运行 `python3 tools/check_vue.py`，需 Python Playwright 和 Chrome。该测试使用临时数据库和本地服务。
 - `tools/mysql_test.py` 会清理选定库的测试相关表。只连接独立的 MySQL 测试库，通过 `HAIGUITANG_MYSQL_URL` 指定测试连接。
 
 ---

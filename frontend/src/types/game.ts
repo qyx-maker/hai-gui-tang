@@ -118,6 +118,7 @@ export interface HistoryItem {
   n?: number;
   delta?: number;
   review?: unknown;
+  reviewable?: boolean;
   to?: string;
   pid?: string;
   persona?: HostPersonaId;
